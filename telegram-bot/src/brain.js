@@ -804,8 +804,9 @@ const NEWS_WORDS_RE = new RegExp([
 function tidyQuery(s) {
   const out = String(s || '').replace(/\s+/g, ' ').trim()
     .replace(/^[\s,.;:!?—–-]+|[\s,.;:!?—–-]+$/g, '')
-  // «с погодой» → «погодой», но «в Ачинске» (город) не трогаем
-  return out.replace(/^(?:в|во|на|с|со|о|об|про|у|к|по|из|от|до)\s+(?=[а-яё])/, '').trim()
+  // «про гемени» → «Gemini»: висячий предлог перед латинским названием (после
+  // нормализации транслита) убираем; «в Ачинске» (город) не трогаем
+  return out.replace(/^(?:в|во|на|с|со|о|об|про|у|к|по|из|от|до)\s+(?=[A-Za-z])/, '').trim()
 }
 
 function cleanQueryWords(s) {
@@ -3844,6 +3845,8 @@ export function phoneticKey(word) {
   return lat
     .replace(/ph/g, 'f')
     .replace(/ck/g, 'k')
+    // «дж»/«zh» и j — один звук: «миджорни» ≈ Midjourney
+    .replace(/dzh|zh/g, 'j')
     .replace(/c(?=[ei])/g, 's')
     .replace(/c/g, 'k')
     .replace(/w/g, 'v')
@@ -3879,7 +3882,7 @@ export function translitCandidates(text, limit = 2) {
 
 /** Вопрос о продукте/сервисе — только там ищем транслиты названий */
 export function looksProductQuery(text) {
-  return /нейросет|модел|сервис|программ|приложени|тариф|подписк|цен|стоимост|сколько стоит|купить|скачать|что такое|расскажи|отзыв|сравн|лучше|верс/i
+  return /нейросет|модел|сервис|программ|приложени|тариф|подписк|цен|стоимост|сколько стоит|купить|скачать|что такое|расскажи|отзыв|сравн|лучше|верс|умеет|возможност|поддержк|интеграц/i
     .test(String(text || ''))
 }
 
@@ -3905,6 +3908,21 @@ export function normalizeTranslitNames(text, opts = {}) {
 const translitCache = new Map()
 const TRANSLIT_CACHE_TTL = 24 * 60 * 60 * 1000
 
+/** Жёсткий потолок на распознавание названия: чат не ждёт модель.
+ *  Не успела — ищем как есть (кириллицей), ничего не кэшируем. */
+export const TRANSLIT_TIMEOUT_MS = 2500
+const TIMED_OUT = Symbol('translit-timeout')
+
+function withTimeout(promise, ms) {
+  if (!ms || ms <= 0) return Promise.resolve(promise)
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (value) => { if (!done) { done = true; clearTimeout(timer); resolve(value) } }
+    const timer = setTimeout(() => finish(TIMED_OUT), ms)
+    Promise.resolve(promise).then(finish, () => finish(''))
+  })
+}
+
 /** Каноничное латинское название для кириллического транслита: модель предлагает
  *  вариант, но принимаем его только при фонетическом совпадении с транслитом.
  *  Не уверена / обычное русское слово — пустая строка (ищем как есть). */
@@ -3914,12 +3932,20 @@ export async function resolveTranslitName(token, opts = {}) {
   const cached = opts.noCache ? null : translitCache.get(key)
   if (cached && Date.now() - cached.t < TRANSLIT_CACHE_TTL) return cached.latin
   let answer = ''
+  let timedOut = false
+  let err = ''
+  const t0 = Date.now()
+  const timeoutMs = opts.timeoutMs === undefined ? TRANSLIT_TIMEOUT_MS : opts.timeoutMs
   if (typeof opts.resolveName === 'function') {
-    answer = String(await opts.resolveName(token) || '').trim()
+    const res = await withTimeout(opts.resolveName(token), timeoutMs)
+    if (res === TIMED_OUT) timedOut = true
+    else answer = String(res || '').trim()
   } else {
-    const prompt = `Название сервиса, программы или нейросети написано по-русски: «${token}». Если это однозначно транслит или опечатка известного зарубежного продукта — ответь ТОЛЬКО его официальным латинским названием одним словом (например: Gemini). Если это обычное русское слово или ты не уверена — ответь ровно NO.`
+    const prompt = `Название сервиса, программы или нейросети написано по-русски: «${token}». Это транслит/опечатка зарубежного продукта, если по звучанию однозначно восстанавливается латинское название («гемени» → Gemini, «клод» → Claude, «риверфлоу» → Riverflow, «миджорни» → Midjourney). Ответь ТОЛЬКО официальным латинским названием одним словом (без пояснений и кавычек). Если это обычное русское слово или однозначного варианта нет — ответь ровно NO.`
     try {
-      const text = await askLLM([{ role: 'user', content: prompt }], {
+      // Тот же мозг, что у чата, но под жёстким лимитом: не успела —
+      // ищем кириллицей как есть
+      const res = await withTimeout(askLLM([{ role: 'user', content: prompt }], {
         coarenaKey: opts.coarenaKey || '',
         coarenaModel: opts.coarenaModel || '',
         openrouterKey: opts.openrouterKey || '',
@@ -3927,13 +3953,22 @@ export async function resolveTranslitName(token, opts = {}) {
         geminiKey: opts.geminiKey || '',
         geminiBaseUrl: opts.geminiBaseUrl || '',
         geminiModel: opts.geminiModel || '',
-      })
-      answer = String(text || '')
-    } catch { answer = '' }
+      }), timeoutMs)
+      if (res === TIMED_OUT) {
+        // Модель не успела: не кэшируем отказ, в следующий раз попробуем снова
+        timedOut = true
+        return ''
+      }
+      answer = String(res || '')
+    } catch (e) {
+      answer = ''
+      err = String(e?.message || e || 'error')
+    }
   }
   const word = (answer.match(/[A-Za-z][A-Za-z0-9.'’-]{1,24}/) || [''])[0]
   const latin = word && phoneticSimilar(token, word) && !/^no$/i.test(word) ? word : ''
-  if (!opts.noCache) {
+  opts.debug?.push({ translit: key, answer: answer.slice(0, 40), latin, timedOut, err, ms: Date.now() - t0 })
+  if (!opts.noCache && !timedOut) {
     if (translitCache.size > 200) translitCache.clear()
     translitCache.set(key, { latin, t: Date.now() })
   }
@@ -3949,11 +3984,14 @@ export async function normalizeSearchEntity(text, opts = {}) {
   if (fromContext !== src) return fromContext
   if (!looksProductQuery(src)) return src
   let out = src
-  for (const token of translitCandidates(src, 2)) {
-    const latin = await resolveTranslitName(token, opts)
-    if (!latin) continue
+  const candidates = translitCandidates(src, 2)
+  // Кандидаты — параллельно: ждём один таймаут, а не два подряд
+  const names = await Promise.all(candidates.map((token) => resolveTranslitName(token, opts)))
+  candidates.forEach((token, i) => {
+    const latin = names[i]
+    if (!latin) return
     out = out.replace(new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), latin)
-  }
+  })
   return out
 }
 

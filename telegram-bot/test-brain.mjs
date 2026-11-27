@@ -82,6 +82,8 @@ import {
   translitCandidates,
   normalizeTranslitNames,
   normalizeSearchEntity,
+  resolveTranslitName,
+  TRANSLIT_TIMEOUT_MS,
   isPremiereQuery,
   isDetailRequest,
   detailItemNumber,
@@ -2351,6 +2353,8 @@ console.log('\n── Кириллические названия: трансл�
   check('phonetic: «клод» ≈ Claude', phoneticSimilar('клод', 'Claude') === true)
   check('phonetic: «риверфлоу» ≈ Riverflow', phoneticSimilar('риверфлоу', 'Riverflow') === true)
   check('phonetic: «тарифы» ≠ Gemini', phoneticSimilar('тарифы', 'Gemini') === false)
+  check('phonetic: «миджорни» ≈ Midjourney', phoneticSimilar('миджорни', 'Midjourney') === true)
+  check('phonetic: «миджорни» ≠ Gemini', phoneticSimilar('миджорни', 'Gemini') === false)
   check('translit по контексту: «гемени» → Gemini',
     normalizeTranslitNames('расскажи про гемени', { context: thread }) === 'расскажи про Gemini')
   check('translit по контексту: «клод» → Claude',
@@ -2373,8 +2377,20 @@ console.log('\n── Кириллические названия: трансл�
     await normalizeSearchEntity('сколько стоит подписка на клод', { resolveName: async () => 'Claude' }) === 'сколько стоит подписка на Claude')
   check('модель: повторный вызов берёт кэш (без нового запроса)',
     await normalizeSearchEntity('сколько стоит подписка на клод', { resolveName: async () => { throw new Error('cache miss') } }) === 'сколько стоит подписка на Claude')
+  check('таймаут: медленная модель — ищем как есть',
+    await normalizeSearchEntity('расскажи про гемени', {
+      noCache: true, timeoutMs: 60, resolveName: () => new Promise(() => {}),
+    }) === 'расскажи про гемени')
+  check('таймаут: отказ не кэшируется — следующая попытка снова спрашивает',
+    await resolveTranslitName('гемени2', { timeoutMs: 60, resolveName: () => new Promise(() => {}) }) === ''
+      && await resolveTranslitName('гемени2', { timeoutMs: 500, resolveName: async () => 'Gemini' }) === 'Gemini')
   check('запрос: «гемени» без контекста остаётся как есть',
     normalizeTranslitNames('расскажи про гемени', {}) === 'расскажи про гемени')
+  check('запрос: висячий предлог перед латиницей убран',
+    buildSearchQuery('расскажи про Gemini') === 'Gemini')
+  check('таймаут по умолчанию не больше 2.5 с', TRANSLIT_TIMEOUT_MS > 0 && TRANSLIT_TIMEOUT_MS <= 2500)
+  check('запрос: «про Клод» после нормализации → Claude',
+    buildSearchQuery(normalizeTranslitNames('расскажи про клод', { context: 'Claude — Anthropic' })) === 'Claude')
 }
 
 console.log('\n── Поиск: когда идти в интернет ──')

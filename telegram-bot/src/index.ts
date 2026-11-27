@@ -140,7 +140,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.5 (brain v3.80)'
+const VERSION = 'v0.5.7 (brain v3.82)'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -1715,8 +1715,12 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
   // путь, где уточнение склеивается с названием из цитаты
   const replyText = (url.searchParams.get('reply') || '').trim()
   // Транслит кириллицей → латиница (как в боевом handleMessage), если не передан brand=
+  const translitDebug: any[] = []
   const command = await normalizeSearchEntity(q, {
     context: replyText,
+    debug: translitDebug,
+    // nocache=1 — перепроверить распознавание, минуя кэш изолята
+    noCache: url.searchParams.get('nocache') === '1',
     coarenaKey: env.COARENA_API_KEY || '',
     coarenaModel: env.COARENA_MODEL || '',
     openrouterKey: env.OPENROUTER_API_KEY || '',
@@ -1738,7 +1742,8 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
   // gate=1 — проверка фильтра: показываем, вызвался бы поиск на этой фразе
   if (url.searchParams.get('gate') === '1' && !searchWanted) {
     return json({
-      ok: true, query: q, sent: sentQuery, searchWanted, search: false, cache: null, count: 0, ms: Date.now() - t0,
+      ok: true, query: q, sent: sentQuery, normalized: command, translit: translitDebug,
+      searchWanted, search: false, cache: null, count: 0, ms: Date.now() - t0,
       reason: 'фильтр: поиск по умолчанию выключен, отвечает askLLM',
     })
   }
@@ -1807,7 +1812,8 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
       }
     }
     return json({
-      ok: true, query: q, sent: sentQuery, searchWanted, search: true, cache: cacheStatus,
+      ok: true, query: q, sent: sentQuery, normalized: command, translit: translitDebug,
+      searchWanted, search: true, cache: cacheStatus,
       count: results.length, winner, engines, noCache, debug,
       answer: (results as any).answer || '',
       images: imageUrls,
