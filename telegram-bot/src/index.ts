@@ -147,7 +147,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.12 (brain v3.87)'
+const VERSION = 'v0.5.13 (brain v3.87)'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -1753,6 +1753,8 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
   // raw=1 — без контекстного слоя: что поиск делает с кириллицей как есть
   const rawQuery = url.searchParams.get('raw') === '1'
   const command = rawQuery ? q : normalizeTranslitNames(q, { context: replyText })
+  // «Кто тебя создал / кто твой хозяин»: имя автора уместно только в таком ходе
+  const creatorQuestion = isCreatorQuestion(command)
   const seedQuery = threadSearchSeed(command, { quotedText: replyText }) || command
   // brand=… или бренд из вопроса/цитаты — как в чате на подписочном вопросе
   const brandQuery = (url.searchParams.get('brand') || '').trim() || subscriptionBrandQuery(command, { quotedText: replyText })
@@ -1761,6 +1763,31 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
   const searchWanted = shouldSearchWeb(command)
   const t0 = Date.now()
   const debug: any[] = []
+  // chat=1 — ответ ровно как в переписке без поиска: нужен, чтобы проверять фразы,
+  // где поиск в чате не запускается («как дела?»), — обычный answer=1 всегда
+  // приклеивает выдачу и показывает не тот путь. chat=1 сам по себе подразумевает
+  // ответ (answer), отдельный флаг не нужен.
+  const llmOpts = (extra?: Record<string, any>) => ({
+    coarenaKey: env.COARENA_API_KEY || '',
+    coarenaModel: env.COARENA_MODEL || '',
+    openrouterKey: env.OPENROUTER_API_KEY || '',
+    openrouterModel: env.OPENROUTER_MODEL || '',
+    geminiKey: env.GEMINI_API_KEY || '',
+    geminiBaseUrl: env.GEMINI_BASE_URL || '',
+    geminiModel: env.GEMINI_MODEL || '',
+    creatorQuestion,
+    tz: env.TIMEZONE || 'Europe/Moscow',
+    ...extra,
+  })
+  if (url.searchParams.get('chat') === '1') {
+    const t1 = Date.now()
+    const reply = await askLLM([{ role: 'user', content: q }], llmOpts())
+    return json({
+      ok: true, chat: true, query: q, searchWanted, search: false,
+      count: 0, ms: Date.now() - t0,
+      grounded: { reply: reply ?? null, contextChars: 0, ms: Date.now() - t1 },
+    })
+  }
   // nocache=1 — проверить ротацию Tavily ↔ Firecrawl на повторных запросах
   const noCache = url.searchParams.get('nocache') === '1'
   // gate=1 — проверка фильтра: показываем, вызвался бы поиск на этой фразе
@@ -1831,17 +1858,7 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
         } catch { /* без страниц: отвечаем по сниппетам */ }
       }
       const t1 = Date.now()
-      const reply = await askLLM([{ role: 'user', content: q }], {
-        coarenaKey: env.COARENA_API_KEY || '',
-        coarenaModel: env.COARENA_MODEL || '',
-        openrouterKey: env.OPENROUTER_API_KEY || '',
-        openrouterModel: env.OPENROUTER_MODEL || '',
-        geminiKey: env.GEMINI_API_KEY || '',
-        geminiBaseUrl: env.GEMINI_BASE_URL || '',
-        geminiModel: env.GEMINI_MODEL || '',
-        webContext: ctxText,
-        tz: env.TIMEZONE || 'Europe/Moscow',
-      })
+      const reply = await askLLM([{ role: 'user', content: q }], llmOpts({ webContext: ctxText }))
       grounded = {
         reply: reply ?? null,
         contextChars: ctxText.length,
