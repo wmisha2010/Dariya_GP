@@ -161,7 +161,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.7 (brain v3.89)'
+const VERSION = 'v0.6.8 (brain v3.89)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -747,6 +747,38 @@ async function ownerMatch(db: any, from: any, env: Env): Promise<{ ok: boolean; 
     return { ok: true, via: 'name_sibiryak' }
   }
   return { ok: false, via: 'no_match' }
+}
+
+/** Доступ к каталогу MUSIC_CHAT_ID — только владельцу и участникам группы. */
+const MUSIC_MEMBERSHIP_TTL_MS = 12 * 60 * 1000
+const MUSIC_MEMBERS_ONLY_REPLY = 'Музыкальный каталог доступен только участникам группы.'
+const musicMembershipCache = new Map<string, { member: boolean; expires: number }>()
+
+function musicMemberStatusAllows(status: any): boolean {
+  const s = String(status?.status || '').toLowerCase()
+  if (s === 'creator' || s === 'administrator' || s === 'member') return true
+  return s === 'restricted' && status?.is_member === true
+}
+
+/** Владелец проходит сразу; остальным нужен статус участника группы.
+ *  Ошибка Telegram или неизвестный статус считаются отказом. */
+async function canUseMusicCatalog(token: string, db: any, env: Env, from: any): Promise<boolean> {
+  if ((await ownerMatch(db, from, env)).ok) return true
+  const target = await musicTarget(db, env)
+  const userId = Number(from?.id || 0)
+  if (!target.chatId || !userId) return false
+  const key = `${target.chatId}:${userId}`
+  const cached = musicMembershipCache.get(key)
+  if (cached && cached.expires > Date.now()) return cached.member
+  let member = false
+  try {
+    const r = await tgCall(token, 'getChatMember', { chat_id: target.chatId, user_id: userId })
+    member = r?.ok === true && musicMemberStatusAllows(r.result)
+  } catch {
+    member = false
+  }
+  musicMembershipCache.set(key, { member, expires: Date.now() + MUSIC_MEMBERSHIP_TTL_MS })
+  return member
 }
 
 /** Имя автора трека: для форварда — канал/пользователь-источник, иначе отправитель. */
@@ -1492,6 +1524,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   if (/^\/set_music_topic(?:@\w+)?(?:\s+.*)?$/i.test(text)) {
     const args = text.replace(/^\/set_music_topic(?:@\w+)?\s*/i, '').trim().split(/\s+/).filter(Boolean)
     const db = await ensureSchema(env)
+    if (isPrivate && !(await canUseMusicCatalog(token, db, env, msg.from))) {
+      await sendMessage(token, chatId, MUSIC_MEMBERS_ONLY_REPLY, isPrivate ? undefined : msg.message_id)
+      return
+    }
     let targetChat = ''
     let targetThread = ''
     if (args.length >= 2) { targetChat = args[0]; targetThread = args[1] }
@@ -1514,6 +1550,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Короткая проверка каталога: сколько треков знает бот
   if (/^\/music_stats(?:@\w+)?\s*$/i.test(text)) {
     const db = await ensureSchema(env)
+    if (isPrivate && !(await canUseMusicCatalog(token, db, env, msg.from))) {
+      await sendMessage(token, chatId, MUSIC_MEMBERS_ONLY_REPLY, isPrivate ? undefined : msg.message_id)
+      return
+    }
     const target = await musicTarget(db, env)
     let total = 0
     if (db) {
@@ -1663,18 +1703,36 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const db = await ensureSchema(env)
   if (lastAudio) await saveLastAudio(db, chatId, lastAudio)
 
+  // Каталог MUSIC_CHAT_ID в личке доступен только владельцу и участникам
+  // группы. Проверка кэшируется, чтобы не дёргать getChatMember на каждую
+  // реплику. В группе доступ прежний.
+  const musicAccessAllowed = !isPrivate || await canUseMusicCatalog(token, db, env, msg.from)
+
   // Просьба выдать трек из каталога — до поиска и LLM, без токенов модели.
   // Отвечаем в тот же чат и ту же ветку, откуда пришёл запрос.
   if (!isMedia && !isVoice && command) {
-    const requestThread = Number(msg.message_thread_id ?? msg.reply_to_message?.message_thread_id) || undefined
-    if (await handleMusicListFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
-      stopTyping()
-      return
-    }
-    const musicClarification = !isMusicRequest(command) && await hasMusicNoResult(db, chatId, command)
-    if ((isMusicRequest(command) || musicClarification) && await handleMusicRequest(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
-      stopTyping()
-      return
+    if (!musicAccessAllowed) {
+      const listAction = parseMusicListAction(command)
+      const listPick = parseMusicListPick(command)
+      const listState = (listAction || listPick !== null) ? await loadMusicListState(db, chatId) : null
+      const musicAttempt = isMusicRequest(command)
+        || (!!listState && (!!listAction || listPick !== null))
+        || await hasMusicNoResult(db, chatId, command)
+      if (musicAttempt) {
+        await sendMessageStopped(token, chatId, MUSIC_MEMBERS_ONLY_REPLY, isPrivate ? undefined : msg.message_id)
+        return
+      }
+    } else {
+      const requestThread = Number(msg.message_thread_id ?? msg.reply_to_message?.message_thread_id) || undefined
+      if (await handleMusicListFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
+        stopTyping()
+        return
+      }
+      const musicClarification = !isMusicRequest(command) && await hasMusicNoResult(db, chatId, command)
+      if ((isMusicRequest(command) || musicClarification) && await handleMusicRequest(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
+        stopTyping()
+        return
+      }
     }
   }
 
@@ -1765,7 +1823,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         webContext: '',
         memory: qFacts,
         senderContext,
-        groupChatter: buildGroupContext(chatId, chatterOn),
+        groupChatter: isPrivate ? '' : buildGroupContext(chatId, chatterOn),
         hostileToBot,
         tz,
       })
@@ -2244,7 +2302,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     creatorQuestion,
     memory: memoryFacts,
     senderContext,
-    groupChatter: buildGroupContext(chatId, chatterOn),
+    groupChatter: isPrivate ? '' : buildGroupContext(chatId, chatterOn),
     hostileToBot,
     trackContext,
     tz,

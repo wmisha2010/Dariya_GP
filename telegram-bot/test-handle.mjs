@@ -46,6 +46,8 @@ const sentAudio = []
 const reactions = []
 const llmSystems = []
 const searchCalls = []
+const chatMemberStatuses = new Map()
+const chatMemberCalls = []
 
 const json = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { 'content-type': 'application/json' } })
 
@@ -54,6 +56,18 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.includes('api.telegram.org')) {
     if (u.includes('/getMe')) {
       return json({ ok: true, result: { id: BOT_ID, is_bot: true, first_name: 'Дария', username: 'daria_wm_bot' } })
+    }
+    if (u.includes('/getChatMember')) {
+      let payload = {}
+      try { payload = JSON.parse(String(init.body || '{}')) } catch { payload = {} }
+      const configured = chatMemberStatuses.get(String(payload.user_id))
+      chatMemberCalls.push({ chat_id: String(payload.chat_id), user_id: String(payload.user_id) })
+      if (configured === 'error') return json({ ok: false, description: 'Bad Request: chat not found' })
+      if (configured && typeof configured === 'object') return json({ ok: true, result: configured })
+      return json({
+        ok: true,
+        result: { status: configured || 'member', is_member: configured === 'restricted' },
+      })
     }
     if (u.includes('/sendMessage')) {
       let text = ''
@@ -888,6 +902,144 @@ console.log('\n── handleMessage: музыкальный каталог ─�
   check('music search: в группе короткое уточнение без обращения после нет-трека',
     sentAudio.length === groupClarifyAudio
       && sentMessages.slice(groupClarifyMsg).some((t) => /Треки по запросу «Мишку» \(2\)/.test(t)))
+}
+
+console.log('\n── handleMessage: доступ к музыкальному каталогу в личке ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  db.tracks.push({
+    id: 1,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-access',
+    file_unique_id: 'uniq-access',
+    title: 'Варежка',
+    performer: 'Кино',
+    file_name: 'varezhka.mp3',
+    caption: '',
+    shared_by: 'Тест',
+    shared_by_user_id: '7001',
+    created_at: Date.now(),
+  })
+  db.tracks.push({
+    id: 2,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-secret',
+    file_unique_id: 'uniq-secret',
+    title: 'Секретный трек',
+    performer: 'Секретный участник',
+    file_name: 'secret.mp3',
+    caption: '',
+    shared_by: 'Секретный участник',
+    shared_by_user_id: '9999',
+    created_at: Date.now() - 1000,
+  })
+  db.participants.set(`${musicChat}:9999`, {
+    chat_id: String(musicChat),
+    user_id: '9999',
+    username: 'secret',
+    first_name: 'Секретный участник',
+    last_name: '',
+    display: 'Секретный участник',
+    updated_at: Date.now(),
+  })
+  const accessEnv = {
+    ...env,
+    DB: db,
+    MUSIC_CHAT_ID: String(musicChat),
+    MUSIC_THREAD_ID: String(musicThread),
+    OWNER_USER_ID: '9101',
+  }
+  const pm = (userId, text, id) => ({
+    message_id: id,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: userId, type: 'private' },
+    from: { id: userId, is_bot: false, first_name: `Пользователь ${userId}` },
+    text,
+  })
+  const deny = 'Музыкальный каталог доступен только участникам группы.'
+  const chatCallCount = (userId) => chatMemberCalls.filter((c) => c.user_id === String(userId)).length
+
+  // Владелец проходит сразу, даже если Telegram говорит «left».
+  chatMemberStatuses.set('9101', 'left')
+  const ownerAudio = sentAudio.length
+  const ownerLlm = llmSystems.length
+  await handleMessage(pm(9101, 'Дарья, скинь трек Варежка', 5101), accessEnv, ctx)
+  check('music access: владелец получает каталог без getChatMember',
+    sentAudio.slice(ownerAudio).some((p) => p.audio === 'audio-access')
+      && llmSystems.length === ownerLlm
+      && chatCallCount(9101) === 0)
+
+  // Участник группы: каталог доступен, проверка кэшируется на повторный запрос.
+  chatMemberStatuses.set('8101', 'member')
+  const memberAudio = sentAudio.length
+  await handleMessage(pm(8101, 'Дарья, скинь трек Варежка', 5102), accessEnv, ctx)
+  await handleMessage(pm(8101, 'Дарья, скинь трек Варежка', 5103), accessEnv, ctx)
+  check('music access: участник получает каталог в личке',
+    sentAudio.slice(memberAudio).filter((p) => p.audio === 'audio-access').length === 2)
+  check('music access: getChatMember закэширован для участника', chatCallCount(8101) === 1)
+
+  // restricted с is_member=true — тоже участник.
+  chatMemberStatuses.set('8102', { status: 'restricted', is_member: true })
+  const restrictedAudio = sentAudio.length
+  await handleMessage(pm(8102, 'Дарья, скинь трек Варежка', 5104), accessEnv, ctx)
+  check('music access: restricted с is_member=true — участник',
+    sentAudio.slice(restrictedAudio).some((p) => p.audio === 'audio-access'))
+
+  // left: каталог, поиск, статистика, пагинация и выбор запрещены без LLM.
+  chatMemberStatuses.set('8201', 'left')
+  const leftAudio = sentAudio.length
+  const leftLlm = llmSystems.length
+  const leftMsg = sentMessages.length
+  await handleMessage(pm(8201, 'Дарья, скинь трек Варежка', 5201), accessEnv, ctx)
+  check('music access: left в личке получает отказ без каталога',
+    sentMessages.slice(leftMsg).length === 1
+      && sentMessages[leftMsg] === deny
+      && sentAudio.length === leftAudio
+      && llmSystems.length === leftLlm)
+
+  const leftStatsMsg = sentMessages.length
+  await handleMessage(pm(8201, '/music_stats', 5202), accessEnv, ctx)
+  check('music access: /music_stats закрыт для left',
+    sentMessages.slice(leftStatsMsg).length === 1 && sentMessages[leftStatsMsg] === deny)
+
+  db.settings.set('music_list:8201', JSON.stringify({
+    kind: 'search', term: 'Варежка', author: 'Варежка', track_ids: [1], total: 1,
+    next_index: 1, message_id: 0, saved_at: Date.now(),
+  }))
+  const leftListMsg = sentMessages.length
+  await handleMessage(pm(8201, 'дальше', 5203), accessEnv, ctx)
+  await handleMessage(pm(8201, '1', 5204), accessEnv, ctx)
+  check('music access: пагинация и выбор трека закрыты для left',
+    sentMessages.slice(leftListMsg).length === 2
+      && sentMessages.slice(leftListMsg).every((t) => t === deny))
+
+  // kicked и ошибка API — посторонний.
+  chatMemberStatuses.set('8202', 'kicked')
+  const kickedMsg = sentMessages.length
+  await handleMessage(pm(8202, 'Включи песню про Мишку', 5205), accessEnv, ctx)
+  check('music access: kicked получает отказ',
+    sentMessages.slice(kickedMsg).length === 1 && sentMessages[kickedMsg] === deny)
+
+  chatMemberStatuses.set('8203', 'error')
+  const errorMsg = sentMessages.length
+  await handleMessage(pm(8203, 'Дарья, найди трек Варежка', 5206), accessEnv, ctx)
+  await handleMessage(pm(8203, 'Дарья, найди трек Варежка', 5207), accessEnv, ctx)
+  check('music access: ошибка getChatMember — отказ и кэш ошибки',
+    sentMessages.slice(errorMsg).length === 2
+      && sentMessages.slice(errorMsg).every((t) => t === deny)
+      && chatCallCount(8203) === 1)
+
+  // Посторонний не должен получать групповые участники/треки в промпт LLM.
+  const promptBefore = llmSystems.length
+  await handleMessage(pm(8201, 'расскажи о себе', 5208), accessEnv, ctx)
+  const outsiderPrompt = llmSystems.slice(promptBefore).join('\n')
+  check('music access: в промпте постороннего нет группы',
+    outsiderPrompt.length > 0
+      && !/Секретный участник|Секретный трек|2565914866/.test(outsiderPrompt))
 }
 
 console.log('\n── handleMessage: пагинация и выбор трека ──')
