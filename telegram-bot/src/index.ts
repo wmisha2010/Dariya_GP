@@ -23,7 +23,8 @@ import {
   purchaseSearchSeed,
   threadSearchSeed,
   subscriptionBrandQuery,
-  createSearchNormalizer,
+  normalizeTranslitNames,
+  translitFallbackQuery,
   isPriceQuery,
   detectPriceCountry,
   countryFromText,
@@ -140,7 +141,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.8 (brain v3.83)'
+const VERSION = 'v0.5.9 (brain v3.84)'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -1277,22 +1278,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // сначала по латинскому написанию в цитате/истории, иначе модель предлагает
   // каноничное имя, и оно принимается только при фонетическом совпадении.
   const translitContext = [incomingPlan.quotedText || '', recentSearchTopic, prevAssistantText].filter(Boolean).join('\n')
-  // Поиск не ждёт распознавания: контекст (цитата/история) применяется сразу,
-  // модель работает фоном и прогревает кэш для следующих сообщений треда.
-  const translitNormalizer = text
-    ? createSearchNormalizer(text, {
-        context: translitContext,
-        coarenaKey: env.COARENA_API_KEY || '',
-        coarenaModel: env.COARENA_MODEL || '',
-        openrouterKey: env.OPENROUTER_API_KEY || '',
-        openrouterModel: env.OPENROUTER_MODEL || '',
-        geminiKey: env.GEMINI_API_KEY || '',
-        geminiBaseUrl: env.GEMINI_BASE_URL || '',
-        geminiModel: env.GEMINI_MODEL || '',
-      })
-    : null
-  if (translitNormalizer?.pending) ctx?.waitUntil?.(translitNormalizer.pending)
-  const searchCommand = translitNormalizer ? translitNormalizer.current : command
+  // Название из цитаты/истории треда подставляем сразу (чистое вычисление,
+  // без модели) — если там есть латинское написание. Остальное — забота
+  // поисковика, а на пустой выдаче есть фолбэк латиницей ниже.
+  const searchCommand = text ? normalizeTranslitNames(text, { context: translitContext }) : command
   const threadSearch = threadSearchSeed(searchCommand, {
     quotedText: incomingPlan.quotedText || '',
     topic: recentSearchTopic,
@@ -1393,7 +1382,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       // прямой «сколько стоит подписка на Riverflow 2.6 Pro»): точное название
       // даёт поштучные API-цены, а планы живут на сайте платформы — webSearch
       // добирает их по бренду, если своих планов в выдаче нет.
-      const results = await (deps.search || webSearch)(searchQuery, {
+      const runSearch = deps.search || webSearch
+      const searchOpts = {
         detail: detailMode,
         tavilyKey: env.TAVILY_API_KEY || '',
         firecrawlKey: env.FIRECRAWL_API_KEY || '',
@@ -1407,7 +1397,21 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         ctx,
         fallbackQuery,
         brandQuery,
-      })
+      }
+      let results = await runSearch(searchQuery, searchOpts)
+      // Страховка на случай, где кириллица не нашла ничего: повтор запроса
+      // латиницей (без модели) — но только если он дал больше результатов.
+      if (results.length <= 1) {
+        const alt = translitFallbackQuery(searchQuery)
+        if (alt) {
+          const retry = await runSearch(alt, { ...searchOpts, noCache: true, fallbackQuery: '', brandQuery: '' })
+          if (retry.length > results.length) {
+            console.log(`webSearch: фолбэк транслитом — «${alt}» (${results.length} → ${retry.length})`)
+            results = retry
+            searchQueryUsed = alt
+          }
+        }
+      }
       searchDone = true
       searchSources = results
         .filter((r: any) => r && /^https?:\/\//i.test(String(r.url || '')))
@@ -1718,34 +1722,9 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
   // reply=… — текст сообщения, на которое отвечают: диагностика повторяет боевой
   // путь, где уточнение склеивается с названием из цитаты
   const replyText = (url.searchParams.get('reply') || '').trim()
-  // Транслит кириллицей → латиница (как в боевом handleMessage), если не передан brand=
-  const translitDebug: any[] = []
-  const translitOpts = {
-    context: replyText,
-    debug: translitDebug,
-    // nocache=1 — перепроверить распознавание, минуя кэш изолята
-    noCache: url.searchParams.get('nocache') === '1',
-    coarenaKey: env.COARENA_API_KEY || '',
-    coarenaModel: env.COARENA_MODEL || '',
-    openrouterKey: env.OPENROUTER_API_KEY || '',
-    openrouterModel: env.OPENROUTER_MODEL || '',
-    geminiKey: env.GEMINI_API_KEY || '',
-    geminiBaseUrl: env.GEMINI_BASE_URL || '',
-    geminiModel: env.GEMINI_MODEL || '',
-  }
-  // Как в чате: без wait=1 модель не ждём — отдаём то, что готово сразу.
-  // raw=1 — совсем без нормализации: что поиск делает с кириллицей как есть
+  // raw=1 — без контекстного слоя: что поиск делает с кириллицей как есть
   const rawQuery = url.searchParams.get('raw') === '1'
-  const translitNormalizer = rawQuery
-    ? { current: q, pending: null as Promise<string> | null }
-    : createSearchNormalizer(q, translitOpts)
-  if (translitNormalizer.pending) ctx?.waitUntil?.(translitNormalizer.pending)
-  const translitStarted = Date.now()
-  const waitTranslit = !rawQuery && url.searchParams.get('wait') === '1'
-  const command = waitTranslit && translitNormalizer.pending
-    ? await translitNormalizer.pending
-    : translitNormalizer.current
-  const translitMs = Date.now() - translitStarted
+  const command = rawQuery ? q : normalizeTranslitNames(q, { context: replyText })
   const seedQuery = threadSearchSeed(command, { quotedText: replyText }) || command
   // brand=… или бренд из вопроса/цитаты — как в чате на подписочном вопросе
   const brandQuery = (url.searchParams.get('brand') || '').trim() || subscriptionBrandQuery(command, { quotedText: replyText })
@@ -1759,13 +1738,13 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
   // gate=1 — проверка фильтра: показываем, вызвался бы поиск на этой фразе
   if (url.searchParams.get('gate') === '1' && !searchWanted) {
     return json({
-      ok: true, query: q, sent: sentQuery, normalized: command, translit: translitDebug, translitMs, waited: waitTranslit,
+      ok: true, query: q, sent: sentQuery, normalized: command,
       searchWanted, search: false, cache: null, count: 0, ms: Date.now() - t0,
       reason: 'фильтр: поиск по умолчанию выключен, отвечает askLLM',
     })
   }
   try {
-    const results = await webSearch(sentQuery, {
+    const searchOpts = {
       brandQuery,
       tavilyKey: env.TAVILY_API_KEY || '',
       firecrawlKey: env.FIRECRAWL_API_KEY || '',
@@ -1779,7 +1758,20 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
       noCache,
       ctx,
       debug,
-    })
+    }
+    let results = await webSearch(sentQuery, searchOpts)
+    // Как в чате: пустая выдача → повтор латиницей без модели
+    let translitRetry = ''
+    if (results.length <= 1) {
+      const alt = translitFallbackQuery(sentQuery)
+      if (alt) {
+        const retry = await webSearch(alt, { ...searchOpts, noCache: true, brandQuery: '' })
+        if (retry.length > results.length) {
+          results = retry
+          translitRetry = alt
+        }
+      }
+    }
     const winner = results[0]?.engine || '—'
     const engines = [...new Set(results.map((r: any) => r.engine).filter(Boolean))]
     const cacheStatus = debug.find((d) => d.cache)?.cache || (noCache ? 'BYPASS' : 'MISS')
@@ -1829,7 +1821,7 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
       }
     }
     return json({
-      ok: true, query: q, sent: sentQuery, normalized: command, translit: translitDebug, translitMs, waited: waitTranslit,
+      ok: true, query: q, sent: sentQuery, normalized: command, fallback: translitRetry,
       searchWanted, search: true, cache: cacheStatus,
       count: results.length, winner, engines, noCache, debug,
       answer: (results as any).answer || '',

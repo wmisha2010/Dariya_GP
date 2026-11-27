@@ -74,10 +74,6 @@ globalThis.fetch = async (url, init = {}) => {
     system = String(body?.messages?.[0]?.content || '')
     allText = (body?.messages || []).map((m) => String(m?.content || '')).join('\n')
   } catch { system = ''; allText = '' }
-  // Нормализатор транслита: спрашивает каноничное латинское имя
-  if (/написано по-русски/.test(allText)) {
-    return json({ choices: [{ message: { content: 'Gemini' } }], candidates: [{ content: { parts: [{ text: 'Gemini' }] } }] })
-  }
   llmSystems.push(system)
   const withPlans = /Growth|\$99/.test(system)
   const answer = withPlans
@@ -122,7 +118,7 @@ const env = {
   OPENROUTER_MODEL: 'stub/model',
   TIMEZONE: 'Europe/Moscow',
 }
-// waitUntil собираем: фоновая нормализация названия должна догреться до конца теста
+// waitUntil собираем: нормализация названия больше не фоновая, фоновых задач быть не должно
 const bg = []
 const ctx = { waitUntil: (p) => bg.push(p), passThroughOnException: () => {} }
 
@@ -157,38 +153,54 @@ check('handleMessage: ответ содержит тарифы платформ�
 check('handleMessage: тарифы платформы и API разделены', /Тарифы платформы[\s\S]*Оплата по факту \/ API/.test(answerText))
 check('handleMessage: в ответе нет отговорки «цен нет»', !/Цены на подписку не нашла/.test(answerText))
 
-console.log('\n── handleMessage: транслит не задерживает поиск ──')
+console.log('\n── handleMessage: фолбэк латиницей на пустой выдаче ──')
 {
-  const before = searchCalls.length
+  // Кириллица дала один результат, транслит латиницей — два
+  const thinCalls = []
+  let n = 0
+  const thinSearch = async (query, opts = {}) => {
+    thinCalls.push({ query, noCache: Boolean(opts.noCache) })
+    n += 1
+    const one = [{ title: 'Гемени — обзор', snippet: 'обзор', url: 'https://example.com/gemeni', engine: 'stub' }]
+    const two = [
+      { title: 'Gemini — Google', snippet: 'модель', url: 'https://gemini.google.com', engine: 'stub' },
+      { title: 'Gemini vs ChatGPT', snippet: 'сравнение', url: 'https://example.com/cmp', engine: 'stub' },
+    ]
+    return n === 1 ? one : two
+  }
   const sentBefore = sentMessages.length
-  const t0 = Date.now()
   await handleMessage({
     message_id: 1002,
     date: Math.floor(Date.now() / 1000),
     chat: { id: 42, type: 'private' },
     from: { id: 42, is_bot: false, first_name: 'Даниил', username: 'owner' },
     text: 'расскажи про гемени',
-  }, env, ctx, { search: fakeSearch })
-  const firstCall = searchCalls[before] || {}
+  }, env, ctx, { search: thinSearch })
   const reply = sentMessages.slice(sentBefore).join('\n')
-  check('транслит: поиск вызван', searchCalls.length > before)
-  check('транслит: первый запрос уходит без ожидания модели', /гемени/i.test(firstCall.query || ''))
-  check('транслит: ответ отправлен', Boolean(reply))
-  check('транслит: распознавание передано в фон', bg.length > 0)
-  await Promise.all(bg)
-  // Следующее сообщение треда — уже из кэша, с латинским названием
-  const nextBefore = searchCalls.length
+  check('фолбэк: латиница — второй запрос', thinCalls.length === 2)
+  check('фолбэк: первый запрос кириллицей, без модели', /гемени/i.test(thinCalls[0]?.query || ''))
+  check('фолбэк: повтор без кэша — латиницей', thinCalls[1]?.query === 'gemeni' && thinCalls[1]?.noCache === true)
+  check('фолбэк: ответ отправлен', Boolean(reply))
+  check('фолбэк: фоновых задач нет', bg.length === 0)
+}
+{
+  // Выдача и так богатая — повтор не нужен
+  const richCalls = []
+  const richSearch = async (query) => {
+    richCalls.push(query)
+    return [
+      { title: 'a', snippet: 'a', url: 'https://a.example', engine: 'stub' },
+      { title: 'b', snippet: 'b', url: 'https://b.example', engine: 'stub' },
+    ]
+  }
   await handleMessage({
-    message_id: 1003,
+    message_id: 1004,
     date: Math.floor(Date.now() / 1000),
     chat: { id: 42, type: 'private' },
     from: { id: 42, is_bot: false, first_name: 'Даниил', username: 'owner' },
     text: 'расскажи про гемени',
-  }, env, ctx, { search: fakeSearch })
-  const secondCall = searchCalls[nextBefore] || {}
-  check('транслит: повторный запрос уже с Gemini', /Gemini/.test(secondCall.query || ''))
-  check('транслит: кириллицы в повторном запросе нет', !/гемени/i.test(secondCall.query || ''))
-  check('транслит: ответ (секунды) далеко ниже лимита 2.5 с', Date.now() - t0 < 2500)
+  }, env, ctx, { search: richSearch })
+  check('фолбэк: при двух результатах повтора нет', richCalls.length === 1)
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)

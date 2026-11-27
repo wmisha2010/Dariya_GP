@@ -3800,8 +3800,8 @@ export function subscriptionBrandQuery(text, opts = {}) {
 
 // ── Кириллические транслиты названий: «гемени» → Gemini ──────────────────
 // Общая логика, без списков брендов: транслит + фонетический ключ + контекст
-// треда (там обычно есть латинское написание), а если контекста нет — модель
-// предлагает каноничное имя, и оно принимается только при фонетическом совпадении.
+// треда (там обычно есть латинское написание). Модель не спрашиваем: поисковик
+// сам понимает транслит, а на пустой выдаче есть дешёвый фолбэк латиницей.
 
 const RU_STOP = new Set([
   'это', 'этот', 'эта', 'эти', 'какой', 'какая', 'какие', 'который', 'которая',
@@ -3886,12 +3886,6 @@ export function translitCandidates(text, limit = 2) {
   return out
 }
 
-/** Вопрос о продукте/сервисе — только там ищем транслиты названий */
-export function looksProductQuery(text) {
-  return /нейросет|модел|сервис|программ|приложени|тариф|подписк|цен|стоимост|сколько стоит|купить|скачать|что такое|расскажи|отзыв|сравн|лучше|верс|умеет|возможност|поддержк|интеграц/i
-    .test(String(text || ''))
-}
-
 /** Замена транслита латинским написанием, если оно уже есть в контексте треда.
  *  «расскажи про гемени» + контекст «Gemini — нейросеть Google» → «про Gemini». */
 export function normalizeTranslitNames(text, opts = {}) {
@@ -3911,121 +3905,21 @@ export function normalizeTranslitNames(text, opts = {}) {
   })
 }
 
-const translitCache = new Map()
-const TRANSLIT_CACHE_TTL = 24 * 60 * 60 * 1000
-
-/** Жёсткий потолок на распознавание названия: чат не ждёт модель.
- *  Не успела — ищем как есть (кириллицей), ничего не кэшируем. */
-export const TRANSLIT_TIMEOUT_MS = 2500
-const TIMED_OUT = Symbol('translit-timeout')
-
-function withTimeout(promise, ms) {
-  if (ms <= 0) return Promise.resolve(promise)
-  return new Promise((resolve, reject) => {
-    let done = false
-    const finish = (fn, value) => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      fn(value)
-    }
-    const timer = setTimeout(() => finish(resolve, TIMED_OUT), ms)
-    // Ошибки — наверх: их гасит только фоновый запуск (createSearchNormalizer)
-    Promise.resolve(promise).then((v) => finish(resolve, v), (e) => finish(reject, e))
-  })
-}
-
-const TRANSLIT_PROMPT = (token) => `Название сервиса, программы или нейросети написано по-русски: «${token}». Это транслит/опечатка зарубежного продукта, если по звучанию однозначно восстанавливается латинское название («гемени» → Gemini, «клод» → Claude, «риверфлоу» → Riverflow, «миджорни» → Midjourney). Ответь ТОЛЬКО официальным латинским названием одним словом (без пояснений и кавычек). Если это обычное русское слово или однозначного варианта нет — ответь ровно NO.`
-
-/** Каноничное латинское название для кириллического транслита: модель предлагает
- *  вариант, но принимаем его только при фонетическом совпадении с транслитом.
- *  Не уверена / обычное русское слово — пустая строка (ищем как есть). */
-export async function resolveTranslitName(token, opts = {}) {
-  const key = String(token || '').toLowerCase().replace(/ё/g, 'е').trim()
-  if (!key) return ''
-  const cached = opts.noCache ? null : translitCache.get(key)
-  if (cached && Date.now() - cached.t < TRANSLIT_CACHE_TTL) return cached.latin
-  const t0 = Date.now()
-  const ask = typeof opts.resolveName === 'function'
-    ? opts.resolveName(token)
-    : askLLM([{ role: 'user', content: TRANSLIT_PROMPT(token) }], {
-        coarenaKey: opts.coarenaKey || '',
-        coarenaModel: opts.coarenaModel || '',
-        openrouterKey: opts.openrouterKey || '',
-        openrouterModel: opts.openrouterModel || '',
-        geminiKey: opts.geminiKey || '',
-        geminiBaseUrl: opts.geminiBaseUrl || '',
-        geminiModel: opts.geminiModel || '',
-      })
-  // Таймаут — не ошибка: просто ищем как есть и не кэшируем отказ.
-  // Сетевые ошибки идут наверх, в фоновый ловец (createSearchNormalizer).
-  const answer = await withTimeout(ask, opts.timeoutMs ?? TRANSLIT_TIMEOUT_MS)
-  if (answer === TIMED_OUT) {
-    opts.debug?.push({ translit: key, timedOut: true, ms: Date.now() - t0 })
-    return ''
-  }
-  const text = String(answer || '')
-  const word = (text.match(/[A-Za-z][A-Za-z0-9.'’-]{1,24}/) || [''])[0]
-  const latin = word && phoneticSimilar(token, word) && !/^no$/i.test(word) ? word : ''
-  opts.debug?.push({ translit: key, answer: text.slice(0, 40), latin, ms: Date.now() - t0 })
-  if (!opts.noCache) {
-    if (translitCache.size > 200) translitCache.clear()
-    translitCache.set(key, { latin, t: Date.now() })
-  }
-  return latin
-}
-
-function replaceLatinToken(out, token, latin) {
-  return out.replace(new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), latin)
-}
-
-/** Слой модели: только распознавание кандидатов (без контекста и кэша). */
-async function resolveEntityWithModel(text, opts = {}) {
-  const candidates = translitCandidates(text, 2)
-  if (!candidates.length) return text
-  // Кандидаты — параллельно: ждём один таймаут, а не два подряд
-  const names = await Promise.all(candidates.map((token) => resolveTranslitName(token, opts)))
-  let out = text
-  candidates.forEach((token, i) => {
-    if (names[i]) out = replaceLatinToken(out, token, names[i])
-  })
-  return out
-}
-
-/** Блокирующая нормализация (контекст → модель): для диагностики ?wait=1. */
-export async function normalizeSearchEntity(text, opts = {}) {
-  const src = String(text || '')
-  if (!/[а-яё]/i.test(src)) return src
-  const fromContext = normalizeTranslitNames(src, { context: opts.context || '' })
-  return fromContext === src ? resolveEntityWithModel(src, opts) : fromContext
-}
-
-/** Синхронная замена по уже готовому кэшу (без сети): повторные сообщения
- *  треда ищут с латинским названием сразу. */
-function cachedLatinNames(src) {
-  let out = src
-  for (const token of translitCandidates(src, 2)) {
-    const hit = translitCache.get(token.toLowerCase().replace(/ё/g, 'е'))
-    if (!hit || Date.now() - hit.t >= TRANSLIT_CACHE_TTL || !hit.latin) continue
-    out = replaceLatinToken(out, token, hit.latin)
-  }
-  return out
-}
-
-/** Нормализация без ожидания модели: контекст треда применяется сразу (это
- *  чистое вычисление), а распознавание через модель идёт фоном.
- *  current — то, что можно брать в запрос прямо сейчас (0 мс ожидания);
- *  pending — фоновая задача: по завершении кладёт результат в кэш, чтобы
- *  следующие сообщения треда уже искали с латинским названием. */
-export function createSearchNormalizer(text, opts = {}) {
-  const src = String(text || '')
-  const contextual = normalizeTranslitNames(src, { context: opts.context || '' })
-  const ready = opts.noCache ? contextual : cachedLatinNames(contextual)
-  // Модель нужна только когда ни контекст, ни кэш не дали ответа
-  const needModel = ready === src && /[а-яё]/i.test(src) && looksProductQuery(src)
-  // Единственное место, где ошибка гасится: фон не должен ломать ответ
-  const pending = needModel ? resolveEntityWithModel(src, opts).catch(() => ready) : null
-  return { current: ready, pending }
+/** Фолбэк на пустой выдаче: повтор запроса латиницей без модели.
+ *  Оставляем только название, без служебных слов: «что такое миджорни» →
+ *  «midjorni». дж → dj: поиск так находит Midjourney, тогда как «midzhorni»
+ *  ведёт на сквоттерский сайт. */
+export function translitFallbackQuery(text) {
+  const src = String(text || '').trim()
+  if (!/[а-яё]/i.test(src)) return ''
+  // Латиница уже есть — поиск её видит, повтор ничего не даст
+  if (/[A-Za-z]{3,}/.test(src)) return ''
+  const names = src.split(/\s+/).filter((w) => {
+    const low = w.toLowerCase().replace(/ё/g, 'е')
+    return w.length > 3 && !RU_STOP.has(low) && !RU_SUFFIX_RE.test(low)
+  }).map((w) => transliterateRu(w).replace(/dzh/g, 'dj')).filter(Boolean)
+  const latin = (names.length ? names : [transliterateRu(src)]).join(' ').trim()
+  return latin && latin !== src.toLowerCase() ? latin : ''
 }
 
 export function entityFromText(text) {
