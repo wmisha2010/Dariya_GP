@@ -23,6 +23,7 @@ import {
   purchaseSearchSeed,
   threadSearchSeed,
   subscriptionBrandQuery,
+  normalizeSearchEntity,
   isPriceQuery,
   detectPriceCountry,
   countryFromText,
@@ -139,7 +140,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.4 (brain v3.79)'
+const VERSION = 'v0.5.5 (brain v3.80)'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -1272,19 +1273,35 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     (lastSearch && lastSearch.topic && Date.now() - Number(lastSearch.at || 0) < 30 * 60 * 1000
       ? lastSearch.topic
       : '')
-  const threadSearch = threadSearchSeed(command, {
+  // Транслит названия кириллицей («гемени», «клод», «риверфлоу») → латиница:
+  // сначала по латинскому написанию в цитате/истории, иначе модель предлагает
+  // каноничное имя, и оно принимается только при фонетическом совпадении.
+  const translitContext = [incomingPlan.quotedText || '', recentSearchTopic, prevAssistantText].filter(Boolean).join('\n')
+  const searchCommand = text
+    ? await normalizeSearchEntity(text, {
+        context: translitContext,
+        coarenaKey: env.COARENA_API_KEY || '',
+        coarenaModel: env.COARENA_MODEL || '',
+        openrouterKey: env.OPENROUTER_API_KEY || '',
+        openrouterModel: env.OPENROUTER_MODEL || '',
+        geminiKey: env.GEMINI_API_KEY || '',
+        geminiBaseUrl: env.GEMINI_BASE_URL || '',
+        geminiModel: env.GEMINI_MODEL || '',
+      })
+    : command
+  const threadSearch = threadSearchSeed(searchCommand, {
     quotedText: incomingPlan.quotedText || '',
     topic: recentSearchTopic,
   })
   const searchTopic = repeatSearch
     ? repeatSearchSeed(prevAssistantText, contextTexts)
-    : (purchaseSearch || threadSearch || topicFromContext(command, contextTexts))
+    : (purchaseSearch || threadSearch || topicFromContext(searchCommand, contextTexts))
   const topicSeed = offerReply ? offerQuery : searchTopic
   const seed = personQuery || withCityContext(topicSeed, cityHints)
   // Подписка/тарифы на конкретную модель (реплай или прямой вопрос): нужен
   // добор тарифов по бренду/платформе — считаем его заранее, он же говорит,
   // что запрос про сервис, а не про товар (без маркера «руб»)
-  const brandQuery = subscriptionBrandQuery(command, {
+  const brandQuery = subscriptionBrandQuery(searchCommand, {
     quotedText: incomingPlan.quotedText || '',
     topic: recentSearchTopic,
     history: prevAssistantText,
@@ -1302,7 +1319,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Вопросы о нашем разговоре/переписке — только по истории, без веб-поиска
   const historyQuestion = isChatHistoryQuestion(command)
   const searchWanted = !historyQuestion && (searchOnly || detailMode || repeatSearch || offerReply || !!personQuery || !!purchaseSearch || !!threadSearch ||
-    (!isOrphanPersonDetail(command) && shouldSearchWeb(command, {
+    (!isOrphanPersonDetail(command) && shouldSearchWeb(searchCommand, {
       afterPersonSearch: lastPersonSearch,
       replyText: incomingPlan.quotedText || '',
     })))
@@ -1697,12 +1714,23 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
   // reply=… — текст сообщения, на которое отвечают: диагностика повторяет боевой
   // путь, где уточнение склеивается с названием из цитаты
   const replyText = (url.searchParams.get('reply') || '').trim()
-  const seedQuery = threadSearchSeed(q, { quotedText: replyText }) || q
+  // Транслит кириллицей → латиница (как в боевом handleMessage), если не передан brand=
+  const command = await normalizeSearchEntity(q, {
+    context: replyText,
+    coarenaKey: env.COARENA_API_KEY || '',
+    coarenaModel: env.COARENA_MODEL || '',
+    openrouterKey: env.OPENROUTER_API_KEY || '',
+    openrouterModel: env.OPENROUTER_MODEL || '',
+    geminiKey: env.GEMINI_API_KEY || '',
+    geminiBaseUrl: env.GEMINI_BASE_URL || '',
+    geminiModel: env.GEMINI_MODEL || '',
+  })
+  const seedQuery = threadSearchSeed(command, { quotedText: replyText }) || command
   // brand=… или бренд из вопроса/цитаты — как в чате на подписочном вопросе
-  const brandQuery = (url.searchParams.get('brand') || '').trim() || subscriptionBrandQuery(q, { quotedText: replyText })
+  const brandQuery = (url.searchParams.get('brand') || '').trim() || subscriptionBrandQuery(command, { quotedText: replyText })
   // Как в реальном чате: триггер по живой фразе, а в поисковик — очищенный запрос
   const sentQuery = buildSearchQuery(seedQuery, { noCurrencyMarker: !!brandQuery || !!replyText })
-  const searchWanted = shouldSearchWeb(q)
+  const searchWanted = shouldSearchWeb(command)
   const t0 = Date.now()
   const debug: any[] = []
   // nocache=1 — проверить ротацию Tavily ↔ Firecrawl на повторных запросах

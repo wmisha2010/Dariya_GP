@@ -3791,6 +3791,172 @@ export function subscriptionBrandQuery(text, opts = {}) {
   return threadBrandQuery(entity, developer)
 }
 
+// ── Кириллические транслиты названий: «гемени» → Gemini ──────────────────
+// Общая логика, без списков брендов: транслит + фонетический ключ + контекст
+// треда (там обычно есть латинское написание), а если контекста нет — модель
+// предлагает каноничное имя, и оно принимается только при фонетическом совпадении.
+
+const RU_STOP = new Set([
+  'это', 'этот', 'эта', 'эти', 'какой', 'какая', 'какие', 'который', 'которая',
+  'что', 'чтобы', 'как', 'где', 'когда', 'сколько', 'почему', 'зачем', 'также',
+  'стоит', 'стоимость', 'цена', 'цены', 'цену', 'тариф', 'тарифы', 'тарифов',
+  'подписка', 'подписку', 'подписки', 'подписок', 'план', 'планы', 'планов',
+  'отзывы', 'отзыв', 'минусы', 'плюсы', 'сравнение', 'разница', 'лучше', 'хуже',
+  'скачать', 'установить', 'купить', 'заказать', 'оформить', 'подключить',
+  'нейросеть', 'нейросети', 'нейросетью', 'модель', 'модели', 'моделью',
+  'сервис', 'сервисы', 'сервиса', 'программа', 'программы', 'приложение',
+  'приложения', 'бесплатный', 'бесплатная', 'версия', 'версии', 'расскажи',
+  'посмотри', 'посмотреть', 'найди', 'поищи', 'погугли', 'покажи', 'сравни',
+  'работает', 'работают', 'можно', 'нужно', 'есть', 'нет', 'очень', 'просто',
+  'погода', 'погоду', 'новости', 'новость', 'курс', 'курсы', 'время', 'сегодня',
+  'завтра', 'вчера', 'сейчас', 'пожалуйста', 'спасибо', 'привет', 'здравствуй',
+  'такое', 'такой', 'такая', 'такие', 'вообще', 'типа', 'вроде', 'почём', 'почем',
+  'приобрести', 'получить', 'оформить', 'посчитать', 'узнать', 'выбрать', 'подскажи',
+  'объясни', 'пользоваться', 'платить', 'заплатить', 'обновить', 'проверить',
+  'доступен', 'доступна', 'доступно', 'подходит', 'нужна', 'нужен', 'интересует',
+])
+
+/** Русские словоформы (глаголы, прилагательные, отглагольные существительные):
+ *  не могут быть транслитом названия — модель о них не спрашиваем. */
+const RU_SUFFIX_RE = /(?:ться|ть|ти|ость|ение|ание|ый|ий|ая|ое|ые|ых|ому|ами|ями|ах|ях|ов|ев|ам|ям|ут|ют|ит|ат|ят|ла|ли|ло|ешь|ишь|ете|ите|ует|ает|яет|ать|ить|еть)$/
+
+const TRANSLIT_MAP = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i',
+  й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't',
+  у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y',
+  ь: '', э: 'e', ю: 'yu', я: 'ya',
+}
+
+/** Кириллица → латиница (упрощённая практическая транскрипция) */
+export function transliterateRu(text) {
+  return String(text || '').toLowerCase().split('').map((ch) => {
+    if (TRANSLIT_MAP[ch] !== undefined) return TRANSLIT_MAP[ch]
+    return /[a-z]/.test(ch) ? ch : ''
+  }).join('')
+}
+
+/** Фонетический ключ: согласные без гласных, c→k, ph→f, w→v, двойные — одна.
+ *  Ключ один для «гемени» и «Gemini» (gmn), для «клод» и «Claude» (kld). */
+export function phoneticKey(word) {
+  const src = String(word || '').toLowerCase().replace(/[^a-zа-яё]/g, '')
+  if (!src) return ''
+  const lat = /[а-яё]/.test(src) ? transliterateRu(src) : src
+  return lat
+    .replace(/ph/g, 'f')
+    .replace(/ck/g, 'k')
+    .replace(/c(?=[ei])/g, 's')
+    .replace(/c/g, 'k')
+    .replace(/w/g, 'v')
+    .replace(/[aeiouy]/g, '')
+    .replace(/(.)\1+/g, '$1')
+}
+
+/** Похожи ли два названия фонетически (для валидации кандидата) */
+export function phoneticSimilar(a, b) {
+  const ka = phoneticKey(a), kb = phoneticKey(b)
+  if (ka.length < 3 || kb.length < 3) return false
+  const dist = levenshtein(ka, kb)
+  return 1 - dist / Math.max(ka.length, kb.length) >= 0.75
+}
+
+/** Кириллические токены, которые могут быть транслитом названия */
+export function translitCandidates(text, limit = 2) {
+  const seen = new Set()
+  const out = []
+  for (const m of String(text || '').matchAll(/[А-Яа-яЁё]{4,}/g)) {
+    const tok = m[0]
+    const low = tok.toLowerCase().replace(/ё/g, 'е')
+    if (RU_STOP.has(low) || seen.has(low)) continue
+    if (RU_SUFFIX_RE.test(low)) continue
+    if (tok.length > 14) continue
+    if (phoneticKey(tok).length < 3) continue
+    seen.add(low)
+    out.push(tok)
+    if (out.length >= limit) break
+  }
+  return out
+}
+
+/** Вопрос о продукте/сервисе — только там ищем транслиты названий */
+export function looksProductQuery(text) {
+  return /нейросет|модел|сервис|программ|приложени|тариф|подписк|цен|стоимост|сколько стоит|купить|скачать|что такое|расскажи|отзыв|сравн|лучше|верс/i
+    .test(String(text || ''))
+}
+
+/** Замена транслита латинским написанием, если оно уже есть в контексте треда.
+ *  «расскажи про гемени» + контекст «Gemini — нейросеть Google» → «про Gemini». */
+export function normalizeTranslitNames(text, opts = {}) {
+  const src = String(text || '')
+  if (!src || !/[а-яё]/i.test(src)) return src
+  const context = String(opts.context || '')
+  if (!context) return src
+  const latin = [...new Set([...context.matchAll(/[A-Za-z][A-Za-z0-9.'’-]{2,}/g)].map((m) => m[0]))]
+    .filter((w) => !DEV_STOPWORDS.has(w.toLowerCase()))
+  if (!latin.length) return src
+  return src.replace(/[А-Яа-яЁё][А-Яа-яЁё-]{2,}/g, (tok) => {
+    const low = tok.toLowerCase().replace(/ё/g, 'е')
+    if (RU_STOP.has(low)) return tok
+    if (phoneticKey(tok).length < 3) return tok
+    const hit = latin.find((lat) => phoneticSimilar(tok, lat))
+    return hit || tok
+  })
+}
+
+const translitCache = new Map()
+const TRANSLIT_CACHE_TTL = 24 * 60 * 60 * 1000
+
+/** Каноничное латинское название для кириллического транслита: модель предлагает
+ *  вариант, но принимаем его только при фонетическом совпадении с транслитом.
+ *  Не уверена / обычное русское слово — пустая строка (ищем как есть). */
+export async function resolveTranslitName(token, opts = {}) {
+  const key = String(token || '').toLowerCase().replace(/ё/g, 'е').trim()
+  if (!key) return ''
+  const cached = opts.noCache ? null : translitCache.get(key)
+  if (cached && Date.now() - cached.t < TRANSLIT_CACHE_TTL) return cached.latin
+  let answer = ''
+  if (typeof opts.resolveName === 'function') {
+    answer = String(await opts.resolveName(token) || '').trim()
+  } else {
+    const prompt = `Название сервиса, программы или нейросети написано по-русски: «${token}». Если это однозначно транслит или опечатка известного зарубежного продукта — ответь ТОЛЬКО его официальным латинским названием одним словом (например: Gemini). Если это обычное русское слово или ты не уверена — ответь ровно NO.`
+    try {
+      const text = await askLLM([{ role: 'user', content: prompt }], {
+        coarenaKey: opts.coarenaKey || '',
+        coarenaModel: opts.coarenaModel || '',
+        openrouterKey: opts.openrouterKey || '',
+        openrouterModel: opts.openrouterModel || '',
+        geminiKey: opts.geminiKey || '',
+        geminiBaseUrl: opts.geminiBaseUrl || '',
+        geminiModel: opts.geminiModel || '',
+      })
+      answer = String(text || '')
+    } catch { answer = '' }
+  }
+  const word = (answer.match(/[A-Za-z][A-Za-z0-9.'’-]{1,24}/) || [''])[0]
+  const latin = word && phoneticSimilar(token, word) && !/^no$/i.test(word) ? word : ''
+  if (!opts.noCache) {
+    if (translitCache.size > 200) translitCache.clear()
+    translitCache.set(key, { latin, t: Date.now() })
+  }
+  return latin
+}
+
+/** Нормализация названий в поисковой сущности: сначала контекст треда,
+ *  затем (если контекста нет) распознавание моделью с проверкой фонетики. */
+export async function normalizeSearchEntity(text, opts = {}) {
+  const src = String(text || '')
+  if (!src || !/[а-яё]/i.test(src)) return src
+  const fromContext = normalizeTranslitNames(src, { context: opts.context || '' })
+  if (fromContext !== src) return fromContext
+  if (!looksProductQuery(src)) return src
+  let out = src
+  for (const token of translitCandidates(src, 2)) {
+    const latin = await resolveTranslitName(token, opts)
+    if (!latin) continue
+    out = out.replace(new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), latin)
+  }
+  return out
+}
+
 export function entityFromText(text) {
   const head = String(text || '').split(/\n{2,}/)[0].slice(0, 240)
   if (!head.trim()) return ''

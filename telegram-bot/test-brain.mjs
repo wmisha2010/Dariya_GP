@@ -76,6 +76,12 @@ import {
   hasSubscriptionPlans,
   subscriptionBrandQuery,
   developerFromText,
+  transliterateRu,
+  phoneticKey,
+  phoneticSimilar,
+  translitCandidates,
+  normalizeTranslitNames,
+  normalizeSearchEntity,
   isPremiereQuery,
   isDetailRequest,
   detailItemNumber,
@@ -2335,6 +2341,40 @@ console.log('\n── Реплай-уточнение: «посмотри тар
   check('reply: тарифы иностранного сервиса — без «руб» в запросе',
     buildSearchQuery(threadSearchSeed('посмотри тарифы', { quotedText: botAnswer }), { noCurrencyMarker: true }) === 'Riverflow 2.6 Pro тарифы цена')
   check('reply: цены товара по умолчанию всё ещё с «руб»', /руб/.test(buildSearchQuery('где купить чайник')))
+}
+
+console.log('\n── Кириллические названия: транслит и опечатки ──')
+{
+  const thread = 'Gemini — нейросеть Google. Claude 3.5 Sonnet — модель Anthropic.'
+  check('translit: «гемени» → gemeni', transliterateRu('гемени') === 'gemeni')
+  check('phonetic: «гемени» и Gemini — один ключ', phoneticKey('гемени') === phoneticKey('Gemini'))
+  check('phonetic: «клод» ≈ Claude', phoneticSimilar('клод', 'Claude') === true)
+  check('phonetic: «риверфлоу» ≈ Riverflow', phoneticSimilar('риверфлоу', 'Riverflow') === true)
+  check('phonetic: «тарифы» ≠ Gemini', phoneticSimilar('тарифы', 'Gemini') === false)
+  check('translit по контексту: «гемени» → Gemini',
+    normalizeTranslitNames('расскажи про гемени', { context: thread }) === 'расскажи про Gemini')
+  check('translit по контексту: «клод» → Claude',
+    normalizeTranslitNames('а что умеет клод?', { context: thread }) === 'а что умеет Claude?')
+  check('translit по контексту: русские слова не трогаем',
+    normalizeTranslitNames('какая погода в анапе', { context: 'Anapa — город' }) === 'какая погода в анапе')
+  check('кандидаты: «что такое гемени» → гемени',
+    translitCandidates('что такое гемени').join(',') === 'гемени')
+  check('кандидаты: служебные слова и глаголы не трогаем',
+    translitCandidates('Посмотри сколько стоит приобрести подписку').length === 0)
+  check('модель: «что такое гемени» → «что такое Gemini»',
+    await normalizeSearchEntity('что такое гемени', { noCache: true, resolveName: async () => 'Gemini' }) === 'что такое Gemini')
+  check('модель: чужое имя отклоняется по фонетике',
+    await normalizeSearchEntity('что такое гемени', { noCache: true, resolveName: async () => 'Netflix' }) === 'что такое гемени')
+  check('модель: NO от модели — без изменений',
+    await normalizeSearchEntity('что такое гемени', { noCache: true, resolveName: async () => 'NO' }) === 'что такое гемени')
+  check('модель: не продуктовый вопрос — не спрашиваем',
+    await normalizeSearchEntity('какая погода в анапе', { noCache: true, resolveName: async () => 'Anapa' }) === 'какая погода в анапе')
+  check('модель: «сколько стоит подписка на клод» → Claude',
+    await normalizeSearchEntity('сколько стоит подписка на клод', { resolveName: async () => 'Claude' }) === 'сколько стоит подписка на Claude')
+  check('модель: повторный вызов берёт кэш (без нового запроса)',
+    await normalizeSearchEntity('сколько стоит подписка на клод', { resolveName: async () => { throw new Error('cache miss') } }) === 'сколько стоит подписка на Claude')
+  check('запрос: «гемени» без контекста остаётся как есть',
+    normalizeTranslitNames('расскажи про гемени', {}) === 'расскажи про гемени')
 }
 
 console.log('\n── Поиск: когда идти в интернет ──')

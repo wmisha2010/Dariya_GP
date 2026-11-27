@@ -68,10 +68,16 @@ globalThis.fetch = async (url, init = {}) => {
   // LLM: отвечаем по контексту выдачи — если в system есть планы, они и попадут
   // в ответ. Так проверяется именно то, что обработчик отдал модели.
   let system = ''
+  let allText = ''
   try {
     const body = JSON.parse(String(init.body || '{}'))
     system = String(body?.messages?.[0]?.content || '')
-  } catch { system = '' }
+    allText = (body?.messages || []).map((m) => String(m?.content || '')).join('\n')
+  } catch { system = ''; allText = '' }
+  // Нормализатор транслита: спрашивает каноничное латинское имя
+  if (/написано по-русски/.test(allText)) {
+    return json({ choices: [{ message: { content: 'Gemini' } }], candidates: [{ content: { parts: [{ text: 'Gemini' }] } }] })
+  }
   llmSystems.push(system)
   const withPlans = /Growth|\$99/.test(system)
   const answer = withPlans
@@ -146,7 +152,27 @@ check('handleMessage: brandQuery с брендом и разработчиком
 check('handleMessage: английские ключи pricing plans cost', /pricing plans cost$/.test(first.brandQuery || ''))
 check('handleMessage: тарифы платформы дошли до модели', llmSystems.some((s) => /Growth/.test(s) && /6\s?000\s+кредитов/.test(s)))
 check('handleMessage: ответ содержит тарифы платформы', /Тарифы платформы/.test(answerText) && /Growth/.test(answerText))
+check('handleMessage: тарифы платформы и API разделены', /Тарифы платформы[\s\S]*Оплата по факту \/ API/.test(answerText))
 check('handleMessage: в ответе нет отговорки «цен нет»', !/Цены на подписку не нашла/.test(answerText))
+
+console.log('\n── handleMessage: кириллический транслит названия ──')
+{
+  const before = searchCalls.length
+  const sentBefore = sentMessages.length
+  await handleMessage({
+    message_id: 1002,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: 'расскажи про гемени',
+  }, env, ctx, { search: fakeSearch })
+  const call = searchCalls[before] || {}
+  const reply = sentMessages.slice(sentBefore).join('\n')
+  check('транслит: поиск вызван', searchCalls.length > before)
+  check('транслит: в запросе латинское Gemini', /Gemini/.test(call.query || ''))
+  check('транслит: кириллицы «гемени» в запросе нет', !/гемени/i.test(call.query || ''))
+  check('транслит: ответ отправлен', Boolean(reply))
+}
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
 process.exit(failed === 0 ? 0 : 1)
