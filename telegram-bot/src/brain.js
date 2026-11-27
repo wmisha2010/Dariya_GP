@@ -3737,10 +3737,38 @@ export function hasSubscriptionPlans(results) {
   return false
 }
 
-export function threadBrandQuery(entity) {
+const DEV_STOPWORDS = new Set([
+  'api', 'ai', 'llm', 'sdk', 'pro', 'max', 'ultra', 'plus', 'mini', 'lite', 'turbo',
+  'flash', 'air', 'nano', 'prime', 'studio', 'vision', 'standard', 'enterprise',
+  'beta', 'alpha', 'gpt', 'http', 'https', 'png', 'jpg', 'jpeg', 'json', 'usd', 'eur',
+])
+
+/** Разработчик/компания из текста: «Riverflow 2.6 Pro — флагман Sourceful»
+ *  → Sourceful. Берём латинское слово с большой буквы, не входящее в название
+ *  модели и не технический термин: по нему ищется страница прайса вендора. */
+export function developerFromText(text, entity = '') {
+  const src = String(text || '').slice(0, 1200)
+  if (!src) return ''
+  const entityTokens = new Set(String(entity || '').toLowerCase().split(/\s+/).filter(Boolean))
+  for (const rawTok of src.replace(/[*_`#>|]/g, ' ').split(/\s+/)) {
+    const tok = rawTok.replace(/^[«"'(\[]+/, '').replace(/[»"',.;:!?)\]]+$/, '')
+    if (!/^[A-Z][A-Za-z0-9&.'’-]{2,}$/.test(tok)) continue
+    const low = tok.toLowerCase()
+    if (entityTokens.has(low) || DEV_STOPWORDS.has(low)) continue
+    return tok
+  }
+  return ''
+}
+
+/** Запрос официального прайса: «Riverflow Sourceful pricing plans cost».
+ *  developer — компания из цитаты, чтобы в выдачу попал сайт вендора, а не
+ *  только русскоязычные обзоры API-агрегаторов. */
+export function threadBrandQuery(entity, developer = '') {
   const b = brandFromEntity(entity)
   if (!b) return ''
-  return `${b} pricing plans subscription`
+  const dev = String(developer || '').trim()
+  const name = dev && dev.toLowerCase() !== b.toLowerCase() ? `${b} ${dev}` : b
+  return `${name} pricing plans cost`
 }
 
 /** Вопрос про подписку/тарифы/планы — признак того, что нужен брендовый поиск */
@@ -3754,9 +3782,13 @@ export function isSubscriptionQuery(text) {
  *  Riverflow 2.6 Pro») — из самого вопроса. Не подписочный вопрос → пусто. */
 export function subscriptionBrandQuery(text, opts = {}) {
   if (!isSubscriptionQuery(text)) return ''
-  const fromThread = entityFromText(opts.quotedText || opts.topic || '')
-  const entity = fromThread || entityFromText(text)
-  return threadBrandQuery(entity)
+  // Источник названия и разработчика: цитата реплая → тема прошлого поиска →
+  // прошлый ответ бота → сам вопрос
+  const threadText = String(opts.quotedText || opts.topic || opts.history || '').trim()
+  const entity = entityFromText(threadText) || entityFromText(text)
+  if (!entity) return ''
+  const developer = developerFromText(threadText || text, entity)
+  return threadBrandQuery(entity, developer)
 }
 
 export function entityFromText(text) {

@@ -75,6 +75,7 @@ import {
   brandFromEntity,
   hasSubscriptionPlans,
   subscriptionBrandQuery,
+  developerFromText,
   isPremiereQuery,
   isDetailRequest,
   detailItemNumber,
@@ -2285,8 +2286,14 @@ console.log('\n── Реплай-уточнение: «посмотри тар
   check('reply: поиск запускается по реплаю', shouldSearchWeb('посмотри тарифы', { replyText: botAnswer }) === true)
   check('reply: «посмотри тарифы» без реплая — не ищем', shouldSearchWeb('посмотри тарифы') === false)
   check('reply: болтовня в реплае не ищется', shouldSearchWeb('спасибо!', { replyText: botAnswer }) === false)
-  check('brand: «Riverflow 2.6 Pro» → «Riverflow pricing plans subscription»', threadBrandQuery('Riverflow 2.6 Pro') === 'Riverflow pricing plans subscription')
-  check('brand: «Claude 3.5 Sonnet» → «Claude pricing plans subscription»', threadBrandQuery('Claude 3.5 Sonnet') === 'Claude pricing plans subscription')
+  check('brand: «Riverflow 2.6 Pro» → «Riverflow pricing plans cost»', threadBrandQuery('Riverflow 2.6 Pro') === 'Riverflow pricing plans cost')
+  check('brand: «Claude 3.5 Sonnet» → «Claude pricing plans cost»', threadBrandQuery('Claude 3.5 Sonnet') === 'Claude pricing plans cost')
+  check('brand: разработчик в запросе — «Riverflow Sourceful pricing plans cost»',
+    threadBrandQuery('Riverflow 2.6 Pro', 'Sourceful') === 'Riverflow Sourceful pricing plans cost')
+  check('brand: разработчик = бренд — без дубля', threadBrandQuery('Riverflow 2.6 Pro', 'riverflow') === 'Riverflow pricing plans cost')
+  check('brand: разработчик из цитаты «флагман Sourceful»',
+    developerFromText('🔎 Riverflow 2.6 Pro — что известно\n\n1. Это флагман **Sourceful**: одна модель и text-to-image.', 'Riverflow 2.6 Pro') === 'Sourceful')
+  check('brand: без отдельной компании разработчика нет', developerFromText('Claude 3.5 Sonnet — версия Anthropic', 'Claude 3.5 Sonnet') === 'Anthropic')
   check('brand: пусто/без латиницы → пусто', threadBrandQuery('') === '' && threadBrandQuery('нейросеть') === '')
   check('subscription: «сколько стоит подписка» — подписочный вопрос', isSubscriptionQuery('сколько стоит подписка') === true)
   check('subscription: «посмотри тарифы» — подписочный вопрос', isSubscriptionQuery('посмотри тарифы') === true)
@@ -2297,11 +2304,21 @@ console.log('\n── Реплай-уточнение: «посмотри тар
   check('prompt: заголовок с ценами — «Тарифы и цены: …», без «цен не нашла»',
     SYSTEM_PROMPT.includes('Тарифы и цены: <название>'))
   check('subscription: прямой вопрос — бренд из самого вопроса',
-    subscriptionBrandQuery('сколько стоит подписка на Riverflow 2.6 Pro') === 'Riverflow pricing plans subscription')
+    subscriptionBrandQuery('сколько стоит подписка на Riverflow 2.6 Pro') === 'Riverflow pricing plans cost')
   check('subscription: прямой вопрос про ChatGPT Plus',
-    subscriptionBrandQuery('сколько стоит подписка на ChatGPT Plus') === 'ChatGPT pricing plans subscription')
+    subscriptionBrandQuery('сколько стоит подписка на ChatGPT Plus') === 'ChatGPT pricing plans cost')
   check('subscription: реплай — бренд из цитаты, а не из «посмотри тарифы»',
-    subscriptionBrandQuery('посмотри тарифы', { quotedText: '🔎 Riverflow 2.6 Pro — что известно' }) === 'Riverflow pricing plans subscription')
+    subscriptionBrandQuery('посмотри тарифы', { quotedText: '🔎 Riverflow 2.6 Pro — что известно' }) === 'Riverflow pricing plans cost')
+  check('subscription: реплай с разработчиком → Riverflow Sourceful pricing plans cost',
+    subscriptionBrandQuery('Посмотри сколько стоит приобрести подписку', {
+      quotedText: '🔎 Riverflow 2.6 Pro — что известно\n\nЭто флагман **Sourceful**: одна модель для text-to-image и image-to-image.',
+    }) === 'Riverflow Sourceful pricing plans cost')
+  check('subscription: разработчик берётся и из недавней истории',
+    subscriptionBrandQuery('сколько стоит подписка', {
+      history: 'Riverflow 2.6 Pro — флагман Sourceful, релиз 29 октября 2026',
+    }) === 'Riverflow Sourceful pricing plans cost')
+  check('subscription: тема прошлого поиска — тоже источник',
+    subscriptionBrandQuery('посмотри тарифы', { topic: 'новой нейросети Riverflow V2.6 Pro' }) === 'Riverflow pricing plans cost')
   check('subscription: не подписочный вопрос — брендового запроса нет',
     subscriptionBrandQuery('что скажешь о новой нейросети Riverflow V2.6 Pro?') === '')
   check('subscription: без латиницы в вопросе — нет', subscriptionBrandQuery('сколько стоит подписка') === '')

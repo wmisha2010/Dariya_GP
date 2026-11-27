@@ -139,7 +139,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.3 (brain v3.78)'
+const VERSION = 'v0.5.4 (brain v3.79)'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -1286,7 +1286,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // что запрос про сервис, а не про товар (без маркера «руб»)
   const brandQuery = subscriptionBrandQuery(command, {
     quotedText: incomingPlan.quotedText || '',
-    topic: searchState?.topic || '',
+    topic: recentSearchTopic,
+    history: prevAssistantText,
   })
   const seedQuery = buildSearchQuery(seed, {
     prevAssistant: prevAssistantText,
@@ -1693,10 +1694,14 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
   if (key && url.searchParams.get('key') !== key) return json({ ok: false, error: 'неверный key' }, 403)
   const q = (url.searchParams.get('q') || '').trim()
   if (!q) return json({ ok: false, error: 'укажите ?q=поисковый+запрос' }, 400)
-  // brand=… или бренд из самого вопроса — как в чате на подписочном вопросе
-  const brandQuery = (url.searchParams.get('brand') || '').trim() || subscriptionBrandQuery(q)
+  // reply=… — текст сообщения, на которое отвечают: диагностика повторяет боевой
+  // путь, где уточнение склеивается с названием из цитаты
+  const replyText = (url.searchParams.get('reply') || '').trim()
+  const seedQuery = threadSearchSeed(q, { quotedText: replyText }) || q
+  // brand=… или бренд из вопроса/цитаты — как в чате на подписочном вопросе
+  const brandQuery = (url.searchParams.get('brand') || '').trim() || subscriptionBrandQuery(q, { quotedText: replyText })
   // Как в реальном чате: триггер по живой фразе, а в поисковик — очищенный запрос
-  const sentQuery = buildSearchQuery(q, { noCurrencyMarker: !!brandQuery })
+  const sentQuery = buildSearchQuery(seedQuery, { noCurrencyMarker: !!brandQuery || !!replyText })
   const searchWanted = shouldSearchWeb(q)
   const t0 = Date.now()
   const debug: any[] = []
