@@ -120,9 +120,6 @@ const env = {
   WEB_SEARCH: 'on',
   OPENROUTER_API_KEY: 'stub-key',
   OPENROUTER_MODEL: 'stub/model',
-  // Быстрый резолвер названий ходит в Coarena напрямую (без персоны)
-  COARENA_API_KEY: 'stub-key',
-  COARENA_MODEL: 'stub/model',
   TIMEZONE: 'Europe/Moscow',
 }
 // waitUntil собираем: фоновая нормализация названия должна догреться до конца теста
