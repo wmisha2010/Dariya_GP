@@ -158,7 +158,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.1 (brain v3.89)'
+const VERSION = 'v0.6.3 (brain v3.89)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -752,6 +752,7 @@ function musicSharedBy(msg: any, from: any): string {
   if (origin?.type === 'user' && origin.sender_user) return telegramSenderLabel(origin.sender_user)
   if (origin?.type === 'hidden_user') return String(origin.sender_user_name || '').trim()
   if (msg?.forward_from) return telegramSenderLabel(msg.forward_from)
+  if (msg?.forward_sender_name) return String(msg.forward_sender_name).trim()
   if (msg?.forward_from_chat) return String(msg.forward_from_chat.title || msg.forward_from_chat.username || '').trim()
   if (msg?.sender_chat) return String(msg.sender_chat.title || msg.sender_chat.username || '').trim()
   return telegramSenderLabel(from)
@@ -762,6 +763,7 @@ function musicSharedByUserId(msg: any, from: any): string {
   const origin = msg?.forward_origin
   if (origin?.type === 'user' && origin.sender_user?.id) return String(origin.sender_user.id)
   if (origin?.type === 'channel' || origin?.type === 'hidden_user') return ''
+  if (msg?.forward_sender_name) return ''
   if (msg?.forward_from?.id) return String(msg.forward_from.id)
   const id = String(from?.id || '')
   return id.startsWith('-') ? '' : id
@@ -820,33 +822,51 @@ async function saveMusicTrack(db: any, row: {
   }
 }
 
-/** Автоиндексация: аудио в музыкальном топике и импорт владельцем в личке. */
-async function indexMusicMessage(msg: any, env: Env, db: any, isPrivate: boolean, token: string): Promise<boolean> {
+/** Тихий импорт аудио владельцем в личке: сохранить в каталог, поставить
+ *  реакцию и вернуть true. true — сообщение обработано, в LLM не идём даже
+ *  при ошибке D1: иначе трек уйдёт в текстовую цепочку и сожгёт лимиты. */
+async function importPrivateOwnerAudio(msg: any, env: Env, db: any, token: string): Promise<boolean> {
+  if (msg?.chat?.type !== 'private') return false
+  const file = audioFileFromMessage(msg)
+  if (!file) return false
+  // В личке отправитель — владелец; при отсутствии from берём id личного чата.
+  const from = msg?.from || { id: msg?.chat?.id }
+  if (!(await isOwnerSender(db, from, env))) return false
+  const target = await musicTarget(db, env)
+  const row = {
+    chatId: target.chatId,
+    threadId: target.threadId,
+    fileId: file.fileId,
+    fileUniqueId: file.fileUniqueId,
+    title: file.title || titleFromFileName(file.fileName),
+    performer: file.performer,
+    fileName: file.fileName,
+    caption: file.caption,
+    sharedBy: musicSharedBy(msg, from),
+    sharedByUserId: musicSharedByUserId(msg, from),
+  }
+  let status = await saveMusicTrack(db, row)
+  // Один безопасный повтор: INSERT OR IGNORE идемпотентен по
+  // (chat_id, file_unique_id), поэтому дубль не появится, даже если первый
+  // INSERT успел примениться, но D1 вернул ошибку.
+  if (status === 'error') status = await saveMusicTrack(db, row)
+  if (status === 'error') {
+    console.error('private music import failed after retry', { fileUniqueId: file.fileUniqueId, chatId: target.chatId })
+    return true
+  }
+  await rememberForwardAuthor(db, msg, target.chatId)
+  if (msg?.message_id) {
+    await setMessageReactionSafe(token, msg.chat?.id, Number(msg.message_id), status === 'dup' ? '👌' : '👍')
+  }
+  return true
+}
+
+/** Автоиндексация аудио в музыкальном топике группы. Личный импорт
+ *  владельцем живёт отдельно — в importPrivateOwnerAudio выше. */
+async function indexMusicMessage(msg: any, env: Env, db: any, token: string): Promise<boolean> {
   const file = audioFileFromMessage(msg)
   if (!file) return false
   const from = msg?.from
-  if (isPrivate) {
-    if (!(await isOwnerSender(db, from, env))) return false
-    const target = await musicTarget(db, env)
-    const status = await saveMusicTrack(db, {
-      chatId: target.chatId,
-      threadId: target.threadId,
-      fileId: file.fileId,
-      fileUniqueId: file.fileUniqueId,
-      title: file.title || titleFromFileName(file.fileName),
-      performer: file.performer,
-      fileName: file.fileName,
-      caption: file.caption,
-      sharedBy: musicSharedBy(msg, from),
-      sharedByUserId: musicSharedByUserId(msg, from),
-    })
-    if (status === 'error') return false
-    await rememberForwardAuthor(db, msg, target.chatId)
-    if (msg?.message_id) {
-      await setMessageReactionSafe(token, msg.chat.id, Number(msg.message_id), status === 'dup' ? '👌' : '👍')
-    }
-    return true
-  }
   const chatId = String(msg?.chat?.id || '')
   const threadId = String(msg?.message_thread_id ?? msg?.reply_to_message?.message_thread_id ?? '').trim()
   const target = await musicTarget(db, env)
@@ -1193,6 +1213,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const authorLabel: string = senderProfile.label
   const token = env.TELEGRAM_BOT_TOKEN
 
+  // 0. Тихий импорт аудио владельцем в личке — строго до плана вложений,
+  // стандартных ответов и LLM. Распознали аудио владельца → гарантированный
+  // return, даже если D1 не принял запись.
+  if (isPrivate) {
+    const privateDb = await ensureSchema(env)
+    if (await importPrivateOwnerAudio(msg, env, privateDb, token)) return
+  }
+
   const botId = await getBotId(token)
 
   // Фото, GIF-анимации и голосовые: msg.text может отсутствовать, подпись хранится в caption
@@ -1239,10 +1267,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     return
   }
 
-  // Музыкальный каталог: тихо индексируем аудио. Срабатывает до проверки
-  // «к нам ли обращение»: новые треки в музыкальной ветке и импорт владельцем
-  // в личке не должны зависеть от упоминания бота.
-  if (await indexMusicMessage(msg, env, catalogDb, isPrivate, token)) return
+  // Музыкальный каталог (группа): тихо индексируем аудио в музыкальной ветке
+  // до проверки «к нам ли обращение» — трек не должен зависеть от упоминания.
+  // Личный импорт владельцем уже обработан выше, до LLM.
+  if (!isPrivate && await indexMusicMessage(msg, env, catalogDb, token)) return
 
   // /start — приветствие; /help — справка (отвечаем сразу, даже в группе)
   if (/^\/start(?:@\w+)?\s*$/i.test(text)) {

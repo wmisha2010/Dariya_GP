@@ -425,7 +425,178 @@ console.log('\n── handleMessage: музыкальный каталог ─�
   check('music import: реакция 👌 на дубль',
     reactions.slice(react2).some((r) => r.emoji === '👌' && r.message_id === 3004))
 
-  // 2.5. Трек от Юли: id автора и имя/ник участницы для поиска по падежам
+  // 2.1. Аудио документом (не message.audio) — тоже тихий импорт, без LLM
+  const docLlm = llmSystems.length
+  const docChat = sentMessages.length
+  const docReact = reactions.length
+  await handleMessage({
+    message_id: 3013,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9001, type: 'private' },
+    from: owner,
+    document: {
+      file_id: 'audio-doc-wav',
+      file_unique_id: 'uniq-doc-wav',
+      file_name: 'document-track.wav',
+      mime_type: 'audio/wav',
+      title: 'Документ',
+      performer: 'Тест',
+    },
+    caption: 'документ из лички',
+  }, musicEnv, ctx)
+  check('music import: аудио документом сохранено',
+    db.tracks.some((t) => t.file_unique_id === 'uniq-doc-wav' && t.file_name === 'document-track.wav'))
+  check('music import: подпись документа сохранена',
+    db.tracks.find((t) => t.file_unique_id === 'uniq-doc-wav')?.caption === 'документ из лички')
+  check('music import: аудио документом без LLM и текста',
+    llmSystems.length === docLlm && sentMessages.length === docChat)
+  check('music import: реакция 👍 на аудио документом',
+    reactions.slice(docReact).some((r) => r.emoji === '👍' && r.message_id === 3013))
+
+  // 2.1.1. Расширение .m4a при application/octet-stream — тоже аудио
+  await handleMessage({
+    message_id: 3018,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9001, type: 'private' },
+    from: owner,
+    document: { file_id: 'audio-doc-m4a', file_unique_id: 'uniq-doc-m4a', file_name: 'M4A Track.m4a', mime_type: 'application/octet-stream' },
+  }, musicEnv, ctx)
+  check('music import: m4a-документ распознан по расширению',
+    db.tracks.some((t) => t.file_unique_id === 'uniq-doc-m4a' && t.file_name === 'M4A Track.m4a'))
+
+  // 2.2. Пересланный в личку трек: автор из forward_origin, без LLM
+  const fwdLlm = llmSystems.length
+  const fwdChat = sentMessages.length
+  const fwdReact = reactions.length
+  const fwdAudio = {
+    file_id: 'audio-forwarded-channel',
+    file_unique_id: 'uniq-forwarded-channel',
+    title: 'Форвард',
+    performer: 'Канал',
+    file_name: 'forwarded.mp3',
+  }
+  await handleMessage({
+    message_id: 3014,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9001, type: 'private' },
+    from: owner,
+    forward_origin: { type: 'channel', chat: { id: -100998877, title: 'Музыкальный канал' } },
+    audio: fwdAudio,
+  }, musicEnv, ctx)
+  check('music import: пересланный трек сохранён',
+    db.tracks.some((t) => t.file_unique_id === 'uniq-forwarded-channel' && t.chat_id === String(musicChat)))
+  check('music import: автор форварда из forward_origin',
+    db.tracks.find((t) => t.file_unique_id === 'uniq-forwarded-channel')?.shared_by === 'Музыкальный канал')
+  check('music import: пересланный трек без LLM и текста',
+    llmSystems.length === fwdLlm && sentMessages.length === fwdChat)
+  check('music import: реакция 👍 на пересланный трек',
+    reactions.slice(fwdReact).some((r) => r.emoji === '👍' && r.message_id === 3014))
+
+  // 2.3. Повторная пересылка того же file_unique_id — 👌, без дубля и LLM
+  const fwdDupReact = reactions.length
+  await handleMessage({
+    message_id: 3015,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9001, type: 'private' },
+    from: owner,
+    forward_origin: { type: 'channel', chat: { id: -100998877, title: 'Музыкальный канал' } },
+    audio: fwdAudio,
+  }, musicEnv, ctx)
+  check('music import: повторный форвард не создал дубль',
+    db.tracks.filter((t) => t.file_unique_id === 'uniq-forwarded-channel').length === 1)
+  check('music import: повторный форвард без LLM', llmSystems.length === fwdLlm)
+  check('music import: реакция 👌 на повторный форвард',
+    reactions.slice(fwdDupReact).some((r) => r.emoji === '👌' && r.message_id === 3015))
+
+  // 2.4. Старый forward_from / forward_sender_name — имя автора не теряется
+  await handleMessage({
+    message_id: 3016,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9001, type: 'private' },
+    from: owner,
+    forward_sender_name: 'Скрытый автор',
+    audio: { file_id: 'audio-legacy-forward', file_unique_id: 'uniq-legacy-forward', title: 'Легаси', performer: 'Тест' },
+  }, musicEnv, ctx)
+  check('music import: старый forward_sender_name сохранён как автор',
+    db.tracks.find((t) => t.file_unique_id === 'uniq-legacy-forward')?.shared_by === 'Скрытый автор')
+  check('music import: скрытый автор не подменяется id переславшего',
+    db.tracks.find((t) => t.file_unique_id === 'uniq-legacy-forward')?.shared_by_user_id === '')
+
+  // 2.4.1. Старый forward_from (пользователь) — id и имя автора
+  await handleMessage({
+    message_id: 3019,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9001, type: 'private' },
+    from: owner,
+    forward_from: { id: 8001, is_bot: false, first_name: 'Иван', username: 'ivan' },
+    audio: { file_id: 'audio-legacy-user', file_unique_id: 'uniq-legacy-user', title: 'От Ивана' },
+  }, musicEnv, ctx)
+  check('music import: старый forward_from сохранён как автор',
+    (db.tracks.find((t) => t.file_unique_id === 'uniq-legacy-user')?.shared_by || '').includes('Иван'))
+  check('music import: старый forward_from сохранил user_id',
+    db.tracks.find((t) => t.file_unique_id === 'uniq-legacy-user')?.shared_by_user_id === '8001')
+
+  // 2.5. Ошибка D1 при импорте не должна отправлять аудио в LLM
+  const brokenDb = fakeMusicDb()
+  const brokenPrepare = brokenDb.prepare.bind(brokenDb)
+  brokenDb.prepare = (sql) => {
+    if (/INSERT OR IGNORE INTO music_tracks/i.test(String(sql))) {
+      return { bind() { return { async run() { throw new Error('D1 unavailable') } } } }
+    }
+    return brokenPrepare(sql)
+  }
+  const brokenLlm = llmSystems.length
+  const brokenChat = sentMessages.length
+  const originalConsoleError = console.error
+  console.error = () => { /* ожидаемая ошибка симулированного D1 */ }
+  try {
+    await handleMessage({
+      message_id: 3017,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: 9001, type: 'private' },
+      from: owner,
+      audio: { file_id: 'audio-broken-db', file_unique_id: 'uniq-broken-db', title: 'Без D1' },
+    }, { ...musicEnv, DB: brokenDb }, ctx)
+  } finally {
+    console.error = originalConsoleError
+  }
+  check('music import: ошибка D1 не уводит трек в LLM и текст',
+    llmSystems.length === brokenLlm && sentMessages.length === brokenChat)
+
+  // 2.5.1. Один retry: временная ошибка первого INSERT не теряет трек
+  const flakyDb = fakeMusicDb()
+  const flakyPrepare = flakyDb.prepare.bind(flakyDb)
+  let flakyFailuresLeft = 1
+  flakyDb.prepare = (sql) => {
+    if (/INSERT OR IGNORE INTO music_tracks/i.test(String(sql)) && flakyFailuresLeft > 0) {
+      flakyFailuresLeft -= 1
+      return { bind() { return { async run() { throw new Error('temporary D1 error') } } } }
+    }
+    return flakyPrepare(sql)
+  }
+  const flakyLlm = llmSystems.length
+  const flakyChat = sentMessages.length
+  const flakyReact = reactions.length
+  console.error = () => { /* ожидаемая первая ошибка симулированного D1 */ }
+  try {
+    await handleMessage({
+      message_id: 3020,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: 9001, type: 'private' },
+      from: owner,
+      audio: { file_id: 'audio-flaky-db', file_unique_id: 'uniq-flaky-db', title: 'После retry' },
+    }, { ...musicEnv, DB: flakyDb }, ctx)
+  } finally {
+    console.error = originalConsoleError
+  }
+  check('music import: retry сохранил трек после временной ошибки D1',
+    flakyFailuresLeft === 0 && flakyDb.tracks.some((t) => t.file_unique_id === 'uniq-flaky-db'))
+  check('music import: retry не вызвал LLM и текст',
+    llmSystems.length === flakyLlm && sentMessages.length === flakyChat)
+  check('music import: реакция 👍 после успешного retry',
+    reactions.slice(flakyReact).some((r) => r.emoji === '👍' && r.message_id === 3020))
+
+  // 2.6. Трек от Юли: id автора и имя/ник участницы для поиска по падежам
   await handleMessage(groupMsg({
     message_id: 3009,
     message_thread_id: musicThread,
