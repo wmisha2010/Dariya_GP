@@ -155,18 +155,22 @@ check('handleMessage: в ответе нет отговорки «цен нет�
 
 console.log('\n── handleMessage: фолбэк латиницей на пустой выдаче ──')
 {
-  // Кириллица дала один результат, транслит латиницей — два
+  // Кириллица дала пять результатов без названия латиницей, транслит — с Gemini
   const thinCalls = []
   let n = 0
+  const junk = [
+    { title: 'Википедия: Комарки Испании', snippet: 'муниципалитет', url: 'https://ru.wikipedia.org/wiki/Комарки', engine: 'stub' },
+    { title: 'Погода в Испании', snippet: 'прогноз', url: 'https://example.com/weather', engine: 'stub' },
+  ]
   const thinSearch = async (query, opts = {}) => {
     thinCalls.push({ query, noCache: Boolean(opts.noCache) })
     n += 1
-    const one = [{ title: 'Гемени — обзор', snippet: 'обзор', url: 'https://example.com/gemeni', engine: 'stub' }]
-    const two = [
-      { title: 'Gemini — Google', snippet: 'модель', url: 'https://gemini.google.com', engine: 'stub' },
-      { title: 'Gemini vs ChatGPT', snippet: 'сравнение', url: 'https://example.com/cmp', engine: 'stub' },
-    ]
-    return n === 1 ? one : two
+    return n === 1
+      ? junk
+      : [
+          { title: 'Gemini — Google', snippet: 'модель', url: 'https://gemini.google.com', engine: 'stub' },
+          { title: 'Gemini vs ChatGPT', snippet: 'сравнение', url: 'https://example.com/cmp', engine: 'stub' },
+        ]
   }
   const sentBefore = sentMessages.length
   await handleMessage({
@@ -177,20 +181,20 @@ console.log('\n── handleMessage: фолбэк латиницей на пус
     text: 'расскажи про гемени',
   }, env, ctx, { search: thinSearch })
   const reply = sentMessages.slice(sentBefore).join('\n')
-  check('фолбэк: латиница — второй запрос', thinCalls.length === 2)
+  check('фолбэк: мусорная выдача — второй запрос', thinCalls.length === 2)
   check('фолбэк: первый запрос кириллицей, без модели', /гемени/i.test(thinCalls[0]?.query || ''))
   check('фолбэк: повтор без кэша — латиницей', thinCalls[1]?.query === 'gemeni' && thinCalls[1]?.noCache === true)
   check('фолбэк: ответ отправлен', Boolean(reply))
   check('фолбэк: фоновых задач нет', bg.length === 0)
 }
 {
-  // Выдача и так богатая — повтор не нужен
+  // Название уже есть латиницей в выдаче — повтор не нужен
   const richCalls = []
   const richSearch = async (query) => {
     richCalls.push(query)
     return [
-      { title: 'a', snippet: 'a', url: 'https://a.example', engine: 'stub' },
-      { title: 'b', snippet: 'b', url: 'https://b.example', engine: 'stub' },
+      { title: 'Gemini — Google', snippet: 'модель', url: 'https://gemini.google.com', engine: 'stub' },
+      { title: 'Gemini vs ChatGPT', snippet: 'сравнение', url: 'https://example.com/cmp', engine: 'stub' },
     ]
   }
   await handleMessage({
@@ -200,7 +204,7 @@ console.log('\n── handleMessage: фолбэк латиницей на пус
     from: { id: 42, is_bot: false, first_name: 'Даниил', username: 'owner' },
     text: 'расскажи про гемени',
   }, env, ctx, { search: richSearch })
-  check('фолбэк: при двух результатах повтора нет', richCalls.length === 1)
+  check('фолбэк: название есть в выдаче — повтора нет', richCalls.length === 1)
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)

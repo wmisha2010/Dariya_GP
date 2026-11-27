@@ -3922,6 +3922,24 @@ export function translitFallbackQuery(text) {
   return latin && latin !== src.toLowerCase() ? latin : ''
 }
 
+/** Нужен ли повтор латиницей: название из запроса не встречается в выдаче
+ *  ни одним латинским словом (по фонетике) или выдача пустая. Считать
+ *  результаты бессполезно — поисковик отдаёт пятёрку даже на бессмыслицу.
+ *  Поисковик сам понимает транслит, но на редком названии может выдать
+ *  мусор (Википедия про «Комарки Испании» вместо Midjourney). */
+export function needsTranslitRetry(results, text) {
+  const list = Array.isArray(results) ? results : []
+  const names = translitCandidates(text, 2)
+  if (!names.length) return false
+  const latin = []
+  for (const r of list.slice(0, 5)) {
+    const blob = `${r?.title || ''} ${r?.snippet || ''} ${r?.url || ''}`
+    for (const m of blob.matchAll(/[A-Za-z][A-Za-z0-9.'’-]{2,}/g)) latin.push(m[0])
+  }
+  if (!latin.length) return true
+  return !names.some((name) => latin.some((word) => phoneticSimilar(name, word)))
+}
+
 export function entityFromText(text) {
   const head = String(text || '').split(/\n{2,}/)[0].slice(0, 240)
   if (!head.trim()) return ''

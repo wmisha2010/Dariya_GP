@@ -82,6 +82,7 @@ import {
   translitCandidates,
   normalizeTranslitNames,
   translitFallbackQuery,
+  needsTranslitRetry,
   isPremiereQuery,
   isDetailRequest,
   detailItemNumber,
@@ -2375,6 +2376,26 @@ console.log('\n── Кириллические названия: трансл�
   check('фолбэк: русская фраза без названия — транслит всей фразы',
     translitFallbackQuery('какая погода в анапе') === 'anape')
   check('фолбэк: пустая строка', translitFallbackQuery('') === '')
+  // Триггер: название не встречается в выдаче латиницей
+  const junk = [
+    { title: 'Википедия: Комарки Испании', snippet: 'муниципалитет', url: 'https://ru.wikipedia.org/wiki/Комарки' },
+    { title: 'Википедия: Балеарские острова', snippet: 'острова', url: 'https://ru.wikipedia.org/wiki/Балеарские' },
+  ]
+  const good = [
+    { title: 'Midjourney — Википедия', snippet: 'нейросеть', url: 'https://ru.wikipedia.org/wiki/Midjourney' },
+    { title: 'Как пользоваться Суно', snippet: 'Suno AI — генератор музыки', url: 'https://dtf.ru/suno' },
+  ]
+  check('триггер: мусорная выдача без названия → повтор',
+    needsTranslitRetry(junk, 'что такое миджорни') === true)
+  check('триггер: название есть латиницей → без повтора',
+    needsTranslitRetry(good, 'что такое миджорни') === false)
+  check('триггер: другой продукт не спасает',
+    needsTranslitRetry(good, 'расскажи про клод') === true)
+  check('триггер: пустая выдача → повтор', needsTranslitRetry([], 'что такое миджорни') === true)
+  check('триггер: в запросе нет названия → не повторяем',
+    needsTranslitRetry(junk, 'какая сегодня погода') === false)
+  check('триггер: латиница в URL тоже считается',
+    needsTranslitRetry([{ title: 'Гемени — обзор', snippet: 'обзор', url: 'https://example.com/gemeni' }], 'расскажи про гемени') === false)
   check('запрос: «гемени» без контекста остаётся как есть',
     normalizeTranslitNames('расскажи про гемени', {}) === 'расскажи про гемени')
   check('запрос: висячий предлог перед латиницей убран',

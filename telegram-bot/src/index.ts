@@ -25,6 +25,7 @@ import {
   subscriptionBrandQuery,
   normalizeTranslitNames,
   translitFallbackQuery,
+  needsTranslitRetry,
   isPriceQuery,
   detectPriceCountry,
   countryFromText,
@@ -141,7 +142,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.9 (brain v3.84)'
+const VERSION = 'v0.5.10 (brain v3.85)'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -1399,13 +1400,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         brandQuery,
       }
       let results = await runSearch(searchQuery, searchOpts)
-      // Страховка на случай, где кириллица не нашла ничего: повтор запроса
-      // латиницей (без модели) — но только если он дал больше результатов.
-      if (results.length <= 1) {
+      // Страховка: если в выдаче нет латинского названия (или она пустая) —
+      // повтор запроса латиницей без модели; берём его, если помогает.
+      if (needsTranslitRetry(results, searchQuery)) {
         const alt = translitFallbackQuery(searchQuery)
         if (alt) {
           const retry = await runSearch(alt, { ...searchOpts, noCache: true, fallbackQuery: '', brandQuery: '' })
-          if (retry.length > results.length) {
+          if (retry.length && (!needsTranslitRetry(retry, alt) || retry.length > results.length)) {
             console.log(`webSearch: фолбэк транслитом — «${alt}» (${results.length} → ${retry.length})`)
             results = retry
             searchQueryUsed = alt
@@ -1760,13 +1761,13 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
       debug,
     }
     let results = await webSearch(sentQuery, searchOpts)
-    // Как в чате: пустая выдача → повтор латиницей без модели
+    // Как в чате: нет латинского названия в выдаче → повтор латиницей без модели
     let translitRetry = ''
-    if (results.length <= 1) {
+    if (needsTranslitRetry(results, sentQuery)) {
       const alt = translitFallbackQuery(sentQuery)
       if (alt) {
         const retry = await webSearch(alt, { ...searchOpts, noCache: true, brandQuery: '' })
-        if (retry.length > results.length) {
+        if (retry.length && (!needsTranslitRetry(retry, alt) || retry.length > results.length)) {
           results = retry
           translitRetry = alt
         }
