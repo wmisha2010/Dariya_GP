@@ -75,6 +75,11 @@ globalThis.fetch = async (url, init = {}) => {
     allText = (body?.messages || []).map((m) => String(m?.content || '')).join('\n')
   } catch { system = ''; allText = '' }
   llmSystems.push(system)
+  // Цепочка про GigaChat: модель «отговаривается» — так проверяется анти-повтор
+  if (/GigaChat/.test(system) && /подписк/i.test(system)) {
+    const refusal = 'Точных цифр нет, называть наугад не буду.'
+    return json({ choices: [{ message: { content: refusal } }], candidates: [{ content: { parts: [{ text: refusal }] } }] })
+  }
   const withPlans = /Growth|\$99/.test(system)
   const answer = withPlans
     ? 'Тарифы платформы\n1. Growth — $99/мес, 6 000 кредитов\n\nОплата по факту / API за модель\n1. $0,13 за 1K'
@@ -205,6 +210,46 @@ console.log('\n── handleMessage: фолбэк латиницей на пус
     text: 'расскажи про гемени',
   }, env, ctx, { search: richSearch })
   check('фолбэк: название есть в выдаче — повтора нет', richCalls.length === 1)
+}
+
+console.log('\n── handleMessage: «А подписка Гиги?» → «посмотри» → «а сколько стоит?» ──')
+{
+  const chat = 5150
+  const msg = (text, id) => ({
+    message_id: id,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: chat, type: 'private' },
+    from: { id: chat, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text,
+  })
+  // Выдача со словом GigaChat латиницей — транслит-фолбэк не вмешивается
+  const gcSearch = async (query, opts = {}) => {
+    searchCalls.push({ query, brandQuery: String(opts.brandQuery || '') })
+    return [
+      { title: 'GigaChat Pro — подписка', snippet: 'GigaChat Pro — 300 ₽/мес, GigaChat Max — 3 000 ₽/мес', url: 'https://giga.chat/pricing', engine: 'stub' },
+      { title: 'Тарифы GigaChat', snippet: 'GigaChat Pro 300 ₽ в месяц', url: 'https://example.com/gc', engine: 'stub' },
+    ]
+  }
+  const step = async (text, id) => {
+    const before = searchCalls.length
+    await handleMessage(msg(text, id), env, ctx, { search: gcSearch })
+    return searchCalls.slice(before).map((c) => c)
+  }
+
+  const calls1 = await step('А подписка Гиги?', 2001)
+  check('цепочка: первый вопрос о подписке ищет GigaChat', !!calls1[0] && /GigaChat/.test(calls1[0].query) && /подписк/.test(calls1[0].query))
+  check('цепочка: брендовый запрос тарифов GigaChat', /GigaChat pricing plans cost/.test(calls1[0]?.brandQuery || ''))
+
+  const calls2 = await step('посмотри', 2002)
+  check('цепочка: «посмотри» запускает поиск', calls2.length > 0)
+  check('цепочка: «посмотри» ищет GigaChat + подписку', /GigaChat/.test(calls2[0]?.query || '') && /подписк/.test(calls2[0]?.query || ''))
+  check('цепочка: «посмотри» — без валюты «руб»', !/руб/.test(calls2[0]?.query || ''))
+
+  const calls3 = await step('а сколько стоит?', 2003)
+  check('цепочка: «а сколько стоит?» запускает поиск', calls3.length > 0)
+  check('цепочка: «а сколько стоит?» ищет GigaChat + подписку', /GigaChat/.test(calls3[0]?.query || '') && /подписк/.test(calls3[0]?.query || ''))
+  check('анти-повтор: в ходе после отговорки включён запрет повторять её',
+    llmSystems.some((s) => /В прошлом ответе ты уже сказала/.test(s)))
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)

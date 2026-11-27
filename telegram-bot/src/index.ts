@@ -26,6 +26,10 @@ import {
   normalizeTranslitNames,
   translitFallbackQuery,
   needsTranslitRetry,
+  followUpSearchSeed,
+  subscriptionEntityName,
+  hasPriceRefusal,
+  isSubscriptionQuery,
   isPriceQuery,
   detectPriceCountry,
   countryFromText,
@@ -142,7 +146,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.10 (brain v3.85)'
+const VERSION = 'v0.5.11 (brain v3.86)'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -1287,15 +1291,32 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     quotedText: incomingPlan.quotedText || '',
     topic: recentSearchTopic,
   })
+  // Короткое уточнение «посмотри» / «а сколько стоит?»: само по себе оно даёт
+  // пустой запрос и поиск не запускается — подставляем сервис из прошлого хода
+  // («Гиги» → GigaChat) и спрашиваем тарифы.
+  const followUp = followUpSearchSeed(searchCommand, {
+    quotedText: incomingPlan.quotedText || '',
+    // Несколько прошлых реплик: «посмотри» → «а сколько стоит?» ищет тему через ход
+    prevUser: prevUserTexts.slice(-3).join('\n'),
+    topic: recentSearchTopic,
+    prevAssistant: prevAssistantText,
+  })
+  // Прямой вопрос о подписке на сервис, названный разговорно («а подписка Гиги?»)
+  const subscriptionEntity = followUp ? '' : subscriptionEntityName(searchCommand)
+  const subscriptionSeed = subscriptionEntity && isSubscriptionQuery(searchCommand)
+    ? `${subscriptionEntity} подписка стоимость цена`
+    : ''
   const searchTopic = repeatSearch
     ? repeatSearchSeed(prevAssistantText, contextTexts)
-    : (purchaseSearch || threadSearch || topicFromContext(searchCommand, contextTexts))
+    : (purchaseSearch || threadSearch || followUp || subscriptionSeed || topicFromContext(searchCommand, contextTexts))
   const topicSeed = offerReply ? offerQuery : searchTopic
   const seed = personQuery || withCityContext(topicSeed, cityHints)
   // Подписка/тарифы на конкретную модель (реплай или прямой вопрос): нужен
   // добор тарифов по бренду/платформе — считаем его заранее, он же говорит,
   // что запрос про сервис, а не про товар (без маркера «руб»)
-  const brandQuery = subscriptionBrandQuery(searchCommand, {
+  const brandQuery = (followUp || subscriptionSeed
+    ? subscriptionBrandQuery(followUp || subscriptionSeed)
+    : '') || subscriptionBrandQuery(searchCommand, {
     quotedText: incomingPlan.quotedText || '',
     topic: recentSearchTopic,
     history: prevAssistantText,
@@ -1312,7 +1333,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // иначе «ему 51 год сейчас» уйдёт запросом в пустоту
   // Вопросы о нашем разговоре/переписке — только по истории, без веб-поиска
   const historyQuestion = isChatHistoryQuestion(command)
-  const searchWanted = !historyQuestion && (searchOnly || detailMode || repeatSearch || offerReply || !!personQuery || !!purchaseSearch || !!threadSearch ||
+  const searchWanted = !historyQuestion && (searchOnly || detailMode || repeatSearch || offerReply || !!personQuery || !!purchaseSearch || !!threadSearch || !!followUp || !!subscriptionSeed ||
     (!isOrphanPersonDetail(command) && shouldSearchWeb(searchCommand, {
       afterPersonSearch: lastPersonSearch,
       replyText: incomingPlan.quotedText || '',
@@ -1540,6 +1561,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     geminiModel: env.GEMINI_MODEL || '',
     webContext,
+    // Отговорку про «точных цифр нет» второй раз в треде не повторяем
+    repeatRefusal: hasPriceRefusal(prevAssistantText) && !!(searchDone || followUp || threadSearch || subscriptionSeed),
     memory: memoryFacts,
     senderContext,
     groupChatter: buildGroupContext(chatId, chatterOn),

@@ -83,6 +83,10 @@ import {
   normalizeTranslitNames,
   translitFallbackQuery,
   needsTranslitRetry,
+  subscriptionEntityName,
+  isShortFollowUp,
+  followUpSearchSeed,
+  hasPriceRefusal,
   isPremiereQuery,
   isDetailRequest,
   detailItemNumber,
@@ -2404,6 +2408,44 @@ console.log('\n── Кириллические названия: трансл�
     buildSearchQuery(normalizeTranslitNames('расскажи про клод', { context: 'Claude — Anthropic' })) === 'Claude')
   check('запрос: висячий «про» убран и без латиницы',
     buildSearchQuery('расскажи про гемени') === 'гемени')
+}
+
+console.log('\n── Короткие уточнения после «А подписка Гиги?» ──')
+{
+  const first = 'А подписка Гиги?'
+  const chain = 'GigaChat подписка стоимость цена'
+  check('сущность: «А подписка Гиги?» → GigaChat', subscriptionEntityName(first) === 'GigaChat')
+  check('сущность: «А что умеет Гиги» → GigaChat', subscriptionEntityName('А что умеет Гиги') === 'GigaChat')
+  check('сущность: латиница из вопроса остаётся как есть',
+    subscriptionEntityName('сколько стоит подписка на Claude Pro') === 'Claude Pro')
+  check('сущность: не название — не придумываем',
+    subscriptionEntityName('Посмотри сколько стоит приобрести подписку') === '')
+  check('short: «посмотри» / «а сколько стоит?» — уточнение',
+    isShortFollowUp('посмотри') && isShortFollowUp('а сколько стоит?') && isShortFollowUp('глянь'))
+  check('short: «посмотри тарифы» — тоже уточнение', isShortFollowUp('посмотри тарифы'))
+  check('short: полноценный вопрос — не уточнение',
+    isShortFollowUp('расскажи подробнее про тарифы GigaChat и лимиты') === false)
+  check('цепочка: «посмотри» → GigaChat подписка стоимость цена',
+    followUpSearchSeed('посмотри', { prevUser: first }) === chain)
+  check('цепочка: «а сколько стоит?» → GigaChat подписка стоимость цена',
+    followUpSearchSeed('а сколько стоит?', { prevUser: first }) === chain)
+  check('цепочка: «глянь» → GigaChat подписка стоимость цена',
+    followUpSearchSeed('глянь', { prevUser: first }) === chain)
+  check('цепочка: «посмотри тарифы» → GigaChat подписка стоимость цена',
+    followUpSearchSeed('посмотри тарифы', { prevUser: first }) === chain)
+  check('цепочка: название — из прошлого ответа, если в реплике нет',
+    /^GigaChat Pro подписка/.test(followUpSearchSeed('посмотри', { prevUser: 'а покажи', prevAssistant: 'Подписка GigaChat Pro — 300 ₽ в месяц.' })))
+  check('цепочка: без темы и названия — пусто', followUpSearchSeed('посмотри', {}) === '')
+  check('цепочка: погода в прошлом ходе — не сервис',
+    followUpSearchSeed('посмотри', { prevUser: 'какая погода в анапе' }) === '')
+  check('цепочка: запрос тарифов без валюты «руб»',
+    buildSearchQuery(chain, { noCurrencyMarker: true }) === 'GigaChat подписка цена')
+  check('отговорка: «точных цифр нет, называть наугад не буду»',
+    hasPriceRefusal('Точных цифр нет, называть наугад не буду.') === true)
+  check('отговорка: «тарифы не подгрузились»',
+    hasPriceRefusal('Тарифы GigaChat сейчас не подгрузились.') === true)
+  check('отговорка: ответ с цифрами — не отговорка',
+    hasPriceRefusal('Подписка GigaChat Pro — 300 ₽ в месяц.') === false)
 }
 
 console.log('\n── Поиск: когда идти в интернет ──')
