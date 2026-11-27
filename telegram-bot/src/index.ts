@@ -95,6 +95,13 @@ import {
   planIncomingMedia,
   trackHintForMessage,
   resolveTrackMeta,
+  audioFileFromMessage,
+  isMusicTopicName,
+  isMusicRequest,
+  parseMusicRequest,
+  rankMusicTracks,
+  matchingParticipantIds,
+  rankMusicByAuthor,
   audioTranscriptPlanFor,
   planAudioTranscript,
   isAudioTranscriptRequest,
@@ -143,11 +150,18 @@ export interface Env {
   BRAVE_BASE_URL?: string
   SERPER_API_KEY?: string
   SERPER_BASE_URL?: string
+  MUSIC_CHAT_ID?: string
+  MUSIC_THREAD_ID?: string
+  OWNER_USER_ID?: string
+  OWNER_USERNAME?: string
 }
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.13 (brain v3.87)'
+const VERSION = 'v0.6.1 (brain v3.89)'
+// Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
+const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
+const DEFAULT_MUSIC_THREAD_ID = '821'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -163,6 +177,8 @@ const memoryFactsFallback = new Map<string, string[]>()
 const weatherCityCache = new Map<string, string>()
 /** Ожидание ответа на вопрос «В каком городе смотреть погоду?» (in-memory, живёт минуты) — по пользователю */
 const weatherAskPending = new Map<string, number>()
+/** Названия топиков форума: chatId:threadId → имя (кэш поверх D1) */
+const forumTopicNames = new Map<string, string>()
 const HISTORY_MAX_TURNS = 8
 let _schemaReady: Promise<void> | null = null
 
@@ -170,12 +186,19 @@ const SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS "ChatMessage" ("id" INTEGER PRIMA
 CREATE INDEX IF NOT EXISTS "ChatMessage_chatId_id_idx" ON "ChatMessage"("chatId","id");
 CREATE TABLE IF NOT EXISTS "ChatMemory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "userId" TEXT, "content" TEXT NOT NULL, "source" TEXT NOT NULL DEFAULT 'chat', "createdAt" TEXT NOT NULL);
 ${AUDIO_TRANSCRIPTS_SQL};
-${LAST_AUDIO_SQL};`
+${LAST_AUDIO_SQL};
+CREATE TABLE IF NOT EXISTS music_tracks ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chat_id" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "file_id" TEXT NOT NULL, "file_unique_id" TEXT NOT NULL, "title" TEXT NOT NULL DEFAULT '', "performer" TEXT NOT NULL DEFAULT '', "file_name" TEXT NOT NULL DEFAULT '', "caption" TEXT NOT NULL DEFAULT '', "shared_by" TEXT NOT NULL DEFAULT '', "shared_by_user_id" TEXT NOT NULL DEFAULT '', "created_at" INTEGER NOT NULL, UNIQUE(chat_id, file_unique_id));
+CREATE INDEX IF NOT EXISTS music_tracks_chat_idx ON music_tracks(chat_id);
+CREATE TABLE IF NOT EXISTS bot_settings ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL, "updated_at" INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS forum_topics ("chat_id" TEXT NOT NULL, "thread_id" TEXT NOT NULL, "name" TEXT NOT NULL, "updated_at" INTEGER NOT NULL, PRIMARY KEY(chat_id, thread_id));
+CREATE TABLE IF NOT EXISTS chat_participants ("chat_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "username" TEXT NOT NULL DEFAULT '', "first_name" TEXT NOT NULL DEFAULT '', "last_name" TEXT NOT NULL DEFAULT '', "display" TEXT NOT NULL DEFAULT '', "updated_at" INTEGER NOT NULL, PRIMARY KEY(chat_id, user_id));
+CREATE INDEX IF NOT EXISTS chat_participants_chat_idx ON chat_participants(chat_id);`
 
 async function migrateSchema(db: any): Promise<void> {
   for (const sql of [
     'ALTER TABLE ChatMessage ADD COLUMN userId TEXT',
     'ALTER TABLE ChatMemory ADD COLUMN userId TEXT',
+    "ALTER TABLE music_tracks ADD COLUMN shared_by_user_id TEXT NOT NULL DEFAULT ''",
   ]) {
     try { await db.exec(sql) } catch { /* column already exists */ }
   }
@@ -625,6 +648,355 @@ async function getBotId(token: string): Promise<number | null> {
   return null
 }
 
+// ── Музыкальный каталог ──────────────────────────────────────────────────
+
+/** Настройки бота в D1 (переживают деплой и смену изолята). */
+async function getBotSetting(db: any, key: string): Promise<string> {
+  if (!db) return ''
+  try {
+    const r = await db.prepare('SELECT value FROM bot_settings WHERE key = ?').bind(key).all()
+    return String(r?.results?.[0]?.value || '')
+  } catch { return '' }
+}
+
+async function setBotSetting(db: any, key: string, value: string): Promise<void> {
+  if (!db) return
+  try {
+    await db.prepare('INSERT INTO bot_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+      .bind(key, String(value), Date.now()).run()
+  } catch (e) { console.error('bot setting save failed', key, e) }
+}
+
+interface MusicTarget { chatId: string; threadId: string }
+
+/** Приоритет: сохранённое вручную/авто → env → встроенный дефолт. */
+async function musicTarget(db: any, env: Env): Promise<MusicTarget> {
+  const savedChat = await getBotSetting(db, 'music_chat_id')
+  const savedThread = await getBotSetting(db, 'music_thread_id')
+  return {
+    chatId: savedChat || env.MUSIC_CHAT_ID || DEFAULT_MUSIC_CHAT_ID,
+    threadId: savedThread || env.MUSIC_THREAD_ID || DEFAULT_MUSIC_THREAD_ID,
+  }
+}
+
+async function saveMusicTarget(db: any, chatId: string | number, threadId: string | number): Promise<void> {
+  await setBotSetting(db, 'music_chat_id', String(chatId))
+  await setBotSetting(db, 'music_thread_id', String(threadId || ''))
+  if (String(chatId).startsWith('-')) await setBotSetting(db, 'main_chat_id', String(chatId))
+}
+
+/** Кэш названий топиков: сервисное сообщение о создании/переименовании темы. */
+async function rememberForumTopics(db: any, msg: any): Promise<void> {
+  const chatId = String(msg?.chat?.id || '')
+  if (!chatId) return
+  const entries: Array<{ threadId: string; name: string }> = []
+  const push = (src: any, fallbackThread: any) => {
+    const name = String(src?.name || '').trim()
+    const thread = String(src?.message_thread_id ?? fallbackThread ?? '').trim()
+    if (name && thread) entries.push({ threadId: thread, name })
+  }
+  push(msg?.forum_topic_created, msg?.message_thread_id)
+  push(msg?.reply_to_message?.forum_topic_created, msg?.reply_to_message?.message_thread_id ?? msg?.message_thread_id)
+  push(msg?.forum_topic_edited, msg?.message_thread_id)
+  for (const e of entries) {
+    forumTopicNames.set(`${chatId}:${e.threadId}`, e.name)
+    if (!db) continue
+    try {
+      await db.prepare('INSERT INTO forum_topics (chat_id, thread_id, name, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id, thread_id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at')
+        .bind(chatId, e.threadId, e.name, Date.now()).run()
+    } catch { /* кэш названий необязателен */ }
+  }
+}
+
+async function topicNameFor(db: any, chatId: string, threadId: string, msg: any): Promise<string> {
+  const direct = String(msg?.reply_to_message?.forum_topic_created?.name || msg?.forum_topic_created?.name || '').trim()
+  if (direct) return direct
+  if (!threadId) return ''
+  const key = `${chatId}:${threadId}`
+  const cached = forumTopicNames.get(key)
+  if (cached) return cached
+  if (db) {
+    try {
+      const r = await db.prepare('SELECT name FROM forum_topics WHERE chat_id = ? AND thread_id = ?').bind(chatId, threadId).all()
+      const name = String(r?.results?.[0]?.name || '').trim()
+      if (name) { forumTopicNames.set(key, name); return name }
+    } catch { /* ignore */ }
+  }
+  return ''
+}
+
+/** Владелец: env OWNER_USER_ID/OWNER_USERNAME, сохранённый id или имя Sibiryak RU. */
+async function isOwnerSender(db: any, from: any, env: Env): Promise<boolean> {
+  const id = String(from?.id || '')
+  if (!id) return false
+  if (env.OWNER_USER_ID && id === String(env.OWNER_USER_ID)) return true
+  const saved = await getBotSetting(db, 'owner_user_id')
+  if (saved && id === saved) return true
+  const username = String(from?.username || '').replace(/^@/, '').toLowerCase()
+  if (env.OWNER_USERNAME && username === String(env.OWNER_USERNAME).replace(/^@/, '').toLowerCase()) {
+    await setBotSetting(db, 'owner_user_id', id)
+    return true
+  }
+  const ownerName = `${from?.username || ''} ${from?.first_name || ''} ${from?.last_name || ''}`
+  if (/sibiryak/i.test(ownerName)) {
+    await setBotSetting(db, 'owner_user_id', id)
+    return true
+  }
+  return false
+}
+
+/** Имя автора трека: для форварда — канал/пользователь-источник, иначе отправитель. */
+function musicSharedBy(msg: any, from: any): string {
+  const origin = msg?.forward_origin
+  if (origin?.type === 'channel') return String(origin.chat?.title || origin.chat?.username || '').trim()
+  if (origin?.type === 'user' && origin.sender_user) return telegramSenderLabel(origin.sender_user)
+  if (origin?.type === 'hidden_user') return String(origin.sender_user_name || '').trim()
+  if (msg?.forward_from) return telegramSenderLabel(msg.forward_from)
+  if (msg?.forward_from_chat) return String(msg.forward_from_chat.title || msg.forward_from_chat.username || '').trim()
+  if (msg?.sender_chat) return String(msg.sender_chat.title || msg.sender_chat.username || '').trim()
+  return telegramSenderLabel(from)
+}
+
+/** id автора трека: пользователь-источник форварда, иначе отправитель. */
+function musicSharedByUserId(msg: any, from: any): string {
+  const origin = msg?.forward_origin
+  if (origin?.type === 'user' && origin.sender_user?.id) return String(origin.sender_user.id)
+  if (origin?.type === 'channel' || origin?.type === 'hidden_user') return ''
+  if (msg?.forward_from?.id) return String(msg.forward_from.id)
+  const id = String(from?.id || '')
+  return id.startsWith('-') ? '' : id
+}
+
+async function upsertChatParticipant(db: any, chatId: string, user: any): Promise<void> {
+  if (!db || !chatId || !user?.id || user.is_bot) return
+  if (Number(user.id) <= 0) return
+  const p = normalizeTelegramSender(user)
+  try {
+    await db.prepare('INSERT INTO chat_participants (chat_id, user_id, username, first_name, last_name, display, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chat_id, user_id) DO UPDATE SET username = excluded.username, first_name = excluded.first_name, last_name = excluded.last_name, display = excluded.display, updated_at = excluded.updated_at')
+      .bind(chatId, String(user.id), p.username, p.firstName, p.lastName, p.display, Date.now()).run()
+  } catch (e) { console.error('chat participant save failed', e) }
+}
+
+/** Запоминаем отправителя группы — по нему потом ищем треки по имени/нику. */
+async function rememberChatParticipant(db: any, msg: any): Promise<void> {
+  const chatId = String(msg?.chat?.id || '')
+  if (!chatId.startsWith('-')) return
+  await upsertChatParticipant(db, chatId, msg?.from)
+}
+
+/** Запоминаем автора форварда в чате каталога (даже если он там не писал). */
+async function rememberForwardAuthor(db: any, msg: any, chatId: string): Promise<void> {
+  const origin = msg?.forward_origin
+  const user = origin?.type === 'user' ? origin.sender_user : msg?.forward_from
+  if (user?.id) await upsertChatParticipant(db, chatId, user)
+}
+
+function titleFromFileName(name: string): string {
+  return String(name || '').replace(/\.[a-z0-9]{1,5}$/i, '').replace(/_+/g, ' ').trim()
+}
+
+function musicTrackLabel(track: any): string {
+  const performer = String(track?.performer || '').trim()
+  const title = String(track?.title || titleFromFileName(track?.file_name || '') || '').trim()
+  if (performer && title) return `${performer} — ${title}`
+  return performer || title || 'без названия'
+}
+
+/** Тихая запись трека: вернуть new/dup/error, без LLM и сообщений в чат. */
+async function saveMusicTrack(db: any, row: {
+  chatId: string; threadId: string; fileId: string; fileUniqueId: string
+  title: string; performer: string; fileName: string; caption: string; sharedBy: string; sharedByUserId: string
+}): Promise<'new' | 'dup' | 'error'> {
+  if (!db) return 'error'
+  try {
+    const r = await db.prepare('INSERT OR IGNORE INTO music_tracks (chat_id, thread_id, file_id, file_unique_id, title, performer, file_name, caption, shared_by, shared_by_user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(row.chatId, row.threadId, row.fileId, row.fileUniqueId, row.title, row.performer, row.fileName, row.caption, row.sharedBy, row.sharedByUserId, Date.now())
+      .run()
+    const changes = Number(r?.meta?.changes ?? r?.changes ?? 0)
+    return changes > 0 ? 'new' : 'dup'
+  } catch (e) {
+    console.error('music track save failed', e)
+    return 'error'
+  }
+}
+
+/** Автоиндексация: аудио в музыкальном топике и импорт владельцем в личке. */
+async function indexMusicMessage(msg: any, env: Env, db: any, isPrivate: boolean, token: string): Promise<boolean> {
+  const file = audioFileFromMessage(msg)
+  if (!file) return false
+  const from = msg?.from
+  if (isPrivate) {
+    if (!(await isOwnerSender(db, from, env))) return false
+    const target = await musicTarget(db, env)
+    const status = await saveMusicTrack(db, {
+      chatId: target.chatId,
+      threadId: target.threadId,
+      fileId: file.fileId,
+      fileUniqueId: file.fileUniqueId,
+      title: file.title || titleFromFileName(file.fileName),
+      performer: file.performer,
+      fileName: file.fileName,
+      caption: file.caption,
+      sharedBy: musicSharedBy(msg, from),
+      sharedByUserId: musicSharedByUserId(msg, from),
+    })
+    if (status === 'error') return false
+    await rememberForwardAuthor(db, msg, target.chatId)
+    if (msg?.message_id) {
+      await setMessageReactionSafe(token, msg.chat.id, Number(msg.message_id), status === 'dup' ? '👌' : '👍')
+    }
+    return true
+  }
+  const chatId = String(msg?.chat?.id || '')
+  const threadId = String(msg?.message_thread_id ?? msg?.reply_to_message?.message_thread_id ?? '').trim()
+  const target = await musicTarget(db, env)
+  const isTargetTopic = Boolean(threadId) && String(msg?.chat?.id) === target.chatId && threadId === target.threadId
+  const topicName = await topicNameFor(db, chatId, threadId, msg)
+  if (!isTargetTopic && !isMusicTopicName(topicName)) return false
+  const status = await saveMusicTrack(db, {
+    chatId,
+    threadId,
+    fileId: file.fileId,
+    fileUniqueId: file.fileUniqueId,
+    title: file.title || titleFromFileName(file.fileName),
+    performer: file.performer,
+    fileName: file.fileName,
+    caption: file.caption,
+    sharedBy: telegramSenderLabel(from),
+    sharedByUserId: musicSharedByUserId(msg, from),
+  })
+  if (status === 'error') return false
+  // Бот сам увидел трек в музыкальной ветке — запоминаем её как основную.
+  await saveMusicTarget(db, chatId, threadId)
+  await rememberForwardAuthor(db, msg, chatId)
+  return true
+}
+
+async function musicCatalogChatIds(db: any, chatId: number | string, env: Env): Promise<string[]> {
+  const ids = new Set<string>([String(chatId)])
+  // В группе ищем только её каталог; в личке — ещё и основную группу бота,
+  // чтобы владелец мог проверить/запросить трек из личных сообщений.
+  if (Number(chatId) > 0) {
+    const main = await getBotSetting(db, 'main_chat_id')
+    if (main) ids.add(main)
+    const target = await musicTarget(db, env)
+    if (target.chatId) ids.add(target.chatId)
+  }
+  return [...ids].filter(Boolean)
+}
+
+async function loadMusicTracks(db: any, chatId: number | string, env: Env): Promise<any[]> {
+  if (!db) return []
+  const list = await musicCatalogChatIds(db, chatId, env)
+  if (!list.length) return []
+  const placeholders = list.map(() => '?').join(',')
+  try {
+    const r = await db.prepare(`SELECT * FROM music_tracks WHERE chat_id IN (${placeholders}) ORDER BY created_at DESC`).bind(...list).all()
+    return Array.isArray(r?.results) ? r.results : []
+  } catch (e) {
+    console.error('music tracks read failed', e)
+    return []
+  }
+}
+
+/** Участники каталога + подтверждённые имена из памяти чата. */
+async function loadMusicParticipants(db: any, chatIds: string[]): Promise<any[]> {
+  if (!db || !chatIds.length) return []
+  const placeholders = chatIds.map(() => '?').join(',')
+  try {
+    const r = await db.prepare(`SELECT chat_id, user_id, username, first_name, last_name, display FROM chat_participants WHERE chat_id IN (${placeholders})`).bind(...chatIds).all()
+    const rows = Array.isArray(r?.results) ? r.results : []
+    if (!rows.length) return []
+    const mem = await db.prepare(`SELECT chatId, userId, content FROM ChatMemory WHERE chatId IN (${placeholders}) AND source = 'confirmed_name'`).bind(...chatIds).all()
+    const confirmed = new Map<string, string>()
+    for (const row of Array.isArray(mem?.results) ? mem.results : []) {
+      const raw = String(row.content || '')
+      if (raw.startsWith('__confirmed_name__:')) confirmed.set(`${row.chatId}:${row.userId}`, raw.slice('__confirmed_name__:'.length))
+    }
+    return rows.map((p: any) => ({ ...p, confirmed: confirmed.get(`${p.chat_id}:${p.user_id}`) || '' }))
+  } catch (e) {
+    console.error('music participants read failed', e)
+    return []
+  }
+}
+
+async function sendMusicAudio(token: string, chatId: number, threadId: number | undefined, track: any, replyTo?: number): Promise<boolean> {
+  const payload: Record<string, unknown> = { chat_id: chatId, audio: String(track?.file_id || '') }
+  if (threadId) payload.message_thread_id = Number(threadId) || threadId
+  if (replyTo) payload.reply_to_message_id = replyTo
+  const label = musicTrackLabel(track)
+  if (label) payload.caption = label
+  try {
+    const r = await tgCall(token, 'sendAudio', payload)
+    return r?.ok !== false
+  } catch (e) {
+    console.error('sendAudio failed', e)
+    return false
+  }
+}
+
+/** Выдача треков по просьбе: в текущий чат и текущую ветку. */
+async function handleMusicRequest(token: string, db: any, chatId: number, threadId: number | undefined, command: string, env: Env, replyTo?: number): Promise<boolean> {
+  if (!db) return false
+  const ask = parseMusicRequest(command)
+  const rows = await loadMusicTracks(db, chatId, env)
+  if (ask.kind === 'random') {
+    if (!rows.length) {
+      await sendMessage(token, chatId, 'В каталоге пока нет треков — пришли их в музыкальный топик, и я запомню.', replyTo)
+      return true
+    }
+    await sendMusicAudio(token, chatId, threadId, rows[Math.floor(Math.random() * rows.length)], replyTo)
+    return true
+  }
+  const term = ask.term
+  if (!term) {
+    await sendMessage(token, chatId, 'Напиши, какой трек нужен — например: «Даша, скинь трек Варежка».', replyTo)
+    return true
+  }
+  if (ask.kind === 'stats' || ask.kind === 'list' || ask.kind === 'performer') {
+    const catalogChats = await musicCatalogChatIds(db, chatId, env)
+    const participants = await loadMusicParticipants(db, catalogChats)
+    const participantIds = matchingParticipantIds(participants, term)
+    const ranked = rankMusicByAuthor(rows, term, participantIds)
+    if (!ranked.length) {
+      await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
+      return true
+    }
+    if (ask.kind === 'performer') {
+      for (const t of ranked.slice(0, 3)) await sendMusicAudio(token, chatId, threadId, t)
+      return true
+    }
+    const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
+    const count = ranked.length
+    const show = ranked.slice(0, 20)
+    const lines = show.map((t: any, i: number) => `${i + 1}. ${musicTrackLabel(t)}`)
+    const mod10 = count % 10
+    const mod100 = count % 100
+    const word = mod10 === 1 && mod100 !== 11 ? 'трек' : (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20) ? 'трека' : 'треков')
+    const head = ask.kind === 'stats'
+      ? `У автора «${authorLabel}» в каталоге ${count} ${word}:`
+      : `Треки автора «${authorLabel}» (${count}):`
+    const tail = count > show.length ? `\n…и ещё ${count - show.length}.` : ''
+    await sendMessage(token, chatId, `${head}\n${lines.join('\n')}${tail}`, replyTo)
+    return true
+  }
+  const ranked = rankMusicTracks(rows, term)
+  if (!ranked.length) {
+    await sendMessage(token, chatId, `Такого трека в каталоге пока нет: «${term}».`, replyTo)
+    return true
+  }
+  const sent = await sendMusicAudio(token, chatId, threadId, ranked[0], replyTo)
+  if (!sent) {
+    await sendMessage(token, chatId, 'Не смогла отправить трек — Telegram не принял файл. Попробуй другой запрос.', replyTo)
+    return true
+  }
+  const similar = ranked.slice(1, 4)
+  if (similar.length) {
+    await sendMessage(token, chatId, `Похожее: ${similar.map((t) => musicTrackLabel(t)).join('; ')}`, replyTo)
+  }
+  return true
+}
+
 async function sendMessage(token: string, chatId: number, text: string, replyTo?: number) {
   // v0.3.21: Telegram берёт максимум 4096 символов на сообщение и отклоняет
   // длинный текст ЦЕЛИКОМ — режем на части и отправляем по порядку
@@ -820,6 +1192,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const senderProfile = normalizeTelegramSender(msg.from)
   const authorLabel: string = senderProfile.label
   const token = env.TELEGRAM_BOT_TOKEN
+
   const botId = await getBotId(token)
 
   // Фото, GIF-анимации и голосовые: msg.text может отсутствовать, подпись хранится в caption
@@ -829,6 +1202,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const isMedia = incomingPlan.isMedia
   const text: string = incomingPlan.text
   // Аудио без подписи тоже разбираем: в личке или по обращению (в группе иначе тишина).
+  // Названия топиков кэшируем даже для сервисных сообщений без текста
+  // (forum_topic_created / forum_topic_edited), иначе автоопределение
+  // музыкальной ветки по названию не сработает для только что созданной темы.
+  const catalogDb = await ensureSchema(env)
+  await rememberForumTopics(catalogDb, msg)
+  await rememberChatParticipant(catalogDb, msg)
+
   if (!text && !isMedia && !isVoice && !incomingPlan.audioOnly) return
 
   void ensureBotCommands(token)
@@ -859,6 +1239,11 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     return
   }
 
+  // Музыкальный каталог: тихо индексируем аудио. Срабатывает до проверки
+  // «к нам ли обращение»: новые треки в музыкальной ветке и импорт владельцем
+  // в личке не должны зависеть от упоминания бота.
+  if (await indexMusicMessage(msg, env, catalogDb, isPrivate, token)) return
+
   // /start — приветствие; /help — справка (отвечаем сразу, даже в группе)
   if (/^\/start(?:@\w+)?\s*$/i.test(text)) {
     await sendMessage(token, chatId, 'Привет! Я Дария 😈\nНапиши /help — расскажу, что умею, или просто спроси что-нибудь.', isPrivate ? undefined : msg.message_id)
@@ -869,6 +1254,44 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const webAppUrl = env.WEB_APP_URL || DEFAULT_WEB_APP_URL
     const quick = resolveCommand('/help', { tz, webAppUrl })
     await sendMessage(token, chatId, quick.text || 'Напиши /help — расскажу, что умею 😏', isPrivate ? undefined : msg.message_id)
+    return
+  }
+
+  // Тихая привязка музыкальной ветки: /set_music_topic [-100… 821] или внутри топика
+  if (/^\/set_music_topic(?:@\w+)?(?:\s+.*)?$/i.test(text)) {
+    const args = text.replace(/^\/set_music_topic(?:@\w+)?\s*/i, '').trim().split(/\s+/).filter(Boolean)
+    const db = await ensureSchema(env)
+    let targetChat = ''
+    let targetThread = ''
+    if (args.length >= 2) { targetChat = args[0]; targetThread = args[1] }
+    else if (args.length === 1) {
+      if (String(chatId).startsWith('-')) { targetChat = String(chatId); targetThread = args[0] }
+      else { targetChat = args[0]; targetThread = '' }
+    } else if (String(chatId).startsWith('-')) {
+      targetChat = String(chatId)
+      targetThread = String(msg.message_thread_id ?? '')
+    }
+    if (!targetChat) {
+      await sendMessage(token, chatId, 'Напиши так: /set_music_topic -100… 821 — или вызови команду внутри музыкального топика.', isPrivate ? undefined : msg.message_id)
+      return
+    }
+    await saveMusicTarget(db, targetChat, targetThread)
+    await sendMessage(token, chatId, `Музыкальная ветка привязана: ${targetChat}${targetThread ? ` / ${targetThread}` : ''}.`, isPrivate ? undefined : msg.message_id)
+    return
+  }
+
+  // Короткая проверка каталога: сколько треков знает бот
+  if (/^\/music_stats(?:@\w+)?\s*$/i.test(text)) {
+    const db = await ensureSchema(env)
+    const target = await musicTarget(db, env)
+    let total = 0
+    if (db) {
+      try {
+        const r = await db.prepare('SELECT COUNT(*) AS n FROM music_tracks WHERE chat_id = ?').bind(target.chatId).all()
+        total = Number(r?.results?.[0]?.n || 0)
+      } catch { /* статистика необязательна */ }
+    }
+    await sendMessage(token, chatId, `В каталоге ${total} трек(ов) для ${target.chatId}${target.threadId ? ` / ${target.threadId}` : ''}.`, isPrivate ? undefined : msg.message_id)
     return
   }
 
@@ -1002,6 +1425,16 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const lastAudio = lastAudioPayload(msg)
   const db = await ensureSchema(env)
   if (lastAudio) await saveLastAudio(db, chatId, lastAudio)
+
+  // Просьба выдать трек из каталога — до поиска и LLM, без токенов модели.
+  // Отвечаем в тот же чат и ту же ветку, откуда пришёл запрос.
+  if (!isMedia && !isVoice && command && isMusicRequest(command)) {
+    const requestThread = Number(msg.message_thread_id ?? msg.reply_to_message?.message_thread_id) || undefined
+    if (await handleMusicRequest(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
+      stopTyping()
+      return
+    }
+  }
 
   // Аудиофайл (mp3 и т.п.) — расшифровка ТОЛЬКО по явной просьбе о тексте песни:
   // скачивание и STT стоят лимитов, поэтому гейт по маркеру в тексте + лимиты размера/длины.

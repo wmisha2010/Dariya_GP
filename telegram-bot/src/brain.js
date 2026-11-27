@@ -4753,6 +4753,276 @@ export function isAudioOnlyMessage(msg) {
   return hasMedia && !String(msg?.text || '').trim() && !String(msg?.caption || '').trim()
 }
 
+/** Нормализованные поля аудио для каталога: audio или аудио-документ. */
+export function audioFileFromMessage(msg) {
+  const media = audioAttachmentOf(msg)
+  if (!media?.file_id) return null
+  return {
+    media,
+    fileId: String(media.file_id),
+    fileUniqueId: String(media.file_unique_id || media.file_id),
+    title: String(media.title || '').trim(),
+    performer: String(media.performer || '').trim(),
+    fileName: String(media.file_name || '').trim(),
+    caption: String(msg?.caption || '').trim(),
+    mimeType: String(media.mime_type || '').trim(),
+  }
+}
+
+/** ── Музыкальный каталог (v0.6.0) ──────────────────────────────────────── */
+
+/** Название топика-музыкалки: «MP3. НейроМузКомната» и близкие варианты. */
+export function isMusicTopicName(name) {
+  const s = String(name || '')
+  return /mp3|нейро[\s._-]*муз|нейромуз|музыкальн(?:ая|ый|ой)\s+(?:комнат|ветк)/i.test(s)
+}
+
+const MUSIC_VERB_RE = '(?:скинь|пришли|дай|поставь|включи|найди|кинь|запусти|подкинь|накидай)'
+const MUSIC_NOUN_RE = '(?:трек(?:и|а|ов)?|песн(?:ю|и|я|ь)|песен|музык(?:у|и)|композици(?:ю|и))'
+const MUSIC_REQUEST_RE = new RegExp(
+  `(?:^|[^а-яёa-z])${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:какой-нибудь\\s+|какую-нибудь\\s+|случайный\\s+|любой\\s+|ещё\\s+)?${MUSIC_NOUN_RE}`,
+  'i',
+)
+
+// Разговорные формы «сколько/какие/что/покажи ... <имя>».
+const MUSIC_PLURAL_NOUN_RE = '(?:треки|треков|трека|песни|песен|музыки|композиции|композиций)'
+const MUSIC_AUTHOR_ACTION_RE = '(?:загрузил[аи]?|скинул[аи]?|залил[аи]?|выложил[аи]?|накидал[аи]?|добавил[аи]?|выкладывал[аи]?|скидывал[аи]?|загружал[аи]?|заливал[аи]?|накидывал[аи]?|добавлял[аи]?)'
+
+function stripMusicAddress(text) {
+  return String(text || '')
+    .replace(/^[\s,!.–—-]*(?:даша|дария|ботик)[\s,!.–—-]*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function cleanMusicAuthor(raw) {
+  let s = String(raw || '').replace(/\s+/g, ' ').trim()
+  s = s.replace(/^[\s,!.–—-]+/, '').replace(/[?？!.,;:]+$/, '')
+  s = s.replace(/^(?:у|от|у пользователя|от пользователя|пользователя|участника|автора|исполнителя)\s+/i, '')
+  s = s.replace(/\s+в\s+(?:музыкалке|музыке|каталоге|плейлисте|музле|базе)\s*$/i, '')
+  s = s.replace(/\s+(?:пожалуйста|плиз|пж)\s*$/i, '')
+  s = s.replace(/^@/, '')
+  return s.replace(/\s+/g, ' ').trim()
+}
+
+/** Статистика/список треков конкретного автора: { kind:'stats'|'list', term } или null. */
+export function parseMusicAuthorQuery(text) {
+  const s = stripMusicAddress(text)
+  if (!s) return null
+  // «сколько у Юли треков?», «сколько от Юли песен?»
+  let m = s.match(new RegExp(`(?:сколько|скока)\\s+(?:у\\s+|от\\s+)(.+?)\\s+${MUSIC_PLURAL_NOUN_RE}`, 'i'))
+  if (m) return { kind: 'stats', term: cleanMusicAuthor(m[1]) }
+  // «сколько треков Юля загрузила?»
+  m = s.match(new RegExp(`(?:сколько|скока)\\s+${MUSIC_PLURAL_NOUN_RE}\\s+(.+?)\\s+${MUSIC_AUTHOR_ACTION_RE}`, 'i'))
+  if (m) return { kind: 'stats', term: cleanMusicAuthor(m[1]) }
+  // «сколько треков загрузила Юля?», «сколько треков у Юли?»
+  m = s.match(new RegExp(`(?:сколько|скока)\\s+(?:уже\\s+)?${MUSIC_PLURAL_NOUN_RE}\\s+(?:${MUSIC_AUTHOR_ACTION_RE}\\s+)?(?:у\\s+|от\\s+)?(.+)$`, 'i'))
+  if (m) return { kind: 'stats', term: cleanMusicAuthor(m[1]) }
+  // «сколько Юля загрузила треков?»
+  m = s.match(new RegExp(`(?:сколько|скока)\\s+(.+?)\\s+${MUSIC_AUTHOR_ACTION_RE}\\s+${MUSIC_PLURAL_NOUN_RE}`, 'i'))
+  if (m) return { kind: 'stats', term: cleanMusicAuthor(m[1]) }
+  // «какие треки/песни есть у Юли / от Юли?»
+  m = s.match(new RegExp(`(?:какие|какой|что за)\\s+${MUSIC_PLURAL_NOUN_RE}\\s+(?:есть\\s+)?(?:у|от)\\s+(.+)$`, 'i'))
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // «какие у Юли треки?», «какие от Юли песни?»
+  m = s.match(new RegExp(`(?:какие|какой|что за)\\s+(?:есть\\s+)?(?:у|от)\\s+(.+?)\\s+${MUSIC_PLURAL_NOUN_RE}`, 'i'))
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // «что там у Юлии в музыкалке?»
+  m = s.match(/(?:что|что там)\s+(?:у|от)\s+(.+)$/i)
+  if (m && /(?:музыкалк|музык|каталог|плейлист)/i.test(s)) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // «что Юля выкладывала в музыкалку?»
+  m = s.match(new RegExp(`(?:что|что там)\\s+(.+?)\\s+${MUSIC_AUTHOR_ACTION_RE}`, 'i'))
+  if (m) {
+    const term = cleanMusicAuthor(m[1])
+    if (term && !/^(?:ты|вы|я|мы|он|она|они|это|там)$/i.test(term)) return { kind: 'list', term }
+  }
+  // «скинь список песен от Yuliasneg», «скинь все треки Юли»
+  m = s.match(new RegExp(`(?:скинь|пришли|дай|покажи|показать|выведи|перечисли|назови)\\s+(?:мне\\s+)?(?:список|списки|все|всех)\\s+${MUSIC_PLURAL_NOUN_RE}\\s+(?:от\\s+|у\\s+)?(.+)$`, 'i'))
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // «покажи все треки Юли», «покажи треки от Юли»
+  m = s.match(new RegExp(`(?:покажи|показать|выведи|перечисли|назови)\\s+(?:мне\\s+)?(?:все\\s+|всех\\s+)?${MUSIC_PLURAL_NOUN_RE}\\s+(?:от\\s+|у\\s+)?(.+)$`, 'i'))
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  return null
+}
+
+/** Просьба выдать трек/список из каталога (не путать с «зацени трек»). */
+export function isMusicRequest(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return false
+  if (parseMusicAuthorQuery(s)) return true
+  if (/случайн\w*\s+трек/i.test(s)) return true
+  if (new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+\\S`, 'i').test(s)) return true
+  return MUSIC_REQUEST_RE.test(s)
+}
+
+function cleanMusicTerm(raw) {
+  return String(raw || '')
+    .replace(/^[\s"'«»“”„,.!?…;:—-]+/, '')
+    .replace(/[\s"'«»“”„,.!?…;:—-]+$/, '')
+    .replace(/^(?:пожалуйста|плиз|пж)\s*[, ]*\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Разбор просьбы: { kind: 'track' | 'performer' | 'stats' | 'list' | 'random', term }. */
+export function parseMusicRequest(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return { kind: 'track', term: '' }
+  const author = parseMusicAuthorQuery(s)
+  if (author) return author
+  const from = s.match(new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+(.+)$`, 'i'))
+  if (from) return { kind: 'performer', term: cleanMusicTerm(from[1]) }
+  if (/случайн\w*\s+трек|трек\s+наугад|случайную\s+песню|что-нибудь\s+из\s+(?:музыкалки|музыки|каталога)/i.test(s)) {
+    return { kind: 'random', term: '' }
+  }
+  let q = stripMusicAddress(s)
+  q = q.replace(new RegExp(`^${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:какой-нибудь\\s+|какую-нибудь\\s+|случайный\\s+|любой\\s+|ещё\\s+)?${MUSIC_NOUN_RE}\\s*`, 'i'), '')
+  q = q.replace(/^(?:из|изо)\s+(?:музыкалки|музыки|каталога|музла|базы|плейлиста)\s*/i, '')
+  q = cleanMusicTerm(q)
+  return { kind: q ? 'track' : 'random', term: q }
+}
+
+/** Транслитерация для сравнения имён: «Юля» → yulya, «Yuliya» → yuliya. */
+const NAME_TRANSLIT = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y',
+  к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f',
+  х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+}
+
+function translitNameToken(token) {
+  let out = ''
+  for (const ch of String(token || '').toLowerCase()) out += NAME_TRANSLIT[ch] ?? ch
+  return out
+}
+
+// Уменьшительные → каноническое имя (в транслите), чтобы «Миша» = «Михаил».
+const NAME_CANON = new Map(Object.entries({
+  yulya: 'yuliya', yulka: 'yuliya', yulchik: 'yuliya', yulechka: 'yuliya', yulenka: 'yuliya', yulichka: 'yuliya',
+  misha: 'mikhail', mishka: 'mikhail', mishutka: 'mikhail',
+  sasha: 'aleksandr', sashka: 'aleksandr', sanya: 'aleksandr',
+  dasha: 'daria', dashka: 'daria',
+  nastya: 'anastasiya', nastic: 'anastasiya',
+  katya: 'ekaterina', kate: 'ekaterina',
+  anya: 'anna', anechka: 'anna',
+  kolya: 'nikolay', vasya: 'vasiliy', petya: 'petr', lena: 'elena', lenka: 'elena',
+}))
+
+// Падежные и уменьшительные окончания в латинице (после транслита).
+const NAME_SUFFIXES = [
+  'iyakh', 'iyami', 'iyu', 'iya', 'iey', 'ii', 'ia', 'ya', 'yami', 'ami', 'yakh', 'akh',
+  'ichka', 'echka', 'ochka', 'ushka', 'yushka', 'enka', 'onka', 'chik', 'chek', 'chka',
+  'ey', 'oy', 'yy', 'aya', 'yaya', 'oe', 'ee', 'ka', 'ik', 'ek', 'ok', 'en', 'on',
+  'yu', 'e', 'i', 'a', 'y', 'o', 'u', 'k',
+]
+
+/** Ключи имени: транслит + снятые падежи/уменьшительные. */
+export function personNameKeys(value) {
+  const tokens = String(value || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-zа-я0-9]+/gi, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+  const keys = new Set()
+  for (const token of tokens) {
+    const latin = translitNameToken(token).replace(/[^a-z0-9]/g, '')
+    if (!latin) continue
+    const canon = NAME_CANON.get(latin) || latin
+    if (canon.length >= 3) keys.add(canon)
+    for (const suffix of NAME_SUFFIXES) {
+      if (canon.endsWith(suffix) && canon.length - suffix.length >= 3) {
+        keys.add(canon.slice(0, -suffix.length))
+      }
+    }
+  }
+  return [...keys]
+}
+
+/** Насколько имя/ник похож на запрошенное: падежи, уменьшительные, транслит. */
+export function personNameMatchScore(value, term) {
+  const a = personNameKeys(value)
+  const b = personNameKeys(term)
+  if (!a.length || !b.length) return 0
+  let best = 0
+  for (const x of a) {
+    for (const y of b) {
+      if (x === y) best = Math.max(best, 120)
+      else if (x.length >= 3 && y.length >= 3 && (x.startsWith(y) || y.startsWith(x))) best = Math.max(best, 90)
+    }
+  }
+  return best
+}
+
+/** id участников, чьё имя/ник/подтверждённое имя совпало с запросом. */
+export function matchingParticipantIds(participants, term) {
+  const ids = new Set()
+  for (const p of Array.isArray(participants) ? participants : []) {
+    const fields = [p?.display, p?.username, p?.first_name, p?.last_name, p?.confirmed]
+    const full = [p?.first_name, p?.last_name].filter(Boolean).join(' ')
+    if (full) fields.push(full)
+    if (fields.some((f) => personNameMatchScore(f, term) > 0)) ids.add(String(p?.user_id ?? p?.userId ?? ''))
+  }
+  ids.delete('')
+  return [...ids]
+}
+
+/** Совпадение трека с автором: сначала shared_by_user_id, потом имя/ник. */
+export function scoreMusicAuthor(track, term, participantIds = []) {
+  const t = String(term || '').trim()
+  if (!t) return 0
+  const ids = new Set((Array.isArray(participantIds) ? participantIds : []).map((id) => String(id)))
+  if (track?.shared_by_user_id && ids.has(String(track.shared_by_user_id))) return 200
+  let best = 0
+  for (const field of ['shared_by', 'performer']) {
+    const v = track?.[field]
+    if (!v) continue
+    best = Math.max(best, personNameMatchScore(v, t))
+  }
+  return best
+}
+
+/** Треки конкретного автора: id участника важнее текстового совпадения. */
+export function rankMusicByAuthor(tracks, term, participantIds = []) {
+  return (Array.isArray(tracks) ? tracks : [])
+    .map((track) => ({ track, score: scoreMusicAuthor(track, term, participantIds) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || Number(b.track?.created_at || 0) - Number(a.track?.created_at || 0))
+    .map((x) => x.track)
+}
+
+const musicNorm = (v) => String(v || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim()
+
+/** Насколько трек похож на запрос: точное название важнее исполнителя. */
+export function scoreMusicTrack(track, term) {
+  const t = musicNorm(term)
+  if (!t) return 0
+  const fields = [
+    ['title', 100],
+    ['performer', 90],
+    ['file_name', 55],
+    ['caption', 50],
+    ['shared_by', 40],
+  ]
+  let best = 0
+  for (const [field, weight] of fields) {
+    const v = musicNorm(track?.[field])
+    if (!v) continue
+    if (v === t) best = Math.max(best, weight + 20)
+    else if (v.startsWith(t)) best = Math.max(best, weight + 8)
+    else if (v.includes(t)) best = Math.max(best, weight)
+  }
+  return best
+}
+
+/** Отсортированные совпадения: сначала лучшие, при равенстве — свежие. */
+export function rankMusicTracks(tracks, term) {
+  return (Array.isArray(tracks) ? tracks : [])
+    .map((track) => ({ track, score: scoreMusicTrack(track, term) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || Number(b.track?.created_at || 0) - Number(a.track?.created_at || 0))
+    .map((x) => x.track)
+}
+
 /** Текст-подстановка для аудио без подписи: дальше это обычная просьба оценки. */
 export const AUDIO_DEFAULT_COMMAND = 'зацени трек'
 

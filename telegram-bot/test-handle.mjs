@@ -42,6 +42,8 @@ const BOT_ANSWER = [
 ].join('\n')
 
 const sentMessages = []
+const sentAudio = []
+const reactions = []
 const llmSystems = []
 const searchCalls = []
 
@@ -62,6 +64,18 @@ globalThis.fetch = async (url, init = {}) => {
       }
       sentMessages.push(text)
       return json({ ok: true, result: { message_id: 500 + sentMessages.length, chat: { id: 1 }, date: 0 } })
+    }
+    if (u.includes('/sendAudio')) {
+      let payload = {}
+      try { payload = JSON.parse(String(init.body || '{}')) } catch { payload = {} }
+      sentAudio.push(payload)
+      return json({ ok: true, result: { message_id: 700 + sentAudio.length, chat: { id: payload.chat_id }, date: 0 } })
+    }
+    if (u.includes('/setMessageReaction')) {
+      let payload = {}
+      try { payload = JSON.parse(String(init.body || '{}')) } catch { payload = {} }
+      reactions.push({ chat_id: payload.chat_id, message_id: payload.message_id, emoji: payload.reaction?.[0]?.emoji || '' })
+      return json({ ok: true, result: true })
     }
     return json({ ok: true, result: true })
   }
@@ -278,6 +292,288 @@ console.log('\n── handleMessage: «А подписка Гиги?» → «п�
   check('цепочка: «а сколько стоит?» ищет GigaChat + подписку', /GigaChat/.test(calls3[0]?.query || '') && /подписк/.test(calls3[0]?.query || ''))
   check('анти-повтор: в ходе после отговорки включён запрет повторять её',
     llmSystems.some((s) => /В прошлом ответе ты уже сказала/.test(s)))
+}
+
+console.log('\n── handleMessage: автоопределение музыкального топика ──')
+{
+  const chat = -100777000111
+  const thread = 555
+  const db = fakeMusicDb()
+  const e = { ...env, DB: db }
+  const llmBefore = llmSystems.length
+  const msgBefore = sentMessages.length
+  await handleMessage({
+    message_id: 3101,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: chat, type: 'supergroup', is_forum: true },
+    from: { id: 601, is_bot: false, first_name: 'Тест' },
+    message_thread_id: thread,
+    audio: { file_id: 'audio-neuro', file_unique_id: 'uniq-neuro', title: 'Нейротрек', performer: 'Тест' },
+    reply_to_message: {
+      message_id: 2,
+      message_thread_id: thread,
+      forum_topic_created: { name: 'MP3. НейроМузКомната' },
+      chat: { id: chat, type: 'supergroup' },
+    },
+  }, e, ctx)
+  check('music topic: ветка найдена по названию «MP3. НейроМузКомната»',
+    db.tracks.length === 1 && db.tracks[0].chat_id === String(chat) && db.tracks[0].thread_id === String(thread))
+  check('music topic: новый трек сохранён без LLM', llmSystems.length === llmBefore)
+  check('music topic: в чат ничего не написано', sentMessages.length === msgBefore)
+  check('music topic: chat_id и thread_id сохранены как основная ветка',
+    db.settings.get('music_chat_id') === String(chat) && db.settings.get('music_thread_id') === String(thread))
+
+  // Вторая группа: бот не видел название в reply, но сервисное сообщение
+  // forum_topic_created кэширует имя — трек должен найтись по кэшу.
+  const chat2 = -100777000222
+  const thread2 = 556
+  await handleMessage({
+    message_id: 3102,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: chat2, type: 'supergroup', is_forum: true },
+    from: { id: 601, is_bot: false, first_name: 'Тест' },
+    message_thread_id: thread2,
+    forum_topic_created: { name: 'НейроМузКомната' },
+  }, e, ctx)
+  check('music topic: имя топика закэшировано из сервисного сообщения',
+    db.topics.get(`${chat2}:${thread2}`) === 'НейроМузКомната')
+  await handleMessage({
+    message_id: 3103,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: chat2, type: 'supergroup', is_forum: true },
+    from: { id: 601, is_bot: false, first_name: 'Тест' },
+    message_thread_id: thread2,
+    audio: { file_id: 'audio-cache', file_unique_id: 'uniq-cache', title: 'Из кэша', performer: 'Тест' },
+  }, e, ctx)
+  check('music topic: трек без reply найден по кэшу названия',
+    db.tracks.some((t) => t.file_unique_id === 'uniq-cache' && t.chat_id === String(chat2) && t.thread_id === String(thread2)))
+  check('music topic: кэш не вызвал LLM и сообщений', llmSystems.length === llmBefore && sentMessages.length === msgBefore)
+}
+
+console.log('\n── handleMessage: музыкальный каталог ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const owner = { id: 9001, is_bot: false, first_name: 'Sibiryak RU', username: 'sibiryakru' }
+  const db = fakeMusicDb()
+  const musicEnv = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  const groupMsg = (over) => ({
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: musicChat, type: 'supergroup', is_forum: true },
+    from: { id: 501, is_bot: false, first_name: 'Вася' },
+    ...over,
+  })
+
+  // 1. Новый трек в музыкальном топике — тихо, без LLM и сообщений
+  const llmBefore = llmSystems.length
+  const msgBefore = sentMessages.length
+  await handleMessage(groupMsg({
+    message_id: 3001,
+    message_thread_id: musicThread,
+    audio: { file_id: 'audio-varezhka', file_unique_id: 'uniq-varezhka', title: 'Варежка', performer: 'Кино', file_name: 'varezhka.mp3' },
+    caption: 'в копилку',
+    reply_to_message: {
+      message_id: 1,
+      message_thread_id: musicThread,
+      forum_topic_created: { name: 'MP3. НейроМузКомната' },
+      chat: { id: musicChat, type: 'supergroup' },
+    },
+  }), musicEnv, ctx)
+  check('music: новый трек в музыкальном топике сохранён',
+    db.tracks.length === 1 && db.tracks[0].title === 'Варежка' && db.tracks[0].file_id === 'audio-varezhka')
+  check('music: имя трека в метаданных', db.tracks[0].performer === 'Кино' && db.tracks[0].caption === 'в копилку')
+  check('music: LLM не вызывался при индексации', llmSystems.length === llmBefore)
+  check('music: в чат ничего не написано при индексации', sentMessages.length === msgBefore)
+  check('music: ветка запомнена автоматически', db.settings.get('music_thread_id') === String(musicThread))
+
+  await handleMessage(groupMsg({
+    message_id: 3002,
+    message_thread_id: musicThread,
+    audio: { file_id: 'audio-varezhka', file_unique_id: 'uniq-varezhka', title: 'Варежка', performer: 'Кино' },
+  }), musicEnv, ctx)
+  check('music: дубль по file_unique_id не добавлен', db.tracks.length === 1)
+
+  // 2. Тихий импорт владельцем в личке: реакция 👍/👌 вместо текста
+  const pmBefore = sentMessages.length
+  const reactBefore = reactions.length
+  const pmAudio = {
+    message_id: 3003,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9001, type: 'private' },
+    from: owner,
+    audio: { file_id: 'audio-miller', file_unique_id: 'uniq-miller', title: 'Мельник и русалка', performer: 'Yuliasneg', file_name: 'miller.mp3' },
+  }
+  await handleMessage(pmAudio, musicEnv, ctx)
+  check('music import: трек владельца сохранён в основную группу',
+    db.tracks.some((t) => t.file_unique_id === 'uniq-miller' && t.chat_id === String(musicChat)))
+  check('music import: без текстового спама', sentMessages.length === pmBefore)
+  check('music import: реакция 👍 на новый',
+    reactions.slice(reactBefore).some((r) => r.emoji === '👍' && r.message_id === 3003))
+
+  // Второй файл в той же пачке — тоже тихо
+  await handleMessage({
+    ...pmAudio,
+    message_id: 3008,
+    audio: { file_id: 'audio-sun', file_unique_id: 'uniq-sun', title: 'Солнце', performer: 'Yuliasneg', file_name: 'sun.mp3' },
+  }, musicEnv, ctx)
+  check('music import: второй файл пачки сохранён', db.tracks.some((t) => t.file_unique_id === 'uniq-sun'))
+  check('music import: второй файл тоже без текста', sentMessages.length === pmBefore)
+
+  const react2 = reactions.length
+  await handleMessage({ ...pmAudio, message_id: 3004 }, musicEnv, ctx)
+  check('music import: дубль не добавлен', db.tracks.filter((t) => t.file_unique_id === 'uniq-miller').length === 1)
+  check('music import: реакция 👌 на дубль',
+    reactions.slice(react2).some((r) => r.emoji === '👌' && r.message_id === 3004))
+
+  // 2.5. Трек от Юли: id автора и имя/ник участницы для поиска по падежам
+  await handleMessage(groupMsg({
+    message_id: 3009,
+    message_thread_id: musicThread,
+    from: { id: 7001, is_bot: false, first_name: 'Yuliya', last_name: 'S', username: 'yuliasneg' },
+    audio: { file_id: 'audio-yulia', file_unique_id: 'uniq-yulia', title: 'Юлина песня', performer: 'Yuliasneg', file_name: 'yulia.mp3' },
+  }), musicEnv, ctx)
+  check('music: трек Юли сохранён с shared_by_user_id',
+    db.tracks.some((t) => t.file_unique_id === 'uniq-yulia' && t.shared_by_user_id === '7001'))
+  check('music: участница Юля записана в таблицу',
+    db.participants.get(`${musicChat}:7001`)?.display.includes('Yuliya'))
+
+  // 3. Выдача в другом топике группы — sendAudio в текущий thread
+  const audioBefore = sentAudio.length
+  await handleMessage(groupMsg({
+    message_id: 3005,
+    message_thread_id: 9000,
+    text: 'Даша, скинь трек Варежка',
+  }), musicEnv, ctx)
+  const sent = sentAudio.slice(audioBefore)
+  check('music search: найден и отправлен один трек', sent.length === 1 && sent[0].audio === 'audio-varezhka')
+  check('music search: chat_id текущей группы', String(sent[0]?.chat_id) === String(musicChat))
+  check('music search: message_thread_id текущей ветки', Number(sent[0]?.message_thread_id) === 9000)
+  check('music search: подпись с исполнителем и названием', /Кино/.test(sent[0]?.caption || '') && /Варежка/.test(sent[0]?.caption || ''))
+
+  const audioBefore2 = sentAudio.length
+  await handleMessage(groupMsg({
+    message_id: 3006,
+    message_thread_id: 9000,
+    text: 'Даша, скинь треки от Yuliasneg',
+  }), musicEnv, ctx)
+  const sent2 = sentAudio.slice(audioBefore2)
+  check('music search: треки исполнителя — до 3',
+    sent2.length >= 1 && sent2.length <= 3 && sent2.every((p) => String(p.chat_id) === String(musicChat)))
+
+  // 4. Живые формулировки о треках участника — один и тот же автор
+  const authorBefore = sentAudio.length
+  const statsMsgBefore = sentMessages.length
+  await handleMessage(groupMsg({
+    message_id: 3010,
+    message_thread_id: 9000,
+    text: 'Даша, сколько треков загрузила Юля?',
+  }), musicEnv, ctx)
+  const statsReply = sentMessages.slice(statsMsgBefore).join('\n')
+  check('music author: stats ответил текстом, без аудио', sentAudio.length === authorBefore && /трек/.test(statsReply))
+  check('music author: stats нашёл треки Юли и её исполнителя', /Юлина песня/.test(statsReply) && /Мельник и русалка/.test(statsReply))
+
+  const listBefore = sentMessages.length
+  await handleMessage(groupMsg({
+    message_id: 3011,
+    message_thread_id: 9000,
+    text: 'Даша, что там у Юлии в музыкалке?',
+  }), musicEnv, ctx)
+  const listReply = sentMessages.slice(listBefore).join('\n')
+  check('music author: «что там у Юлии» — те же треки', /Юлина песня/.test(listReply) && /Мельник и русалка/.test(listReply))
+
+  const nickBefore = sentMessages.length
+  await handleMessage(groupMsg({
+    message_id: 3012,
+    message_thread_id: 9000,
+    text: 'Даша, скинь список песен от Yuliasneg',
+  }), musicEnv, ctx)
+  const nickReply = sentMessages.slice(nickBefore).join('\n')
+  check('music author: «список от Yuliasneg» — те же треки', /Юлина песня/.test(nickReply) && /Мельник и русалка/.test(nickReply))
+  check('music author: три формулировки дали одинаковый набор',
+    /3 трек/.test(statsReply) && /\(3\)/.test(listReply) && /\(3\)/.test(nickReply))
+  check('music author: запросы не ушли в LLM и без фоновых задач', bg.length === 0)
+
+  const msgBefore2 = sentMessages.length
+  await handleMessage(groupMsg({
+    message_id: 3007,
+    message_thread_id: 9000,
+    text: 'Даша, скинь трек Несуществующий',
+  }), musicEnv, ctx)
+  check('music search: нет трека — честный ответ',
+    sentMessages.slice(msgBefore2).some((t) => /нет|не нашл/i.test(t)))
+  check('music: без фоновых задач', bg.length === 0)
+}
+
+/** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */
+function fakeMusicDb() {
+  const settings = new Map()
+  const topics = new Map()
+  const tracks = []
+  const participants = new Map()
+  return {
+    settings,
+    topics,
+    tracks,
+    participants,
+    async exec() { return {} },
+    prepare(sql) {
+      const q = String(sql)
+      return {
+        bind(...args) {
+          return {
+            async run() {
+              if (/INSERT OR IGNORE INTO music_tracks/i.test(q)) {
+                const [chat_id, thread_id, file_id, file_unique_id, title, performer, file_name, caption, shared_by, shared_by_user_id, created_at] = args
+                const dup = tracks.some((t) => String(t.chat_id) === String(chat_id) && String(t.file_unique_id) === String(file_unique_id))
+                if (dup) return { success: true, meta: { changes: 0 } }
+                tracks.push({ id: tracks.length + 1, chat_id: String(chat_id), thread_id: String(thread_id), file_id, file_unique_id, title, performer, file_name, caption, shared_by, shared_by_user_id: String(shared_by_user_id || ''), created_at })
+                return { success: true, meta: { changes: 1 } }
+              }
+              if (/INSERT INTO chat_participants/i.test(q)) {
+                const [chat_id, user_id, username, first_name, last_name, display, updated_at] = args
+                participants.set(`${chat_id}:${user_id}`, { chat_id: String(chat_id), user_id: String(user_id), username, first_name, last_name, display, updated_at })
+                return { success: true, meta: { changes: 1 } }
+              }
+              if (/INSERT INTO bot_settings/i.test(q)) {
+                settings.set(String(args[0]), String(args[1]))
+                return { success: true, meta: { changes: 1 } }
+              }
+              if (/INSERT INTO forum_topics/i.test(q)) {
+                topics.set(`${args[0]}:${args[1]}`, String(args[2]))
+                return { success: true, meta: { changes: 1 } }
+              }
+              return { success: true, meta: { changes: 1 } }
+            },
+            async all() {
+              if (/SELECT value FROM bot_settings WHERE key = \?/i.test(q)) {
+                const v = settings.get(String(args[0]))
+                return { results: v ? [{ value: v }] : [] }
+              }
+              if (/SELECT name FROM forum_topics WHERE chat_id = \? AND thread_id = \?/i.test(q)) {
+                const v = topics.get(`${args[0]}:${args[1]}`)
+                return { results: v ? [{ name: v }] : [] }
+              }
+              if (/SELECT \* FROM music_tracks WHERE chat_id IN/i.test(q)) {
+                const ids = args.map(String)
+                return { results: tracks.filter((t) => ids.includes(String(t.chat_id))).sort((a, b) => b.created_at - a.created_at) }
+              }
+              if (/SELECT COUNT\(\*\) AS n FROM music_tracks/i.test(q)) {
+                return { results: [{ n: tracks.filter((t) => String(t.chat_id) === String(args[0])).length }] }
+              }
+              if (/SELECT chat_id, user_id, username, first_name, last_name, display FROM chat_participants WHERE chat_id IN/i.test(q)) {
+                const ids = args.map(String)
+                return { results: [...participants.values()].filter((p) => ids.includes(String(p.chat_id))) }
+              }
+              if (/SELECT chatId, userId, content FROM ChatMemory WHERE chatId IN.*source = 'confirmed_name'/i.test(q)) {
+                return { results: [] }
+              }
+              return { results: [] }
+            },
+          }
+        },
+      }
+    },
+  }
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)

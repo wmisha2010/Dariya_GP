@@ -166,6 +166,16 @@ import {
   LAST_AUDIO_TTL_MS,
   audioDurationSeconds,
   resolveTrackMeta,
+  audioFileFromMessage,
+  isMusicTopicName,
+  isMusicRequest,
+  parseMusicRequest,
+  parseMusicAuthorQuery,
+  personNameMatchScore,
+  matchingParticipantIds,
+  scoreMusicTrack,
+  rankMusicTracks,
+  rankMusicByAuthor,
   trackHintForMessage,
   SYSTEM_PROMPT,
   CREATOR_NAME,
@@ -3012,6 +3022,116 @@ console.log('\n── Музыка: карточка трека в сообще�
   const failHint = audioTranscriptFailHint('Кино – Звезда')
   check('transcript: пустой STT — откат к метаданным без выдумок',
     failHint.includes('не удалось') && failHint.includes('Кино – Звезда') && failHint.includes('Не выдумывай текст'))
+}
+
+console.log('\n── Музыкальный каталог: тема, запрос, поиск ──')
+{
+  check('music: «MP3. НейроМузКомната» — музыкальный топик', isMusicTopicName('MP3. НейроМузКомната'))
+  check('music: «НейроМузКомната» без MP3 — тоже', isMusicTopicName('НейроМузКомната'))
+  check('music: обычная тема — не музыкалка', !isMusicTopicName('Флудилка') && !isMusicTopicName(''))
+
+  const yes = ['скинь трек Варежка', 'включи песню Мельник и русалка', 'скинь треки от Yuliasneg',
+    'поставь случайный трек из музыкалки', 'дай мне трек', 'найди песню', 'кинь композицию']
+  check('music: просьбы выдать трек распознаны', yes.every((t) => isMusicRequest(t)))
+  const no = ['зацени трек', 'какая классная песня', 'скинь текст песни', 'расскажи про музыку', 'привет']
+  check('music: болтовня и «зацени трек» не считаются выдачей', no.every((t) => !isMusicRequest(t)))
+
+  const trackAsk = parseMusicRequest('скинь трек Варежка')
+  check('music parse: конкретный трек', trackAsk.kind === 'track' && trackAsk.term === 'Варежка')
+  const songAsk = parseMusicRequest('включи песню Мельник и русалка')
+  check('music parse: название с «и»', songAsk.kind === 'track' && songAsk.term === 'Мельник и русалка')
+  const performerAsk = parseMusicRequest('скинь треки от Yuliasneg')
+  check('music parse: треки от исполнителя', performerAsk.kind === 'performer' && performerAsk.term === 'Yuliasneg')
+  const randomAsk = parseMusicRequest('поставь случайный трек из музыкалки')
+  check('music parse: случайный трек', randomAsk.kind === 'random')
+  const addressedAsk = parseMusicRequest('Даша, скинь трек Варежка')
+  check('music parse: имя бота не попадает в название', addressedAsk.term === 'Варежка')
+
+  // Разговорные запросы о треках конкретного человека.
+  const statsAsk = parseMusicRequest('Даша, сколько треков загрузила Юля?')
+  check('music author parse: «сколько ... Юля» → stats/Юля', statsAsk.kind === 'stats' && statsAsk.term === 'Юля')
+  const listAsk = parseMusicRequest('что там у Юлии в музыкалке?')
+  check('music author parse: «что там у Юлии...» → list/Юлии', listAsk.kind === 'list' && listAsk.term === 'Юлии')
+  const nickAsk = parseMusicRequest('скинь список песен от Yuliasneg')
+  check('music author parse: «список песен от Yuliasneg» → list/Yuliasneg', nickAsk.kind === 'list' && nickAsk.term === 'Yuliasneg')
+  const reverseStats = parseMusicRequest('сколько у Юли треков?')
+  check('music author parse: «сколько у Юли треков» → stats/Юли', reverseStats.kind === 'stats' && reverseStats.term === 'Юли')
+  const middleStats = parseMusicRequest('сколько треков Юля загрузила?')
+  check('music author parse: «сколько треков Юля загрузила» → stats/Юля', middleStats.kind === 'stats' && middleStats.term === 'Юля')
+  const reverseList = parseMusicRequest('какие у Юли треки?')
+  check('music author parse: «какие у Юли треки» → list/Юли', reverseList.kind === 'list' && reverseList.term === 'Юли')
+  const authorForms = [
+    'какие треки есть у Юли?',
+    'какие песни от Юли?',
+    'что Юля выкладывала в музыкалку?',
+    'что Юльчик скидывал в музыкалку?',
+    'покажи все треки Юли',
+    'покажи треки от Юльчика',
+    'скинь все треки Юли',
+    'сколько песен скинула Юлечка?',
+    'сколько музыки залила Юля?',
+    'сколько Юля загрузила треков?',
+    'сколько у Юли треков?',
+    'сколько треков Юля загрузила?',
+    'какие у Юли треки?',
+  ]
+  check('music author parse: разговорные формы распознаны', authorForms.every((t) => {
+    const ask = parseMusicRequest(t)
+    return isMusicRequest(t) && (ask.kind === 'stats' || ask.kind === 'list') && Boolean(ask.term)
+  }))
+  check('music author parse: «скинь треки от ...» остаётся performer', parseMusicRequest('скинь треки от Yuliasneg').kind === 'performer')
+  check('music author parse: обычный трек не стал автором', parseMusicRequest('скинь трек Варежка').kind === 'track')
+  check('music author parse: обычная болтовня не стала автором', parseMusicAuthorQuery('что у Юли нового?') === null)
+
+  check('music name: Юля = Юлии', personNameMatchScore('Юля', 'Юлии') > 0)
+  check('music name: Юля = Юле', personNameMatchScore('Юля', 'Юле') > 0)
+  check('music name: Юля = Юлю', personNameMatchScore('Юля', 'Юлю') > 0)
+  check('music name: Юля = Юлей', personNameMatchScore('Юля', 'Юлей') > 0)
+  check('music name: Юля = Юльчик', personNameMatchScore('Юля', 'Юльчик') > 0)
+  check('music name: Юля = Yuliya S', personNameMatchScore('Yuliya S', 'Юля') > 0)
+  check('music name: Юля = Yuliasneg', personNameMatchScore('Yuliasneg', 'Юля') > 0)
+  check('music name: Юля ≠ Варежка', personNameMatchScore('Варежка', 'Юля') === 0)
+
+  const participants = [
+    { user_id: 7001, display: 'Yuliya S (@yuliasneg)', username: 'yuliasneg', first_name: 'Yuliya', last_name: 'S', confirmed: '' },
+    { user_id: 7002, display: 'Вася Пупкин (@vasya)', username: 'vasya', first_name: 'Вася', last_name: 'Пупкин', confirmed: '' },
+  ]
+  check('music participants: Юля → Yuliya', matchingParticipantIds(participants, 'Юля').includes('7001'))
+  check('music participants: Юльчик → Yuliya', matchingParticipantIds(participants, 'Юльчик').includes('7001'))
+  check('music participants: Yuliasneg → Yuliya', matchingParticipantIds(participants, 'Yuliasneg').includes('7001'))
+  check('music participants: Юля не Вася', !matchingParticipantIds(participants, 'Юля').includes('7002'))
+
+  const authorTracks = [
+    { title: 'Юлина песня', performer: 'Yuliasneg', shared_by: '[TG: Yuliya S (@yuliasneg)]', shared_by_user_id: '7001', created_at: 3 },
+    { title: 'Мельник и русалка', performer: 'Yuliasneg', shared_by: '[TG: Sibiryak RU (@sibiryakru)]', shared_by_user_id: '9001', created_at: 2 },
+    { title: 'Варежка', performer: 'Кино', shared_by: '[TG: Вася Пупкин (@vasya)]', shared_by_user_id: '7002', created_at: 1 },
+  ]
+  const yuliaIds = matchingParticipantIds(participants, 'Юля')
+  const byYulia = rankMusicByAuthor(authorTracks, 'Юля', yuliaIds).map((t) => t.title)
+  check('music author rank: трек Юли и трек с её исполнителем', byYulia.includes('Юлина песня') && byYulia.includes('Мельник и русалка') && !byYulia.includes('Варежка'))
+  const byNick = rankMusicByAuthor(authorTracks, 'Yuliasneg', []).map((t) => t.title)
+  check('music author rank: Yuliasneg находит те же треки', byNick.includes('Юлина песня') && byNick.includes('Мельник и русалка') && !byNick.includes('Варежка'))
+  const byId = rankMusicByAuthor(authorTracks, 'НеизвестноеИмя', ['7001']).map((t) => t.title)
+  check('music author rank: shared_by_user_id важнее текста', byId.length === 1 && byId[0] === 'Юлина песня')
+
+  const tracks = [
+    { title: 'Варежка', performer: 'Кино', file_name: 'varezhka.mp3', caption: '', shared_by: 'Sibiryak RU', created_at: 1 },
+    { title: 'Мельник и русалка', performer: 'Yuliasneg', file_name: 'miller.mp3', caption: '', shared_by: 'Sibiryak RU', created_at: 2 },
+    { title: 'Другая', performer: 'Yuliasneg', file_name: 'other.mp3', caption: '', shared_by: 'Sibiryak RU', created_at: 3 },
+  ]
+  check('music score: точное название — выше исполнителя', scoreMusicTrack(tracks[0], 'Варежка') > scoreMusicTrack(tracks[0], 'Кино'))
+  check('music rank: лучший — Варежка', rankMusicTracks(tracks, 'варежка')[0]?.title === 'Варежка')
+  check('music rank: регистр и ё не важны', rankMusicTracks(tracks, 'МЕЛЬНИК')[0]?.title === 'Мельник и русалка')
+  check('music rank: пустой запрос — нет совпадений', rankMusicTracks(tracks, '').length === 0)
+
+  const musicFile = audioFileFromMessage({
+    audio: { file_id: 'f1', file_unique_id: 'u1', performer: 'Кино', title: 'Варежка', file_name: 'v.mp3' },
+    caption: 'в архив',
+  })
+  check('music file: поля аудио для D1', musicFile?.fileId === 'f1' && musicFile?.fileUniqueId === 'u1'
+    && musicFile?.performer === 'Кино' && musicFile?.title === 'Варежка' && musicFile?.caption === 'в архив')
+  check('music file: mp3 документом', audioFileFromMessage({ document: { file_id: 'd1', file_name: 'old.mp3', mime_type: 'audio/mpeg' } })?.fileId === 'd1')
+  check('music file: не аудио — null', audioFileFromMessage({ document: { file_name: 'notes.pdf' } }) === null)
 }
 
 console.log('\n── askLLM: рамка отпора при прямом буллинге ──')
