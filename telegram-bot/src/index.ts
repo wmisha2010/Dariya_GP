@@ -158,7 +158,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.3 (brain v3.89)'
+const VERSION = 'v0.6.4 (brain v3.89)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -725,24 +725,25 @@ async function topicNameFor(db: any, chatId: string, threadId: string, msg: any)
   return ''
 }
 
-/** Владелец: env OWNER_USER_ID/OWNER_USERNAME, сохранённый id или имя Sibiryak RU. */
-async function isOwnerSender(db: any, from: any, env: Env): Promise<boolean> {
+/** Владелец: env OWNER_USER_ID/OWNER_USERNAME, сохранённый id или имя Sibiryak RU.
+ *  via нужен для диагностики: видно, какое именно условие сработало/не сработало. */
+async function ownerMatch(db: any, from: any, env: Env): Promise<{ ok: boolean; via: string }> {
   const id = String(from?.id || '')
-  if (!id) return false
-  if (env.OWNER_USER_ID && id === String(env.OWNER_USER_ID)) return true
+  if (!id) return { ok: false, via: 'no_id' }
+  if (env.OWNER_USER_ID && id === String(env.OWNER_USER_ID)) return { ok: true, via: 'env_id' }
   const saved = await getBotSetting(db, 'owner_user_id')
-  if (saved && id === saved) return true
+  if (saved && id === saved) return { ok: true, via: 'saved_id' }
   const username = String(from?.username || '').replace(/^@/, '').toLowerCase()
   if (env.OWNER_USERNAME && username === String(env.OWNER_USERNAME).replace(/^@/, '').toLowerCase()) {
     await setBotSetting(db, 'owner_user_id', id)
-    return true
+    return { ok: true, via: 'env_username' }
   }
   const ownerName = `${from?.username || ''} ${from?.first_name || ''} ${from?.last_name || ''}`
   if (/sibiryak/i.test(ownerName)) {
     await setBotSetting(db, 'owner_user_id', id)
-    return true
+    return { ok: true, via: 'name_sibiryak' }
   }
-  return false
+  return { ok: false, via: 'no_match' }
 }
 
 /** Имя автора трека: для форварда — канал/пользователь-источник, иначе отправитель. */
@@ -822,16 +823,56 @@ async function saveMusicTrack(db: any, row: {
   }
 }
 
+/** Одна строка диагностики для аудио в личке: видно, на каком шаге
+ *  (not_private/no_audio/not_owner/saved_*) апдейт остановился. */
+function privateAudioDiag(msg: any, reason: string, extra: Record<string, any> = {}): void {
+  const media = msg?.audio || msg?.document || null
+  const origin = msg?.forward_origin
+  const forwardType = origin?.type
+    || (msg?.forward_from ? 'legacy_user' : msg?.forward_from_chat ? 'legacy_chat' : msg?.forward_sender_name ? 'legacy_hidden' : '')
+  const forwardId = origin?.sender_user?.id || origin?.chat?.id || msg?.forward_from?.id || msg?.forward_from_chat?.id || ''
+  console.log('[private-audio] ' + JSON.stringify({
+    reason,
+    chat_id: msg?.chat?.id,
+    chat_type: msg?.chat?.type,
+    from_id: msg?.from?.id,
+    from_username: msg?.from?.username || '',
+    from_name: [msg?.from?.first_name, msg?.from?.last_name].filter(Boolean).join(' '),
+    forward_type: forwardType,
+    forward_id: forwardId,
+    audio: Boolean(msg?.audio),
+    document: Boolean(msg?.document),
+    document_mime: msg?.document?.mime_type || '',
+    document_name: msg?.document?.file_name || '',
+    file_unique_id: media?.file_unique_id || '',
+    caption: String(msg?.caption || '').slice(0, 120),
+    ...extra,
+  }))
+}
+
 /** Тихий импорт аудио владельцем в личке: сохранить в каталог, поставить
  *  реакцию и вернуть true. true — сообщение обработано, в LLM не идём даже
  *  при ошибке D1: иначе трек уйдёт в текстовую цепочку и сожгёт лимиты. */
 async function importPrivateOwnerAudio(msg: any, env: Env, db: any, token: string): Promise<boolean> {
-  if (msg?.chat?.type !== 'private') return false
+  if (msg?.chat?.type !== 'private') {
+    if (msg?.audio || msg?.document) privateAudioDiag(msg, 'not_private')
+    return false
+  }
   const file = audioFileFromMessage(msg)
-  if (!file) return false
+  if (!file) {
+    if (msg?.audio || msg?.document || msg?.forward_origin || msg?.forward_from || msg?.forward_from_chat || msg?.forward_sender_name) {
+      privateAudioDiag(msg, 'no_audio')
+    }
+    return false
+  }
   // В личке отправитель — владелец; при отсутствии from берём id личного чата.
+  // forward_origin проверяем только для автора трека, не для владельца.
   const from = msg?.from || { id: msg?.chat?.id }
-  if (!(await isOwnerSender(db, from, env))) return false
+  const owner = await ownerMatch(db, from, env)
+  if (!owner.ok) {
+    privateAudioDiag(msg, 'not_owner', { owner_via: owner.via, owner_env_set: Boolean(env.OWNER_USER_ID) })
+    return false
+  }
   const target = await musicTarget(db, env)
   const row = {
     chatId: target.chatId,
@@ -852,12 +893,19 @@ async function importPrivateOwnerAudio(msg: any, env: Env, db: any, token: strin
   if (status === 'error') status = await saveMusicTrack(db, row)
   if (status === 'error') {
     console.error('private music import failed after retry', { fileUniqueId: file.fileUniqueId, chatId: target.chatId })
+    privateAudioDiag(msg, 'save_error_after_retry', { owner_via: owner.via, target_chat_id: target.chatId, target_thread_id: target.threadId })
     return true
   }
   await rememberForwardAuthor(db, msg, target.chatId)
   if (msg?.message_id) {
     await setMessageReactionSafe(token, msg.chat?.id, Number(msg.message_id), status === 'dup' ? '👌' : '👍')
   }
+  privateAudioDiag(msg, status === 'dup' ? 'saved_dup' : 'saved_new', {
+    owner_via: owner.via,
+    target_chat_id: target.chatId,
+    target_thread_id: target.threadId,
+    import_result: status,
+  })
   return true
 }
 

@@ -596,6 +596,44 @@ console.log('\n── handleMessage: музыкальный каталог ─�
   check('music import: реакция 👍 после успешного retry',
     reactions.slice(flakyReact).some((r) => r.emoji === '👍' && r.message_id === 3020))
 
+  // 2.5.2. Владелец по env OWNER_USER_ID, даже если имя не содержит Sibiryak
+  const envOwnerDb = fakeMusicDb()
+  const envOwnerEnv = {
+    ...env,
+    DB: envOwnerDb,
+    MUSIC_CHAT_ID: String(musicChat),
+    MUSIC_THREAD_ID: String(musicThread),
+    OWNER_USER_ID: '9001',
+  }
+  const envOwnerLlm = llmSystems.length
+  const envOwnerChat = sentMessages.length
+  const envOwnerReact = reactions.length
+  const envOwnerLogs = []
+  const envOwnerLog = console.log
+  console.log = (...args) => { envOwnerLogs.push(args.join(' ')) }
+  try {
+    await handleMessage({
+      message_id: 3021,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: 9001, type: 'private' },
+      from: { id: 9001, is_bot: false, first_name: 'Даниил', username: 'daniil' },
+      forward_origin: { type: 'channel', chat: { id: -100998877, title: 'Yuliasneg' } },
+      audio: { file_id: 'audio-owner-env', file_unique_id: 'uniq-owner-env', title: 'Варежка', performer: 'Yuliasneg' },
+    }, envOwnerEnv, ctx)
+  } finally {
+    console.log = envOwnerLog
+  }
+  check('music import: OWNER_USER_ID распознаёт владельца без имени Sibiryak',
+    envOwnerDb.tracks.some((t) => t.file_unique_id === 'uniq-owner-env'
+      && t.chat_id === String(musicChat) && t.thread_id === String(musicThread)
+      && t.shared_by === 'Yuliasneg'))
+  check('music import: env-владелец не ушёл в LLM и текст',
+    llmSystems.length === envOwnerLlm && sentMessages.length === envOwnerChat)
+  check('music import: env-владелец получил 👍',
+    reactions.slice(envOwnerReact).some((r) => r.emoji === '👍' && r.message_id === 3021))
+  check('music import: диагностика показала saved_new/env_id',
+    envOwnerLogs.some((l) => l.includes('"reason":"saved_new"') && l.includes('"owner_via":"env_id"')))
+
   // 2.6. Трек от Юли: id автора и имя/ник участницы для поиска по падежам
   await handleMessage(groupMsg({
     message_id: 3009,
