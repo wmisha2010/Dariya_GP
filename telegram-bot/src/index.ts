@@ -99,6 +99,7 @@ import {
   isMusicTopicName,
   isMusicRequest,
   parseMusicRequest,
+  parseMusicClarification,
   parseMusicListAction,
   parseMusicListPick,
   rankMusicTracks,
@@ -160,7 +161,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.6 (brain v3.89)'
+const VERSION = 'v0.6.7 (brain v3.89)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1036,6 +1037,37 @@ async function saveMusicListState(db: any, chatId: number | string, state: Music
   await setBotSetting(db, musicListStateKey(chatId), JSON.stringify({ ...state, saved_at: Date.now() }))
 }
 
+// «Такого трека нет» → короткое уточнение вроде «про Мишку» можно
+// отправить в каталог, не дожидаясь нового явного «скинь трек».
+const MUSIC_NO_RESULT_TTL_MS = 10 * 60 * 1000
+const musicNoResultPending = new Map<string, number>()
+
+function musicNoResultKey(chatId: number | string): string {
+  return `music_no_result:${chatId}`
+}
+
+async function saveMusicNoResult(db: any, chatId: number | string, term: string): Promise<void> {
+  musicNoResultPending.set(String(chatId), Date.now())
+  await setBotSetting(db, musicNoResultKey(chatId), JSON.stringify({ term, at: Date.now() }))
+}
+
+async function clearMusicNoResult(db: any, chatId: number | string): Promise<void> {
+  musicNoResultPending.delete(String(chatId))
+  await setBotSetting(db, musicNoResultKey(chatId), '')
+}
+
+async function hasMusicNoResult(db: any, chatId: number | string, command: string): Promise<boolean> {
+  if (!parseMusicClarification(command)) return false
+  const memoryAt = musicNoResultPending.get(String(chatId))
+  if (memoryAt && Date.now() - memoryAt < MUSIC_NO_RESULT_TTL_MS) return true
+  const raw = await getBotSetting(db, musicNoResultKey(chatId))
+  if (!raw) return false
+  try {
+    const saved = JSON.parse(raw)
+    return Date.now() - Number(saved?.at || 0) < MUSIC_NO_RESULT_TTL_MS
+  } catch { return false }
+}
+
 function musicCountWord(n: number): string {
   const mod10 = n % 10
   const mod100 = n % 100
@@ -1117,6 +1149,7 @@ async function handleMusicListFollowUp(
 /** Выдача треков по просьбе: в текущий чат и текущую ветку. */
 async function handleMusicRequest(token: string, db: any, chatId: number, threadId: number | undefined, command: string, env: Env, replyTo?: number): Promise<boolean> {
   if (!db) return false
+  await clearMusicNoResult(db, chatId)
   const ask = parseMusicRequest(command)
   const rows = await loadMusicTracks(db, chatId, env)
   if (ask.kind === 'random') {
@@ -1161,6 +1194,7 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
   }
   const ranked = rankMusicTracks(rows, term)
   if (!ranked.length) {
+    await saveMusicNoResult(db, chatId, term)
     await sendMessage(token, chatId, `Такого трека в каталоге пока нет: «${term}».`, replyTo)
     return true
   }
@@ -1525,7 +1559,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     // без обращения («Красноярск»), принимаем это как ответ на pending-вопрос.
     const pendingAskEarly = weatherAskPending.get(`${chatId}:${userId}`)
     const pendingCityReply = !!pendingAskEarly && Date.now() - pendingAskEarly < 5 * 60 * 1000 && !!weatherCityReply(text)
-    if (!incomingPlan.addressed && !pendingCityReply) {
+    let pendingMusicReply = false
+    if (!incomingPlan.addressed && !pendingCityReply && parseMusicClarification(text)) {
+      const pendingMusicAt = musicNoResultPending.get(String(chatId))
+      pendingMusicReply = (!!pendingMusicAt && Date.now() - pendingMusicAt < MUSIC_NO_RESULT_TTL_MS)
+        || await hasMusicNoResult(await ensureSchema(env), chatId, text)
+    }
+    if (!incomingPlan.addressed && !pendingCityReply && !pendingMusicReply) {
       // не к нам обращение — но в группе это фон разговора: запоминаем как свежий контекст
       recordGroupChatter(chatId, msg, chatterOn)
       return
@@ -1631,7 +1671,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       stopTyping()
       return
     }
-    if (isMusicRequest(command) && await handleMusicRequest(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
+    const musicClarification = !isMusicRequest(command) && await hasMusicNoResult(db, chatId, command)
+    if ((isMusicRequest(command) || musicClarification) && await handleMusicRequest(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
       stopTyping()
       return
     }

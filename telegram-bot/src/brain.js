@@ -4779,6 +4779,7 @@ export function isMusicTopicName(name) {
 
 const MUSIC_VERB_RE = '(?:скинь|пришли|дай|поставь|включи|найди|кинь|запусти|подкинь|накидай|покажи|показать|выведи|вруби|врубай|включай)'
 const MUSIC_NOUN_RE = '(?:трек(?:и|а|ов)?|песн(?:ю|и|я|ь)|песен|музык(?:у|и)|композици(?:ю|и)|аудио)'
+const MUSIC_PREPOSITION_RE = /^(?:про|обо|об|о)\s+/i
 const MUSIC_REQUEST_RE = new RegExp(
   `(?:^|[^а-яёa-z])${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:какой-нибудь\\s+|какую-нибудь\\s+|случайный\\s+|любой\\s+|ещё\\s+)?${MUSIC_NOUN_RE}`,
   'i',
@@ -4791,6 +4792,7 @@ const MUSIC_AUTHOR_ACTION_RE = '(?:загрузил[аи]?|скинул[аи]?|�
 function stripMusicAddress(text) {
   return String(text || '')
     .replace(/^[\s,!.–—-]*(?:дарья|дария|даша|дашулька|дашенька|дашуня|дарьюшка|ботик)[\s,!.–—-]*/i, '')
+    .replace(MUSIC_PREPOSITION_RE, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -4880,9 +4882,27 @@ export function parseMusicRequest(text) {
   q = q.replace(new RegExp(`^${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:пожалуйста\\s+|плиз\\s+|пж\\s+)?(?:какой-нибудь\\s+|какую-нибудь\\s+|случайный\\s+|любой\\s+|ещё\\s+)?${MUSIC_NOUN_RE}\\s*`, 'i'), '')
   q = q.replace(new RegExp(`^(?:мне\\s+)?(?:пожалуйста\\s+|плиз\\s+|пж\\s+)?${MUSIC_NOUN_RE}\\s+`, 'i'), '')
   q = q.replace(new RegExp(`^${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:пожалуйста\\s+|плиз\\s+|пж\\s+)?`, 'i'), '')
+  q = q.replace(MUSIC_PREPOSITION_RE, '')
   q = q.replace(/^(?:из|изо)\s+(?:музыкалки|музыки|каталога|музла|базы|плейлиста)\s*/i, '')
+  q = q.replace(MUSIC_PREPOSITION_RE, '')
   q = cleanMusicTerm(q)
   return { kind: q ? 'track' : 'random', term: q }
+}
+
+/** Короткое уточнение после ответа «Такого трека нет»: «про Мишку», «Мишку». */
+export function parseMusicClarification(text) {
+  const raw = String(text || '').trim()
+  if (!raw || /[?？]/.test(raw)) return ''
+  if (isMusicRequest(raw)) return ''
+  let s = stripMusicAddress(raw).replace(/\s+/g, ' ').trim()
+  s = s.replace(MUSIC_PREPOSITION_RE, '')
+  s = cleanMusicTerm(s)
+  if (!s) return ''
+  const words = s.split(/\s+/).filter(Boolean)
+  if (words.length > 4) return ''
+  // Не превращаем обычную короткую реплику в поиск по каталогу.
+  if (/^(?:как|что|где|когда|почему|зачем|кто|чем|сколько|можно|подскажи|расскажи|помоги|привет|спасибо|пока|да|нет|ок|окей|хорошо|ладно|ага|угу|норм|супер|класс|круто|понятно|ясно|давай|хватит|стоп|молодец|умница)(?:\s|$)/i.test(s)) return ''
+  return s
 }
 
 // Числительные для «пятый трек» / «включи третий».
@@ -5052,6 +5072,30 @@ export function rankMusicByAuthor(tracks, term, participantIds = []) {
 
 const musicNorm = (v) => String(v || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim()
 
+// Лёгкое отсечение типовых окончаний: «мишку»/«мишка» → «мишк»,
+// «дорогу»/«дорога» → «дорог», «осени»/«осень» → «осен».
+const MUSIC_WORD_ENDINGS = [
+  'ой', 'ей', 'ый', 'ий', 'ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ую', 'юю',
+  'ем', 'ом', 'ам', 'ям', 'ах', 'ях', 'ов', 'ев', 'ью', 'ия', 'ии',
+  'а', 'я', 'о', 'е', 'у', 'ю', 'ы', 'и', 'ь',
+]
+
+function musicStemWord(word) {
+  const w = String(word || '').toLowerCase().replace(/ё/g, 'е')
+  if (w.length < 5) return w
+  for (const end of MUSIC_WORD_ENDINGS) {
+    if (w.endsWith(end) && w.length - end.length >= 3) return w.slice(0, -end.length)
+  }
+  return w
+}
+
+function musicStemWords(text) {
+  return musicNorm(text)
+    .split(/[^a-zа-я0-9]+/i)
+    .filter((w) => w.length >= 2)
+    .map(musicStemWord)
+}
+
 /** Насколько трек похож на запрос: точное название важнее исполнителя. */
 export function scoreMusicTrack(track, term) {
   const t = musicNorm(term)
@@ -5071,16 +5115,23 @@ export function scoreMusicTrack(track, term) {
     else if (v.startsWith(t)) best = Math.max(best, weight + 8)
     else if (v.includes(t)) best = Math.max(best, weight)
   }
+  const textFields = fields
+    .filter(([field]) => field !== 'shared_by')
+    .map(([field]) => musicNorm(track?.[field]))
+    .filter(Boolean)
   // «parlano fiori» → «I fiori mi parlano»: все слова запроса есть в
   // названии/исполнителе/файле/подписи, даже если идут не по порядку.
   const words = t.split(/\s+/).filter((w) => w.length >= 2)
   if (words.length >= 2) {
-    const hay = fields
-      .filter(([field]) => field !== 'shared_by')
-      .map(([field]) => musicNorm(track?.[field]))
-      .filter(Boolean)
-      .join(' ')
+    const hay = textFields.join(' ')
     if (words.every((w) => hay.includes(w))) best = Math.max(best, 35)
+  }
+  // Падежные формы: сравниваем лёгкие основы слов, но только как
+  // дополнительный, более слабый вариант после точного вхождения.
+  const queryStems = musicStemWords(t)
+  if (queryStems.length) {
+    const trackStems = new Set(textFields.flatMap((v) => musicStemWords(v)))
+    if (queryStems.every((w) => trackStems.has(w))) best = Math.max(best, 45)
   }
   return best
 }

@@ -688,6 +688,8 @@ console.log('\n── handleMessage: музыкальный каталог ─�
     ['Дорога', 'audio-road', 4001],
     ['Дорога домой', 'audio-road-home', 4002],
     ['Старая дорога', 'audio-road-old', 4003],
+    ['Заплутал мишка наш', 'audio-mishka-forest', 4101],
+    ['Мишка-диско 3', 'audio-mishka-disco', 4102],
   ]) {
     db.tracks.push({
       id: db.tracks.length + 1,
@@ -744,6 +746,71 @@ console.log('\n── handleMessage: музыкальный каталог ─�
   }, musicEnv, ctx)
   check('music search: все слова в любом порядке',
     sentAudio.slice(wordsBefore).some((p) => p.audio === 'audio-fiori'))
+
+  // 2.9. Предлог «про» срезается, а падежные формы дают общую основу
+  const mishkaLlm = llmSystems.length
+  const mishkaAudio = sentAudio.length
+  const mishkaMsg = sentMessages.length
+  await handleMessage({
+    message_id: 3027,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Включи песню про Мишку',
+  }, musicEnv, ctx)
+  const mishkaReply = sentMessages.slice(mishkaMsg).join('\n')
+  check('music search: «Включи песню про Мишку» — список Мишек',
+    sentAudio.length === mishkaAudio
+      && /Треки по запросу «Мишку» \(2\)/.test(mishkaReply)
+      && /Заплутал мишка наш/.test(mishkaReply)
+      && /Мишка-диско 3/.test(mishkaReply))
+  check('music search: «про Мишку» не ушёл в LLM', llmSystems.length === mishkaLlm)
+
+  const dorogaAudio = sentAudio.length
+  const dorogaMsg = sentMessages.length
+  await handleMessage({
+    message_id: 3028,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Включи песню про дорогу',
+  }, musicEnv, ctx)
+  const dorogaReply = sentMessages.slice(dorogaMsg).join('\n')
+  check('music search: «Включи песню про дорогу» — падежная форма',
+    sentAudio.length === dorogaAudio
+      && /Треки по запросу «дорогу» \(3\)/.test(dorogaReply)
+      && /Дорога домой/.test(dorogaReply)
+      && /Старая дорога/.test(dorogaReply))
+
+  // Уточнение после честного «нет трека» — без нового «скинь трек»
+  const noTrackMsg = sentMessages.length
+  await handleMessage({
+    message_id: 3029,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Включи песню про слона',
+  }, musicEnv, ctx)
+  check('music search: нет трека — запоминаем уточнение',
+    sentMessages.slice(noTrackMsg).some((t) => /Такого трека в каталоге пока нет/.test(t)))
+
+  const clarifyLlm = llmSystems.length
+  const clarifyAudio = sentAudio.length
+  const clarifyMsg = sentMessages.length
+  await handleMessage({
+    message_id: 3030,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'про Мишку',
+  }, musicEnv, ctx)
+  const clarifyReply = sentMessages.slice(clarifyMsg).join('\n')
+  check('music search: короткое «про Мишку» после нет-трека ищет каталог',
+    sentAudio.length === clarifyAudio
+      && /Треки по запросу «Мишку» \(2\)/.test(clarifyReply)
+      && /Заплутал мишка наш/.test(clarifyReply)
+      && /Мишка-диско 3/.test(clarifyReply))
+  check('music search: уточнение после нет-трека не ушло в LLM', llmSystems.length === clarifyLlm)
 
   // 3. Выдача в другом топике группы — sendAudio в текущий thread
   const audioBefore = sentAudio.length
@@ -810,6 +877,17 @@ console.log('\n── handleMessage: музыкальный каталог ─�
   check('music search: нет трека — честный ответ',
     sentMessages.slice(msgBefore2).some((t) => /нет|не нашл/i.test(t)))
   check('music: без фоновых задач', bg.length === 0)
+
+  const groupClarifyAudio = sentAudio.length
+  const groupClarifyMsg = sentMessages.length
+  await handleMessage(groupMsg({
+    message_id: 3031,
+    message_thread_id: 9000,
+    text: 'про Мишку',
+  }), musicEnv, ctx)
+  check('music search: в группе короткое уточнение без обращения после нет-трека',
+    sentAudio.length === groupClarifyAudio
+      && sentMessages.slice(groupClarifyMsg).some((t) => /Треки по запросу «Мишку» \(2\)/.test(t)))
 }
 
 console.log('\n── handleMessage: пагинация и выбор трека ──')
