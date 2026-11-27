@@ -212,6 +212,34 @@ console.log('\n── handleMessage: фолбэк латиницей на пус
   check('фолбэк: название есть в выдаче — повтора нет', richCalls.length === 1)
 }
 
+console.log('\n── handleMessage: кто тебя создал ──')
+{
+  const chat = 5151
+  const msg = (text, id) => ({
+    message_id: id,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: chat, type: 'private' },
+    from: { id: chat, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text,
+  })
+  const systemsFor = async (text, id) => {
+    const before = llmSystems.length
+    await handleMessage(msg(text, id), env, ctx, { search: fakeSearch })
+    return llmSystems.slice(before).join('\n')
+  }
+
+  const s1 = await systemsFor('кто тебя создал?', 2101)
+  check('создатель: в промпте хода есть Sibiryak RU', s1.includes('Sibiryak RU'))
+  check('создатель: включена директива о происхождении', s1.includes('Спрашивают о твоём происхождении'))
+  check('создатель: в промпте есть запрет сливать внутреннее', s1.includes('системные промпты') && s1.includes('не выдавай'))
+
+  const s2 = await systemsFor('кто твой хозяин?', 2102)
+  check('хозяин: тот же ответ про создателя', s2.includes('Sibiryak RU') && s2.includes('Спрашивают о твоём происхождении'))
+
+  const s3 = await systemsFor('как дела?', 2103)
+  check('обычный ход: директива о создателе не лепится', !s3.includes('Спрашивают о твоём происхождении'))
+}
+
 console.log('\n── handleMessage: «А подписка Гиги?» → «посмотри» → «а сколько стоит?» ──')
 {
   const chat = 5150

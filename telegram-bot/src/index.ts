@@ -28,6 +28,7 @@ import {
   needsTranslitRetry,
   followUpSearchSeed,
   subscriptionEntityName,
+  isCreatorQuestion,
   hasPriceRefusal,
   isSubscriptionQuery,
   isPriceQuery,
@@ -146,7 +147,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.5.11 (brain v3.86)'
+const VERSION = 'v0.5.12 (brain v3.87)'
 // Зеркальный режим «голос на голос» (v0.3.37): включён — русский голос берём
 // из веб-версии (POST /api/tts → msedge-tts ru-RU-SvetlanaNeural, тот же тембр,
 // что в вебе; бесплатно и без ключей). aura-1 (Workers AI) для русского
@@ -1287,6 +1288,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // без модели) — если там есть латинское написание. Остальное — забота
   // поисковика, а на пустой выдаче есть фолбэк латиницей ниже.
   const searchCommand = text ? normalizeTranslitNames(text, { context: translitContext }) : command
+  // «Кто тебя создал / кто твой хозяин»: имя автора уместно только в таком ходе
+  const creatorQuestion = isCreatorQuestion(searchCommand)
   const threadSearch = threadSearchSeed(searchCommand, {
     quotedText: incomingPlan.quotedText || '',
     topic: recentSearchTopic,
@@ -1563,6 +1566,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     webContext,
     // Отговорку про «точных цифр нет» второй раз в треде не повторяем
     repeatRefusal: hasPriceRefusal(prevAssistantText) && !!(searchDone || followUp || threadSearch || subscriptionSeed),
+    creatorQuestion,
     memory: memoryFacts,
     senderContext,
     groupChatter: buildGroupContext(chatId, chatterOn),
