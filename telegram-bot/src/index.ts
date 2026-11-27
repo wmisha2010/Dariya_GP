@@ -161,7 +161,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.9 (brain v3.89)'
+const VERSION = 'v0.6.10 (brain v3.90)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1649,8 +1649,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     return
   }
 
-  // Вырезаем @упоминание бота — остаётся «команда»
-  const withoutMention = text.replace(/@\w+/g, ' ')
+  // Вырезаем только @упоминание самого бота — остаётся «команда».
+  // Чужие @упоминания (например, «@SiberiaRU124» как автор трека) НЕ вырезаем:
+  // иначе теряется автор и запрос уходит в LLM вместо каталога D1.
+  const withoutMention = text.replace(/@daria_wm_bot\b/gi, ' ')
 
   // Обращение: в личке — всегда; в группе — имя Дарии, @бот или ответ на её сообщение
   let command = ''
@@ -2354,7 +2356,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }),
     audioTranscriptContext,
   ].filter(Boolean).join('\n\n')
+  // Реальные причины отказа провайдеров — в лог, а не в общую «кончились лимиты»
+  const llmDebug: Array<Record<string, any>> = []
   const llmText = await askLLM(history, {
+    debug: llmDebug,
     coarenaKey: env.COARENA_API_KEY || '',
     coarenaModel: env.COARENA_MODEL || '',
     openrouterKey: env.OPENROUTER_API_KEY || '',
@@ -2399,6 +2404,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }, env)
     }
   } else {
+    console.error('[llm] ни один провайдер не ответил: ' + JSON.stringify(llmDebug))
     reply = NO_BRAIN[Math.floor(Math.random() * NO_BRAIN.length)]
     const replyMessageId = await appendMessage(chatId, userId, 'assistant', reply, env)
     if (!replyMessageId) await clearLastSearchState(chatId, userId, env)

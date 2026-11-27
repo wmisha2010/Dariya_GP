@@ -211,8 +211,8 @@ const MEDIA_YOUTUBE = [
   'Без ссылки не играю 😄 Кинь ютуб-линк, или заходи в веб-версию:',
 ]
 export const NO_BRAIN = [
-  'Мозг сегодня молчит — ни Coarena, ни запасные Gemini и OpenRouter не ответили 😅 Чаще всего это суточные лимиты бесплатных моделей или спящий мост. Хозяину: повтори через минуту.',
-  'Хотела ответить умно, но мозг промолчал 😄 Хозяину намёк: дневной лимит Coarena мог кончиться, у бесплатных моделей OpenRouter свои лимиты, а мост Gemini мог быть выключен — попробуй позже.',
+  'Мозг сегодня молчит — ни Coarena, ни запасные Gemini и OpenRouter не ответили 😅 Причину уже пишу в логи: HTTP-статус, таймаут или текст ошибки провайдера. Попробуй через минуту.',
+  'Хотела ответить умно, но мозг промолчал 😄 В логах видно, что именно отказало — лимит, таймаут или битый ответ. Попробуй позже.',
 ]
 
 export const NO_PAINT = [
@@ -4829,6 +4829,9 @@ export function parseMusicAuthorQuery(text) {
   // «какие у Юли треки?», «какие от Юли песни?»
   m = s.match(new RegExp(`(?:какие|какой|что за)\\s+(?:есть\\s+)?(?:у|от)\\s+(.+?)\\s+${MUSIC_PLURAL_NOUN_RE}`, 'i'))
   if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // «все песни от @SiberiaRU124», «все треки у Юли» — весь список автора
+  m = s.match(new RegExp(`(?:все|всех)\\s+${MUSIC_PLURAL_NOUN_RE}\\s+(?:от|у)\\s+(.+)$`, 'i'))
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
   // «что там у Юлии в музыкалке?»
   m = s.match(/(?:что|что там)\s+(?:у|от)\s+(.+)$/i)
   if (m && /(?:музыкалк|музык|каталог|плейлист)/i.test(s)) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
@@ -4873,7 +4876,7 @@ export function parseMusicRequest(text) {
   const author = parseMusicAuthorQuery(s)
   if (author) return author
   const from = s.match(new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+(.+)$`, 'i'))
-  if (from) return { kind: 'performer', term: cleanMusicTerm(from[1]) }
+  if (from) return { kind: 'performer', term: cleanMusicAuthor(from[1]) }
   if (/случайн\w*\s+трек|трек\s+наугад|случайную\s+песню|что-нибудь\s+из\s+(?:музыкалки|музыки|каталога)/i.test(s)) {
     return { kind: 'random', term: '' }
   }
@@ -5739,10 +5742,14 @@ export async function askLLM(history, opts = {}) {
         }
         opts.debug?.push({ brain: 'openrouter', model: data?.model || '', ok: false, why: 'пустой ответ' })
       } else {
+        const err = await res.text().catch(() => '')
         opts.debug?.push({ brain: 'openrouter', model: '', ok: false, why: `HTTP ${res.status}` })
-        console.error(`[openrouter] HTTP ${res.status}`)
+        console.error(`[openrouter] HTTP ${res.status} ${err.slice(0, 200)}`)
       }
-    } catch { /* оба провайдера недоступны */ }
+    } catch (e) {
+      opts.debug?.push({ brain: 'openrouter', model: '', ok: false, why: 'сеть/таймаут/разбор' })
+      console.error(`[openrouter] ${e?.message || e}`)
+    }
   }
 
   return null

@@ -3079,6 +3079,19 @@ console.log('\n── Музыкальный каталог: тема, запр�
     const ask = parseMusicRequest(t)
     return isMusicRequest(t) && (ask.kind === 'stats' || ask.kind === 'list') && Boolean(ask.term)
   }))
+  // @ник автора — не упоминание бота: каталог должен искать по нику, а не LLM
+  const atNickForms = [
+    'Покажи все песни @SiberiaRU124',
+    'покажи все треки @SiberiaRU124',
+    'все песни от @SiberiaRU124',
+    'все треки от @SiberiaRU124',
+    'скинь список песен от @SiberiaRU124',
+  ]
+  check('music author parse: @ник распознан как список автора', atNickForms.every((t) => {
+    const ask = parseMusicRequest(t)
+    return isMusicRequest(t) && ask.kind === 'list' && ask.term === 'SiberiaRU124'
+  }))
+
   check('music author parse: «скинь треки от ...» остаётся performer', parseMusicRequest('скинь треки от Yuliasneg').kind === 'performer')
   check('music author parse: обычный трек не стал автором', parseMusicRequest('скинь трек Варежка').kind === 'track')
   check('music author parse: обычная болтовня не стала автором', parseMusicAuthorQuery('что у Юли нового?') === null)

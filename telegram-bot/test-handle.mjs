@@ -1218,6 +1218,97 @@ console.log('\n── handleMessage: пагинация и выбор трека
     sentAudio.slice(pickReplyBefore).some((p) => p.audio === 'audio-page-21'))
 }
 
+console.log('\n── handleMessage: «Покажи все песни @SiberiaRU124» ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const nickDb = fakeMusicDb()
+  nickDb.participants.set(`${musicChat}:7401`, {
+    chat_id: String(musicChat),
+    user_id: '7401',
+    username: 'SiberiaRU124',
+    first_name: 'Siberia',
+    last_name: 'RU',
+    display: 'Siberia RU (@SiberiaRU124)',
+    updated_at: Date.now(),
+  })
+  nickDb.tracks.push({
+    id: 1,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-siberia-1',
+    file_unique_id: 'uniq-siberia-1',
+    title: 'Сибирский ветер',
+    performer: '',
+    file_name: 'siberia-1.mp3',
+    caption: '',
+    shared_by: '[TG: Siberia RU (@SiberiaRU124)]',
+    shared_by_user_id: '7401',
+    created_at: 2001,
+  }, {
+    id: 2,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-siberia-2',
+    file_unique_id: 'uniq-siberia-2',
+    title: 'Тайга',
+    performer: '',
+    file_name: 'siberia-2.mp3',
+    caption: '',
+    shared_by: '[TG: Siberia RU (@SiberiaRU124)]',
+    shared_by_user_id: '7401',
+    created_at: 2002,
+  }, {
+    id: 3,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-other',
+    file_unique_id: 'uniq-other-nick',
+    title: 'Чужой трек',
+    performer: '',
+    file_name: 'other.mp3',
+    caption: '',
+    shared_by: '[TG: Вася (@vasya)]',
+    shared_by_user_id: '7402',
+    created_at: 2003,
+  })
+  const nickEnv = {
+    ...env,
+    DB: nickDb,
+    MUSIC_CHAT_ID: String(musicChat),
+    MUSIC_THREAD_ID: String(musicThread),
+  }
+  chatMemberStatuses.set('8401', 'member')
+  const pm = (text, id) => ({
+    message_id: id,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 8401, type: 'private' },
+    from: { id: 8401, is_bot: false, first_name: 'Пользователь 8401' },
+    text,
+  })
+
+  const llmBefore = llmSystems.length
+  const audioBefore = sentAudio.length
+  const msgBefore = sentMessages.length
+  await handleMessage(pm('Покажи все песни @SiberiaRU124', 5401), nickEnv, ctx)
+  const reply = sentMessages.slice(msgBefore).join('\n')
+  check('music @ник: ответ — список из каталога D1', /Треки автора/.test(reply) && /\(2\)/.test(reply))
+  check('music @ник: только треки этого автора', /Сибирский ветер/.test(reply) && /Тайга/.test(reply) && !/Чужой трек/.test(reply))
+  check('music @ник: @упоминание не вырезано — запрос не ушёл в LLM', llmSystems.length === llmBefore)
+  check('music @ник: вместо списка не отправлено аудио', sentAudio.length === audioBefore)
+
+  const pickAudioBefore = sentAudio.length
+  await handleMessage(pm('1', 5402), nickEnv, ctx)
+  check('music @ник: выбор №1 из списка',
+    sentAudio.slice(pickAudioBefore).some((p) => p.audio === 'audio-siberia-2'))
+
+  const fromBefore = sentMessages.length
+  await handleMessage(pm('все песни от @SiberiaRU124', 5403), nickEnv, ctx)
+  check('music @ник: «все песни от @ник» — тоже список',
+    /Треки автора/.test(sentMessages.slice(fromBefore).join('\n')))
+  check('music @ник: обе формулировки без LLM', llmSystems.length === llmBefore)
+}
+
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */
 function fakeMusicDb() {
   const settings = new Map()
