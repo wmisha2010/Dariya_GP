@@ -1733,11 +1733,15 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     geminiModel: env.GEMINI_MODEL || '',
   }
-  // Как в чате: без wait=1 модель не ждём — отдаём то, что готово сразу
-  const translitNormalizer = createSearchNormalizer(q, translitOpts)
+  // Как в чате: без wait=1 модель не ждём — отдаём то, что готово сразу.
+  // raw=1 — совсем без нормализации: что поиск делает с кириллицей как есть
+  const rawQuery = url.searchParams.get('raw') === '1'
+  const translitNormalizer = rawQuery
+    ? { current: q, pending: null as Promise<string> | null }
+    : createSearchNormalizer(q, translitOpts)
   if (translitNormalizer.pending) ctx?.waitUntil?.(translitNormalizer.pending)
   const translitStarted = Date.now()
-  const waitTranslit = url.searchParams.get('wait') === '1'
+  const waitTranslit = !rawQuery && url.searchParams.get('wait') === '1'
   const command = waitTranslit && translitNormalizer.pending
     ? await translitNormalizer.pending
     : translitNormalizer.current

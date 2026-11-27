@@ -2220,7 +2220,9 @@ export async function webSearch(query, opts = {}) {
   if (!q) return []
   const max = opts.limit || 5
   const key = normalizeSearchQuery(q)
-  const cached = searchCache.get(key)
+  // nocache=1 должен обходить и memory-кэш изолята, иначе диагностика
+  // показывает старую выдачу (баг поймал A/B транслита)
+  const cached = opts.noCache ? null : searchCache.get(key)
   if (cached && Date.now() - cached.t < SEARCH_CACHE_TTL) {
     const note = `webSearch: CACHE HIT (memory) — «${key}»`
     console.log(note)
