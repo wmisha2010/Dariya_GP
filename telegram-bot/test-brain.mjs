@@ -83,6 +83,7 @@ import {
   normalizeTranslitNames,
   normalizeSearchEntity,
   resolveTranslitName,
+  createSearchNormalizer,
   TRANSLIT_TIMEOUT_MS,
   isPremiereQuery,
   isDetailRequest,
@@ -2391,6 +2392,24 @@ console.log('\n── Кириллические названия: трансл�
   check('таймаут по умолчанию не больше 2.5 с', TRANSLIT_TIMEOUT_MS > 0 && TRANSLIT_TIMEOUT_MS <= 2500)
   check('запрос: «про Клод» после нормализации → Claude',
     buildSearchQuery(normalizeTranslitNames('расскажи про клод', { context: 'Claude — Anthropic' })) === 'Claude')
+  check('запрос: висячий «про» убран и без латиницы',
+    buildSearchQuery('расскажи про гемени') === 'гемени')
+  check('неблокирующе: current отдаётся сразу без модели',
+    createSearchNormalizer('расскажи про флоберию', { noCache: true, resolveName: () => new Promise(() => {}) }).current === 'расскажи про флоберию')
+  check('неблокирующе: фон догоняет и отдаёт модель',
+    await createSearchNormalizer('расскажи про гемени', { noCache: true, resolveName: async () => 'Gemini' }).pending === 'расскажи про Gemini')
+  check('неблокирующе: контекст применяется без фона',
+    (() => { const n = createSearchNormalizer('расскажи про клод', { context: 'Claude — Anthropic' }); return n.current === 'расскажи про Claude' && n.pending === null })())
+  check('неблокирующе: ошибка фона не ломает ответ',
+    await createSearchNormalizer('расскажи про гемени', {
+      noCache: true,
+      resolveName: async () => { throw new Error('network') },
+    }).pending === 'расскажи про гемени')
+  check('неблокирующе: кэш даёт латиницу сразу',
+    (() => {
+      const n = createSearchNormalizer('сколько стоит подписка на клод', { resolveName: async () => { throw new Error('cache miss') } })
+      return n.current === 'сколько стоит подписка на Claude' && n.pending === null
+    })())
 }
 
 console.log('\n── Поиск: когда идти в интернет ──')

@@ -125,7 +125,9 @@ const env = {
   COARENA_MODEL: 'stub/model',
   TIMEZONE: 'Europe/Moscow',
 }
-const ctx = { waitUntil: () => {}, passThroughOnException: () => {} }
+// waitUntil собираем: фоновая нормализация названия должна догреться до конца теста
+const bg = []
+const ctx = { waitUntil: (p) => bg.push(p), passThroughOnException: () => {} }
 
 const message = {
   message_id: 1001,
@@ -158,10 +160,11 @@ check('handleMessage: ответ содержит тарифы платформ�
 check('handleMessage: тарифы платформы и API разделены', /Тарифы платформы[\s\S]*Оплата по факту \/ API/.test(answerText))
 check('handleMessage: в ответе нет отговорки «цен нет»', !/Цены на подписку не нашла/.test(answerText))
 
-console.log('\n── handleMessage: кириллический транслит названия ──')
+console.log('\n── handleMessage: транслит не задерживает поиск ──')
 {
   const before = searchCalls.length
   const sentBefore = sentMessages.length
+  const t0 = Date.now()
   await handleMessage({
     message_id: 1002,
     date: Math.floor(Date.now() / 1000),
@@ -169,12 +172,26 @@ console.log('\n── handleMessage: кириллический транслит
     from: { id: 42, is_bot: false, first_name: 'Даниил', username: 'owner' },
     text: 'расскажи про гемени',
   }, env, ctx, { search: fakeSearch })
-  const call = searchCalls[before] || {}
+  const firstCall = searchCalls[before] || {}
   const reply = sentMessages.slice(sentBefore).join('\n')
   check('транслит: поиск вызван', searchCalls.length > before)
-  check('транслит: в запросе латинское Gemini', /Gemini/.test(call.query || ''))
-  check('транслит: кириллицы «гемени» в запросе нет', !/гемени/i.test(call.query || ''))
+  check('транслит: первый запрос уходит без ожидания модели', /гемени/i.test(firstCall.query || ''))
   check('транслит: ответ отправлен', Boolean(reply))
+  check('транслит: распознавание передано в фон', bg.length > 0)
+  await Promise.all(bg)
+  // Следующее сообщение треда — уже из кэша, с латинским названием
+  const nextBefore = searchCalls.length
+  await handleMessage({
+    message_id: 1003,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: 'расскажи про гемени',
+  }, env, ctx, { search: fakeSearch })
+  const secondCall = searchCalls[nextBefore] || {}
+  check('транслит: повторный запрос уже с Gemini', /Gemini/.test(secondCall.query || ''))
+  check('транслит: кириллицы в повторном запросе нет', !/гемени/i.test(secondCall.query || ''))
+  check('транслит: ответ (секунды) далеко ниже лимита 2.5 с', Date.now() - t0 < 2500)
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
