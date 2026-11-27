@@ -99,6 +99,8 @@ import {
   isMusicTopicName,
   isMusicRequest,
   parseMusicRequest,
+  parseMusicListAction,
+  parseMusicListPick,
   rankMusicTracks,
   matchingParticipantIds,
   rankMusicByAuthor,
@@ -158,7 +160,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.4 (brain v3.89)'
+const VERSION = 'v0.6.6 (brain v3.89)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1003,6 +1005,115 @@ async function sendMusicAudio(token: string, chatId: number, threadId: number | 
   }
 }
 
+interface MusicListState {
+  kind: 'stats' | 'list' | 'search'
+  term: string
+  author: string
+  track_ids: number[]
+  total: number
+  next_index: number
+  message_id: number
+  saved_at: number
+}
+
+function musicListStateKey(chatId: number | string): string {
+  return `music_list:${chatId}`
+}
+
+async function loadMusicListState(db: any, chatId: number | string): Promise<MusicListState | null> {
+  const raw = await getBotSetting(db, musicListStateKey(chatId))
+  if (!raw) return null
+  try {
+    const s = JSON.parse(raw)
+    const ids = Array.isArray(s?.track_ids) ? s.track_ids.map(Number).filter(Number.isFinite) : []
+    if (!ids.length) return null
+    if (Date.now() - Number(s?.saved_at || 0) > 6 * 60 * 60 * 1000) return null
+    return { ...s, track_ids: ids, total: Number(s.total || ids.length), next_index: Number(s.next_index || 1) }
+  } catch { return null }
+}
+
+async function saveMusicListState(db: any, chatId: number | string, state: MusicListState): Promise<void> {
+  await setBotSetting(db, musicListStateKey(chatId), JSON.stringify({ ...state, saved_at: Date.now() }))
+}
+
+function musicCountWord(n: number): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  return mod10 === 1 && mod100 !== 11 ? 'трек' : (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20) ? 'трека' : 'треков')
+}
+
+/** Страница сохранённого списка: нумерация продолжается с 21, 22… */
+async function sendMusicListPage(
+  token: string, db: any, chatId: number, threadId: number | undefined,
+  state: MusicListState, rows: any[], startRaw: number, limitRaw: number, replyTo?: number,
+): Promise<boolean> {
+  const byId = new Map(rows.map((t: any) => [Number(t.id), t]))
+  const ordered = state.track_ids.map((id) => byId.get(Number(id))).filter(Boolean)
+  const total = ordered.length
+  if (!total) {
+    await sendMessage(token, chatId, 'Список треков больше недоступен — запроси его заново.', replyTo)
+    return true
+  }
+  const start = Math.max(1, Number(startRaw) || 1)
+  if (start > total) {
+    await sendMessage(token, chatId, `Это все треки из списка — всего ${total}.`, replyTo)
+    return true
+  }
+  const limit = Math.max(1, Number(limitRaw) || 20)
+  const to = Math.min(total, start + limit - 1)
+  const show = ordered.slice(start - 1, to)
+  const lines = show.map((t: any, i: number) => `${start + i}. ${musicTrackLabel(t)}`)
+  const author = state.author || state.term || 'автора'
+  const head = start === 1
+    ? (state.kind === 'stats'
+      ? `У автора «${author}» в каталоге ${total} ${musicCountWord(total)}:`
+      : state.kind === 'search'
+        ? `Треки по запросу «${author}» (${total}):`
+        : `Треки автора «${author}» (${total}):`)
+    : `Продолжаю список «${author}» (${total}):`
+  const tail = total > to ? `\n…и ещё ${total - to}.` : ''
+  const sent: any = await sendMessage(token, chatId, `${head}\n${lines.join('\n')}${tail}`, replyTo)
+  const messageId = Number(sent?.result?.message_id || 0)
+  await saveMusicListState(db, chatId, {
+    ...state,
+    total,
+    next_index: to + 1,
+    message_id: messageId || state.message_id,
+  })
+  return true
+}
+
+/** «Дальше», «остальные 5», диапазон или номер из последнего списка — без LLM. */
+async function handleMusicListFollowUp(
+  token: string, db: any, chatId: number, threadId: number | undefined,
+  command: string, env: Env, replyTo?: number,
+): Promise<boolean> {
+  if (!db) return false
+  const state = await loadMusicListState(db, chatId)
+  if (!state) return false
+  const action = parseMusicListAction(command)
+  const pick = action ? null : parseMusicListPick(command)
+  if (!action && pick === null) return false
+  const rows = await loadMusicTracks(db, chatId, env)
+  if (action) {
+    let start = Number(action.start || state.next_index || 1)
+    let limit = Number(action.limit || 20)
+    if (action.end) limit = Math.max(1, Number(action.end) - start + 1)
+    await sendMusicListPage(token, db, chatId, threadId, state, rows, start, limit, replyTo)
+    return true
+  }
+  const byId = new Map(rows.map((t: any) => [Number(t.id), t]))
+  const ordered = state.track_ids.map((id) => byId.get(Number(id))).filter(Boolean)
+  const track = ordered[Number(pick) - 1]
+  if (!track) {
+    await sendMessage(token, chatId, `В списке нет трека №${pick} — всего ${ordered.length}.`, replyTo)
+    return true
+  }
+  const sent = await sendMusicAudio(token, chatId, threadId, track, replyTo)
+  if (!sent) await sendMessage(token, chatId, 'Не смогла отправить трек — Telegram не принял файл. Попробуй другой номер.', replyTo)
+  return true
+}
+
 /** Выдача треков по просьбе: в текущий чат и текущую ветку. */
 async function handleMusicRequest(token: string, db: any, chatId: number, threadId: number | undefined, command: string, env: Env, replyTo?: number): Promise<boolean> {
   if (!db) return false
@@ -1035,17 +1146,17 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
       return true
     }
     const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
-    const count = ranked.length
-    const show = ranked.slice(0, 20)
-    const lines = show.map((t: any, i: number) => `${i + 1}. ${musicTrackLabel(t)}`)
-    const mod10 = count % 10
-    const mod100 = count % 100
-    const word = mod10 === 1 && mod100 !== 11 ? 'трек' : (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20) ? 'трека' : 'треков')
-    const head = ask.kind === 'stats'
-      ? `У автора «${authorLabel}» в каталоге ${count} ${word}:`
-      : `Треки автора «${authorLabel}» (${count}):`
-    const tail = count > show.length ? `\n…и ещё ${count - show.length}.` : ''
-    await sendMessage(token, chatId, `${head}\n${lines.join('\n')}${tail}`, replyTo)
+    const state: MusicListState = {
+      kind: ask.kind,
+      term,
+      author: authorLabel,
+      track_ids: ranked.map((t: any) => Number(t.id)).filter(Number.isFinite),
+      total: ranked.length,
+      next_index: 1,
+      message_id: 0,
+      saved_at: 0,
+    }
+    await sendMusicListPage(token, db, chatId, threadId, state, rows, 1, 20, replyTo)
     return true
   }
   const ranked = rankMusicTracks(rows, term)
@@ -1053,15 +1164,25 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     await sendMessage(token, chatId, `Такого трека в каталоге пока нет: «${term}».`, replyTo)
     return true
   }
-  const sent = await sendMusicAudio(token, chatId, threadId, ranked[0], replyTo)
-  if (!sent) {
-    await sendMessage(token, chatId, 'Не смогла отправить трек — Telegram не принял файл. Попробуй другой запрос.', replyTo)
+  if (ranked.length === 1) {
+    const sent = await sendMusicAudio(token, chatId, threadId, ranked[0], replyTo)
+    if (!sent) {
+      await sendMessage(token, chatId, 'Не смогла отправить трек — Telegram не принял файл. Попробуй другой запрос.', replyTo)
+    }
     return true
   }
-  const similar = ranked.slice(1, 4)
-  if (similar.length) {
-    await sendMessage(token, chatId, `Похожее: ${similar.map((t) => musicTrackLabel(t)).join('; ')}`, replyTo)
+  // Несколько совпадений: не угадываем первый, а показываем весь список.
+  const state: MusicListState = {
+    kind: 'search',
+    term,
+    author: term,
+    track_ids: ranked.map((t: any) => Number(t.id)).filter(Number.isFinite),
+    total: ranked.length,
+    next_index: 1,
+    message_id: 0,
+    saved_at: 0,
   }
+  await sendMusicListPage(token, db, chatId, threadId, state, rows, 1, 20, replyTo)
   return true
 }
 
@@ -1504,9 +1625,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   // Просьба выдать трек из каталога — до поиска и LLM, без токенов модели.
   // Отвечаем в тот же чат и ту же ветку, откуда пришёл запрос.
-  if (!isMedia && !isVoice && command && isMusicRequest(command)) {
+  if (!isMedia && !isVoice && command) {
     const requestThread = Number(msg.message_thread_id ?? msg.reply_to_message?.message_thread_id) || undefined
-    if (await handleMusicRequest(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
+    if (await handleMusicListFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
+      stopTyping()
+      return
+    }
+    if (isMusicRequest(command) && await handleMusicRequest(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
       stopTyping()
       return
     }

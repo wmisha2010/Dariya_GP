@@ -646,6 +646,105 @@ console.log('\n── handleMessage: музыкальный каталог ─�
   check('music: участница Юля записана в таблицу',
     db.participants.get(`${musicChat}:7001`)?.display.includes('Yuliya'))
 
+  // 2.7. Живой поиск с обращением «Дарья» и командными словами
+  db.tracks.push({
+    id: db.tracks.length + 1,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-fiori',
+    file_unique_id: 'uniq-fiori',
+    title: 'I fiori mi parlano',
+    performer: 'Тест',
+    file_name: 'fiori.mp3',
+    caption: '',
+    shared_by: 'Тест',
+    shared_by_user_id: '',
+    created_at: Date.now(),
+  })
+  const addressSearchBefore = sentAudio.length
+  await handleMessage({
+    message_id: 3022,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Дарья, скинь трек Варежка',
+  }, musicEnv, ctx)
+  check('music search: «Дарья, скинь трек ...» находит Варежку',
+    sentAudio.slice(addressSearchBefore).some((p) => p.audio === 'audio-varezhka'))
+
+  const latinSearchBefore = sentAudio.length
+  await handleMessage({
+    message_id: 3023,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Дарья, найди трек I fiori mi parlano',
+  }, musicEnv, ctx)
+  check('music search: «Дарья, найди трек ...» сохраняет латинское название',
+    sentAudio.slice(latinSearchBefore).some((p) => p.audio === 'audio-fiori'))
+
+  // 2.8. Несколько совпадений по слову — список, а не первый попавшийся трек
+  for (const [title, fileId, createdAt] of [
+    ['Дорога', 'audio-road', 4001],
+    ['Дорога домой', 'audio-road-home', 4002],
+    ['Старая дорога', 'audio-road-old', 4003],
+  ]) {
+    db.tracks.push({
+      id: db.tracks.length + 1,
+      chat_id: String(musicChat),
+      thread_id: String(musicThread),
+      file_id: fileId,
+      file_unique_id: `uniq-${fileId}`,
+      title,
+      performer: 'Тест',
+      file_name: `${fileId}.mp3`,
+      caption: '',
+      shared_by: 'Тест',
+      shared_by_user_id: '',
+      created_at: createdAt,
+    })
+  }
+  const roadLlm = llmSystems.length
+  const roadAudio = sentAudio.length
+  const roadMsg = sentMessages.length
+  await handleMessage({
+    message_id: 3024,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Дарья, скинь трек дорога',
+  }, musicEnv, ctx)
+  const roadReply = sentMessages.slice(roadMsg).join('\n')
+  check('music search: несколько совпадений — нумерованный список',
+    sentAudio.length === roadAudio
+      && /Треки по запросу «дорога» \(3\)/.test(roadReply)
+      && /\n2\. .*Дорога домой/.test(roadReply)
+      && /\n3\. .*Старая дорога/.test(roadReply))
+  check('music search: список совпадений не ушёл в LLM', llmSystems.length === roadLlm)
+
+  const roadPickBefore = sentAudio.length
+  await handleMessage({
+    message_id: 3025,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Дарья, скинь 2',
+  }, musicEnv, ctx)
+  check('music search: выбор №2 из списка совпадений',
+    sentAudio.slice(roadPickBefore).length === 1
+      && sentAudio.slice(roadPickBefore)[0].audio === 'audio-road-home')
+
+  const wordsBefore = sentAudio.length
+  await handleMessage({
+    message_id: 3026,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Дарья, скинь трек parlano fiori',
+  }, musicEnv, ctx)
+  check('music search: все слова в любом порядке',
+    sentAudio.slice(wordsBefore).some((p) => p.audio === 'audio-fiori'))
+
   // 3. Выдача в другом топике группы — sendAudio в текущий thread
   const audioBefore = sentAudio.length
   await handleMessage(groupMsg({
@@ -711,6 +810,118 @@ console.log('\n── handleMessage: музыкальный каталог ─�
   check('music search: нет трека — честный ответ',
     sentMessages.slice(msgBefore2).some((t) => /нет|не нашл/i.test(t)))
   check('music: без фоновых задач', bg.length === 0)
+}
+
+console.log('\n── handleMessage: пагинация и выбор трека ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const pageDb = fakeMusicDb()
+  const pageEnv = {
+    ...env,
+    DB: pageDb,
+    MUSIC_CHAT_ID: String(musicChat),
+    MUSIC_THREAD_ID: String(musicThread),
+  }
+  pageDb.participants.set(`${musicChat}:7001`, {
+    chat_id: String(musicChat),
+    user_id: '7001',
+    username: 'yuliasneg',
+    first_name: 'Yuliya',
+    last_name: 'S',
+    display: 'Yuliya S',
+    updated_at: Date.now(),
+  })
+  for (let i = 1; i <= 25; i += 1) {
+    const n = String(i).padStart(2, '0')
+    pageDb.tracks.push({
+      id: i,
+      chat_id: String(musicChat),
+      thread_id: String(musicThread),
+      file_id: `audio-page-${n}`,
+      file_unique_id: `uniq-page-${i}`,
+      title: `Трек ${n}`,
+      performer: 'Yuliasneg',
+      file_name: `page-${i}.mp3`,
+      caption: '',
+      shared_by: 'Yuliya S',
+      shared_by_user_id: '7001',
+      created_at: 1000 + i,
+    })
+  }
+  const groupMsg = (over) => ({
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: musicChat, type: 'supergroup', is_forum: true },
+    from: { id: 701, is_bot: false, first_name: 'Тест' },
+    message_thread_id: 9000,
+    ...over,
+  })
+  const send = async (text, over = {}) => {
+    const before = sentMessages.length
+    await handleMessage(groupMsg({ text, ...over }), pageEnv, ctx)
+    return sentMessages.slice(before).join('\n')
+  }
+  const llmBefore = llmSystems.length
+
+  const first = await send('Даша, покажи все треки Юли', { message_id: 4001 })
+  check('music list: первая страница — 20 треков и хвост «ещё 5»',
+    /1\. .*Трек 25/.test(first) && /20\. .*Трек 06/.test(first) && /…и ещё 5/.test(first))
+
+  const next = await send('Даша, дальше', { message_id: 4002 })
+  check('music list: «дальше» — номера 21–25',
+    /21\. .*Трек 05/.test(next) && /25\. .*Трек 01/.test(next) && !/20\./.test(next))
+
+  await send('Даша, покажи все треки Юли', { message_id: 4003 })
+  const rest = await send('Даша, покажи остальные 5 треков Юлии', { message_id: 4004 })
+  check('music list: «остальные 5 треков» — продолжение с 21',
+    /21\. .*Трек 05/.test(rest) && /25\. .*Трек 01/.test(rest))
+
+  await send('Даша, покажи все треки Юли', { message_id: 4005 })
+  const range = await send('Даша, с 21 по 25', { message_id: 4006 })
+  check('music list: диапазон «с 21 по 25»',
+    /21\. .*Трек 05/.test(range) && /25\. .*Трек 01/.test(range))
+
+  await send('Даша, покажи все треки Юли', { message_id: 4007 })
+  const listMessageId = 500 + sentMessages.length
+  const replyNext = await send('дальше', {
+    message_id: 4008,
+    reply_to_message: {
+      message_id: listMessageId,
+      message_thread_id: 9000,
+      chat: { id: musicChat, type: 'supergroup' },
+      from: { id: BOT_ID, is_bot: true, first_name: 'Дария' },
+      text: 'Треки автора «Yuliya S» (25):',
+    },
+  })
+  check('music list: реплай на список + «дальше»',
+    /21\. .*Трек 05/.test(replyNext) && /25\. .*Трек 01/.test(replyNext))
+
+  check('music list: продолжения не ушли в LLM', llmSystems.length === llmBefore)
+
+  await send('Даша, покажи все треки Юли', { message_id: 4009 })
+  const pickBefore = sentAudio.length
+  await send('Даша, скинь 5', { message_id: 4010 })
+  await send('Даша, включи трек 5', { message_id: 4011 })
+  await send('Даша, № 5', { message_id: 4012 })
+  await send('Даша, пятый трек', { message_id: 4013 })
+  const picked = sentAudio.slice(pickBefore)
+  check('music pick: «скинь 5», «включи трек 5», «№ 5», «пятый трек» — один и тот же трек',
+    picked.length === 4 && picked.every((p) => p.audio === 'audio-page-21'))
+  check('music pick: выбор по номеру не ушёл в LLM', llmSystems.length === llmBefore)
+
+  const pickReplyBefore = sentAudio.length
+  await send('5', {
+    message_id: 4014,
+    reply_to_message: {
+      message_id: listMessageId,
+      message_thread_id: 9000,
+      chat: { id: musicChat, type: 'supergroup' },
+      from: { id: BOT_ID, is_bot: true, first_name: 'Дария' },
+      text: 'Треки автора «Yuliya S» (25):',
+    },
+  })
+  check('music pick: реплай на список + «5»',
+    sentAudio.slice(pickReplyBefore).some((p) => p.audio === 'audio-page-21'))
 }
 
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */

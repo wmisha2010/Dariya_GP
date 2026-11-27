@@ -4777,8 +4777,8 @@ export function isMusicTopicName(name) {
   return /mp3|нейро[\s._-]*муз|нейромуз|музыкальн(?:ая|ый|ой)\s+(?:комнат|ветк)/i.test(s)
 }
 
-const MUSIC_VERB_RE = '(?:скинь|пришли|дай|поставь|включи|найди|кинь|запусти|подкинь|накидай)'
-const MUSIC_NOUN_RE = '(?:трек(?:и|а|ов)?|песн(?:ю|и|я|ь)|песен|музык(?:у|и)|композици(?:ю|и))'
+const MUSIC_VERB_RE = '(?:скинь|пришли|дай|поставь|включи|найди|кинь|запусти|подкинь|накидай|покажи|показать|выведи|вруби|врубай|включай)'
+const MUSIC_NOUN_RE = '(?:трек(?:и|а|ов)?|песн(?:ю|и|я|ь)|песен|музык(?:у|и)|композици(?:ю|и)|аудио)'
 const MUSIC_REQUEST_RE = new RegExp(
   `(?:^|[^а-яёa-z])${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:какой-нибудь\\s+|какую-нибудь\\s+|случайный\\s+|любой\\s+|ещё\\s+)?${MUSIC_NOUN_RE}`,
   'i',
@@ -4790,7 +4790,7 @@ const MUSIC_AUTHOR_ACTION_RE = '(?:загрузил[аи]?|скинул[аи]?|�
 
 function stripMusicAddress(text) {
   return String(text || '')
-    .replace(/^[\s,!.–—-]*(?:даша|дария|ботик)[\s,!.–—-]*/i, '')
+    .replace(/^[\s,!.–—-]*(?:дарья|дария|даша|дашулька|дашенька|дашуня|дарьюшка|ботик)[\s,!.–—-]*/i, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -4876,10 +4876,70 @@ export function parseMusicRequest(text) {
     return { kind: 'random', term: '' }
   }
   let q = stripMusicAddress(s)
-  q = q.replace(new RegExp(`^${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:какой-нибудь\\s+|какую-нибудь\\s+|случайный\\s+|любой\\s+|ещё\\s+)?${MUSIC_NOUN_RE}\\s*`, 'i'), '')
+  q = q.replace(/^(?:пожалуйста|плиз|пж)\s*[, ]*\s*/i, '')
+  q = q.replace(new RegExp(`^${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:пожалуйста\\s+|плиз\\s+|пж\\s+)?(?:какой-нибудь\\s+|какую-нибудь\\s+|случайный\\s+|любой\\s+|ещё\\s+)?${MUSIC_NOUN_RE}\\s*`, 'i'), '')
+  q = q.replace(new RegExp(`^(?:мне\\s+)?(?:пожалуйста\\s+|плиз\\s+|пж\\s+)?${MUSIC_NOUN_RE}\\s+`, 'i'), '')
+  q = q.replace(new RegExp(`^${MUSIC_VERB_RE}\\s+(?:мне\\s+)?(?:пожалуйста\\s+|плиз\\s+|пж\\s+)?`, 'i'), '')
   q = q.replace(/^(?:из|изо)\s+(?:музыкалки|музыки|каталога|музла|базы|плейлиста)\s*/i, '')
   q = cleanMusicTerm(q)
   return { kind: q ? 'track' : 'random', term: q }
+}
+
+// Числительные для «пятый трек» / «включи третий».
+const MUSIC_ORDINALS = {
+  первый: 1, первая: 1, первое: 1,
+  второй: 2, вторая: 2, второе: 2,
+  третий: 3, третья: 3, третье: 3,
+  четвертый: 4, четвёртый: 4, четвертая: 4, четвёртая: 4, четвертое: 4, четвёртое: 4,
+  пятый: 5, пятая: 5, пятое: 5,
+  шестой: 6, шестая: 6, шестое: 6,
+  седьмой: 7, седьмая: 7, седьмое: 7,
+  восьмой: 8, восьмая: 8, восьмое: 8,
+  девятый: 9, девятая: 9, девятое: 9,
+  десятый: 10, десятая: 10, десятое: 10,
+  одиннадцатый: 11, одиннадцатая: 11, одиннадцатое: 11,
+  двенадцатый: 12, двенадцатая: 12, двенадцатое: 12,
+  тринадцатый: 13, тринадцатая: 13, тринадцатое: 13,
+  четырнадцатый: 14, четырнадцатая: 14, четырнадцатое: 14,
+  пятнадцатый: 15, пятнадцатая: 15, пятнадцатое: 15,
+  шестнадцатый: 16, шестнадцатая: 16, шестнадцатое: 16,
+  семнадцатый: 17, семнадцатая: 17, семнадцатое: 17,
+  восемнадцатый: 18, восемнадцатая: 18, восемнадцатое: 18,
+  девятнадцатый: 19, девятнадцатая: 19, девятнадцатое: 19,
+  двадцатый: 20, двадцатая: 20, двадцатое: 20,
+}
+
+/** Продолжение списка: «дальше», «ещё 5», «остальные ...», «с 21 по 25». */
+export function parseMusicListAction(text) {
+  let s = stripMusicAddress(String(text || '')).replace(/\s+/g, ' ').trim()
+  s = s.replace(/[.!?]+$/, '').replace(/[,\s]*(?:пожалуйста|плиз|пж)\s*$/i, '').trim()
+  if (!s) return null
+  let m = s.match(/(?:^|\s)(?:с|от)\s*(\d{1,3})\s*(?:по|до|[-–—])\s*(\d{1,3})(?:\s|$)/i)
+  if (m) return { kind: 'page', start: Number(m[1]), end: Number(m[2]) }
+  m = s.match(/^(\d{1,3})\s*[-–—]\s*(\d{1,3})$/i)
+  if (m) return { kind: 'page', start: Number(m[1]), end: Number(m[2]) }
+  m = s.match(/^(?:с|от)\s*(\d{1,3})(?:\s+(?:трека|треков|треки|песни|песен|музыки))?$/i)
+  if (m) return { kind: 'page', start: Number(m[1]) }
+  m = s.match(/^(?:(?:покажи|показать|скинь|пришли|дай|выведи|включи)\s+)?(?:мне\s+)?(?:ещё|еще|остальные|остальных|следующие|следующая|следующее|следующих|дальше|далее|продолжи|продолжение)(?=\s|$)(?:\s+(\d{1,2}))?(?:\s+(?:трека|треков|треки|песни|песен|музыки|музыку))?(?:\s+.*)?$/i)
+  if (m) return { kind: 'page', limit: m[1] ? Number(m[1]) : 20 }
+  return null
+}
+
+/** Номер трека из последнего списка: «5», «№ 5», «трек 5», «пятый трек». */
+export function parseMusicListPick(text) {
+  let s = stripMusicAddress(String(text || '')).replace(/\s+/g, ' ').trim()
+  s = s.replace(/[.!?]+$/, '').replace(/[,\s]*(?:пожалуйста|плиз|пж)\s*$/i, '').trim()
+  if (!s) return null
+  s = s.replace(new RegExp(`^${MUSIC_VERB_RE}\\s+(?:мне\\s+)?`, 'i'), '')
+  s = s.replace(/^(?:трек|песню|песня|музыку|музыка|аудио|номер)\s+/i, '')
+  s = s.replace(/^(?:№|номер|#)\s*/i, '')
+  let m = s.match(/^(\d{1,3})(?:\s*[-–—]?\s*(?:й|ый|ой|ий))?$/i)
+  if (m) return Number(m[1])
+  m = s.match(/^(\d{1,3})\s+(?:трек|песня|песню|музыка|аудио)$/i)
+  if (m) return Number(m[1])
+  m = s.match(/^(?:трек\s+)?([а-яё-]+)(?:\s+(?:трек|песня|песню|музыка|аудио))?$/i)
+  if (m) return MUSIC_ORDINALS[m[1].toLowerCase()] || null
+  return null
 }
 
 /** Транслитерация для сравнения имён: «Юля» → yulya, «Yuliya» → yuliya. */
@@ -5010,6 +5070,17 @@ export function scoreMusicTrack(track, term) {
     if (v === t) best = Math.max(best, weight + 20)
     else if (v.startsWith(t)) best = Math.max(best, weight + 8)
     else if (v.includes(t)) best = Math.max(best, weight)
+  }
+  // «parlano fiori» → «I fiori mi parlano»: все слова запроса есть в
+  // названии/исполнителе/файле/подписи, даже если идут не по порядку.
+  const words = t.split(/\s+/).filter((w) => w.length >= 2)
+  if (words.length >= 2) {
+    const hay = fields
+      .filter(([field]) => field !== 'shared_by')
+      .map(([field]) => musicNorm(track?.[field]))
+      .filter(Boolean)
+      .join(' ')
+    if (words.every((w) => hay.includes(w))) best = Math.max(best, 35)
   }
   return best
 }
