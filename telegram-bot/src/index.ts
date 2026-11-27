@@ -161,7 +161,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.8 (brain v3.89)'
+const VERSION = 'v0.6.9 (brain v3.89)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -577,14 +577,28 @@ const processedUpdates = new Set<number>()
 let botCommandsRegistered = false
 async function ensureBotCommands(token: string): Promise<void> {
   if (botCommandsRegistered) return
+  const baseCommands = [
+    { command: 'start', description: 'Начать общение' },
+    { command: 'help', description: 'Что умеет Дария' },
+    { command: 'reset', description: 'Очистить мой контекст в этом чате' },
+    { command: 'new', description: 'Новая тема (очистить контекст)' },
+  ]
+  const privateMusicCommands = [
+    { command: 'music', description: 'Шпаргалка по музыкальному каталогу' },
+    { command: 'random', description: 'Случайный трек из каталога' },
+  ]
   try {
+    // Базовые команды — везде.
+    await tgCall(token, 'setMyCommands', { commands: baseCommands })
+    // /music и /random — только в личных чатах.
     await tgCall(token, 'setMyCommands', {
-      commands: [
-        { command: 'start', description: 'Начать общение' },
-        { command: 'help', description: 'Что умеет Дария' },
-        { command: 'reset', description: 'Очистить мой контекст в этом чате' },
-        { command: 'new', description: 'Новая тема (очистить контекст)' },
-      ],
+      scope: { type: 'all_private_chats' },
+      commands: [...baseCommands, ...privateMusicCommands],
+    })
+    // В группах этих команд в меню быть не должно.
+    await tgCall(token, 'setMyCommands', {
+      scope: { type: 'all_group_chats' },
+      commands: baseCommands,
     })
     botCommandsRegistered = true
   } catch (e) { console.error('setMyCommands error', e) }
@@ -1547,6 +1561,58 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     return
   }
 
+  // /music — шпаргалка по каталогу, строго без LLM.
+  if (/^\/music(?:@\w+)?\s*$/i.test(text)) {
+    const db = await ensureSchema(env)
+    if (isPrivate && !(await canUseMusicCatalog(token, db, env, msg.from))) {
+      await sendMessage(token, chatId, MUSIC_MEMBERS_ONLY_REPLY, isPrivate ? undefined : msg.message_id)
+      return
+    }
+    const target = await musicTarget(db, env)
+    let total = 0
+    if (db) {
+      try {
+        const r = await db.prepare('SELECT COUNT(*) AS n FROM music_tracks WHERE chat_id = ?').bind(target.chatId).all()
+        total = Number(r?.results?.[0]?.n || 0)
+      } catch { /* статистика необязательна */ }
+    }
+    await sendMessage(token, chatId, [
+      '🎵 Музыкальный каталог — шпаргалка:',
+      '• По названию: «Даша, скинь трек Варежка»',
+      '• По слову: «Включи песню про Мишку»',
+      '• Треки автора: «Даша, покажи все треки Юли» или «что там у Юлии»',
+      '• Листать: «дальше», «остальные 5», «с 21 по 25»',
+      '• Выбрать из списка: «5», «скинь 5», «№ 5»',
+      '• Случайный трек: /random',
+      `В каталоге ${total} трек(ов).`,
+    ].join('\n'), isPrivate ? undefined : msg.message_id)
+    return
+  }
+
+  // /random — случайный трек из каталога, строго без LLM.
+  if (/^\/random(?:@\w+)?\s*$/i.test(text)) {
+    const db = await ensureSchema(env)
+    if (isPrivate && !(await canUseMusicCatalog(token, db, env, msg.from))) {
+      await sendMessage(token, chatId, MUSIC_MEMBERS_ONLY_REPLY, isPrivate ? undefined : msg.message_id)
+      return
+    }
+    const target = await musicTarget(db, env)
+    const requestThread = Number(msg.message_thread_id ?? msg.reply_to_message?.message_thread_id) || undefined
+    let rows: any[] = []
+    if (db) {
+      try {
+        const r = await db.prepare('SELECT * FROM music_tracks WHERE chat_id = ?').bind(target.chatId).all()
+        rows = Array.isArray(r?.results) ? r.results : []
+      } catch (e) { console.error('random music read failed', e) }
+    }
+    if (!rows.length) {
+      await sendMessage(token, chatId, 'В каталоге пока нет треков — пришли их в музыкальный топик, и я запомню.', isPrivate ? undefined : msg.message_id)
+      return
+    }
+    await sendMusicAudio(token, chatId, requestThread, rows[Math.floor(Math.random() * rows.length)], isPrivate ? undefined : msg.message_id)
+    return
+  }
+
   // Короткая проверка каталога: сколько треков знает бот
   if (/^\/music_stats(?:@\w+)?\s*$/i.test(text)) {
     const db = await ensureSchema(env)
@@ -2361,14 +2427,25 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 async function handleBotCommands(env: Env): Promise<Response> {
   const token = env.TELEGRAM_BOT_TOKEN || ''
   if (!token) return new Response('no token', { status: 500 })
+  const baseCommands = [
+    { command: 'start', description: 'Начать общение' },
+    { command: 'help', description: 'Что умеет Дария' },
+    { command: 'reset', description: 'Очистить мой контекст в этом чате' },
+    { command: 'new', description: 'Новая тема (очистить контекст)' },
+  ]
+  const privateMusicCommands = [
+    { command: 'music', description: 'Шпаргалка по музыкальному каталогу' },
+    { command: 'random', description: 'Случайный трек из каталога' },
+  ]
   try {
+    await tgCall(token, 'setMyCommands', { commands: baseCommands })
     const data = await tgCall(token, 'setMyCommands', {
-      commands: [
-        { command: 'start', description: 'Начать общение' },
-        { command: 'help', description: 'Что умеет Дария' },
-        { command: 'reset', description: 'Очистить мой контекст в этом чате' },
-        { command: 'new', description: 'Новая тема (очистить контекст)' },
-      ],
+      scope: { type: 'all_private_chats' },
+      commands: [...baseCommands, ...privateMusicCommands],
+    })
+    await tgCall(token, 'setMyCommands', {
+      scope: { type: 'all_group_chats' },
+      commands: baseCommands,
     })
     return new Response(JSON.stringify(data, null, 2), { headers: { 'content-type': 'application/json' } })
   } catch (e) {

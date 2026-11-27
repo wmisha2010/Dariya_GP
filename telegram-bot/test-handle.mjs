@@ -1042,6 +1042,70 @@ console.log('\n── handleMessage: доступ к музыкальному к
       && !/Секретный участник|Секретный трек|2565914866/.test(outsiderPrompt))
 }
 
+console.log('\n── handleMessage: /music и /random ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  db.tracks.push({
+    id: 1,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-music',
+    file_unique_id: 'uniq-music',
+    title: 'Варежка',
+    performer: 'Кино',
+    file_name: 'varezhka.mp3',
+    caption: '',
+    shared_by: 'Тест',
+    shared_by_user_id: '7001',
+    created_at: Date.now(),
+  })
+  const musicEnv = {
+    ...env,
+    DB: db,
+    MUSIC_CHAT_ID: String(musicChat),
+    MUSIC_THREAD_ID: String(musicThread),
+    OWNER_USER_ID: '9101',
+  }
+  const pm = (userId, text, id) => ({
+    message_id: id,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: userId, type: 'private' },
+    from: { id: userId, is_bot: false, first_name: `Пользователь ${userId}` },
+    text,
+  })
+  const deny = 'Музыкальный каталог доступен только участникам группы.'
+
+  chatMemberStatuses.set('8301', 'member')
+  const memberLlm = llmSystems.length
+  const musicMsgBefore = sentMessages.length
+  await handleMessage(pm(8301, '/music', 5301), musicEnv, ctx)
+  const musicReply = sentMessages.slice(musicMsgBefore).join('\n')
+  check('music command: участник получает шпаргалку',
+    /В каталоге 1 трек/.test(musicReply) && /Случайный трек: \/random/.test(musicReply))
+  check('music command: без LLM', llmSystems.length === memberLlm)
+
+  const randomAudioBefore = sentAudio.length
+  await handleMessage(pm(8301, '/random', 5302), musicEnv, ctx)
+  check('random command: участник получает случайный трек',
+    sentAudio.slice(randomAudioBefore).some((p) => p.audio === 'audio-music'))
+  check('random command: подпись автор — название',
+    sentAudio.slice(randomAudioBefore).some((p) => /Кино — Варежка/.test(String(p.caption || ''))))
+
+  chatMemberStatuses.set('8302', 'left')
+  const outsiderMsgBefore = sentMessages.length
+  const outsiderAudioBefore = sentAudio.length
+  const outsiderLlmBefore = llmSystems.length
+  await handleMessage(pm(8302, '/music', 5303), musicEnv, ctx)
+  await handleMessage(pm(8302, '/random', 5304), musicEnv, ctx)
+  check('music/random: посторонний получает отказ без каталога',
+    sentMessages.slice(outsiderMsgBefore).length === 2
+      && sentMessages.slice(outsiderMsgBefore).every((t) => t === deny)
+      && sentAudio.length === outsiderAudioBefore
+      && llmSystems.length === outsiderLlmBefore)
+}
+
 console.log('\n── handleMessage: пагинация и выбор трека ──')
 {
   const musicChat = -1002565914866
@@ -1206,6 +1270,10 @@ function fakeMusicDb() {
               if (/SELECT \* FROM music_tracks WHERE chat_id IN/i.test(q)) {
                 const ids = args.map(String)
                 return { results: tracks.filter((t) => ids.includes(String(t.chat_id))).sort((a, b) => b.created_at - a.created_at) }
+              }
+              if (/SELECT \* FROM music_tracks WHERE chat_id =/i.test(q)) {
+                const id = String(args[0])
+                return { results: tracks.filter((t) => String(t.chat_id) === id).sort((a, b) => b.created_at - a.created_at) }
               }
               if (/SELECT COUNT\(\*\) AS n FROM music_tracks/i.test(q)) {
                 return { results: [{ n: tracks.filter((t) => String(t.chat_id) === String(args[0])).length }] }
