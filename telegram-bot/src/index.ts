@@ -98,6 +98,7 @@ import {
   audioFileFromMessage,
   isMusicTopicName,
   isMusicRequest,
+  isMusicConversationalRequest,
   parseMusicRequest,
   parseMusicClarification,
   parseMusicListAction,
@@ -162,7 +163,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.16 (brain v3.96)'
+const VERSION = 'v0.6.17 (brain v3.97)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1340,12 +1341,24 @@ async function handleMusicListFollowUp(
   return true
 }
 
+const MUSIC_LIVE_PHRASES = [
+  'Держи, соскучилась? 😏',
+  'Вот, подкидываю 🎵',
+  'На, раз заждались 😄',
+  'Лови свеженькое 🎶',
+]
+function pickMusicLivePhrase() {
+  return MUSIC_LIVE_PHRASES[Math.floor(Math.random() * MUSIC_LIVE_PHRASES.length)]
+}
+
 /** Выдача треков по просьбе: в текущий чат и текущую ветку. */
 async function handleMusicRequest(token: string, db: any, chatId: number, threadId: number | undefined, command: string, env: Env, replyTo?: number): Promise<boolean> {
   if (!db) return false
   await clearMusicNoResult(db, chatId)
   const ask = parseMusicRequest(command)
+  const conversational = isMusicConversationalRequest(command)
   const rows = await loadMusicTracks(db, chatId, env)
+  if (conversational) await sendMessage(token, chatId, pickMusicLivePhrase(), replyTo)
   if (ask.kind === 'top') {
     const catalogChats = await musicCatalogChatIds(db, chatId, env)
     const participants = await loadMusicParticipants(db, catalogChats)

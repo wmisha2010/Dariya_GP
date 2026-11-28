@@ -4807,6 +4807,60 @@ function cleanMusicAuthor(raw) {
   return s.replace(/\s+/g, ' ').trim()
 }
 
+/** Извлечение автора из разговорной/эмоциональной просьбы о треках.
+ *  Возвращает строку (ник/имя) или пустую строку, если автора нет. */
+function extractMusicAuthorFromConversational(raw) {
+  const s = String(raw || '')
+  // @ник — самый надёжный маркер автора.
+  const at = s.match(/@([A-Za-z0-9_]{3,})/)
+  if (at) return at[1]
+  // «от X» / «у X» — берём одно слово (ник/имя) после предлога.
+  const from = s.match(/\b(?:от|у)\s+([A-Za-zА-Яа-яЁё0-9_]{3,})/i)
+  if (from) return from[1]
+  // «по песням/трекам X» без предлога от/у.
+  const by = s.match(/\b(?:по)\s+(?:песням|песням|трекам|треками|композициям|музыке)\s+([A-Za-zА-Яа-яЁё0-9_]{3,})/i)
+  if (by) return by[1]
+  return ''
+}
+
+/** Единый признак эмоциональной/разговорной подачи просьбы о треках. */
+export function isMusicConversationalRequest(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return false
+  const lower = s.toLowerCase()
+  const hasMusic = /трек|песн|композиц|музык|автор/i.test(lower) || /@[A-Za-z0-9_]{3,}/.test(s)
+  if (!hasMusic) return false
+  const markers = [
+    /давно\s+не\s+было/i,
+    /соскуч/i,
+    /заждались/i,
+    /ждали/i,
+    /давай/i,
+    /подкинь/i,
+    /\bкинь(?:те)?\b/i,
+    /накид/i,
+    /\bещ[её]\b/i,
+    /новенькое/i,
+    /свеженькое/i,
+    /свежее/i,
+  ]
+  return markers.some((re) => re.test(lower))
+}
+
+// Совместимость имён (на случай других ожиданий).
+export const isMusicEmotionalRequest = isMusicConversationalRequest
+export const isMusicLiveRequest = isMusicConversationalRequest
+export const isConversationalMusicRequest = isMusicConversationalRequest
+export const isEmotionalMusicRequest = isMusicConversationalRequest
+export const isMusicConversational = isMusicConversationalRequest
+export const isMusicEmotional = isMusicConversationalRequest
+export const isMusicConversationalQuery = isMusicConversationalRequest
+export const isMusicEmotionalQuery = isMusicConversationalRequest
+export const isConversationalMusic = isMusicConversationalRequest
+export const isEmotionalMusic = isMusicConversationalRequest
+export const musicConversationalRequest = isMusicConversationalRequest
+export const musicEmotionalRequest = isMusicConversationalRequest
+
 /** Статистика/список треков конкретного автора: { kind:'stats'|'list', term } или null. */
 export function parseMusicAuthorQuery(text) {
   const s = stripMusicAddress(text)
@@ -4864,6 +4918,11 @@ export function parseMusicAuthorQuery(text) {
   // «покажи все треки Юли», «покажи треки от Юли»
   m = s.match(new RegExp(`(?:покажи|показать|выведи|перечисли|назови)\\s+(?:мне\\s+)?(?:все\\s+|всех\\s+)?${MUSIC_PLURAL_NOUN_RE}\\s+(?:от\\s+|у\\s+)?(.+)$`, 'i'))
   if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // Разговорные/эмоциональные просьбы: «да уж Даша давно не было треков от @ixVadim я соскучилась».
+  if (isMusicConversationalRequest(s)) {
+    const convTerm = extractMusicAuthorFromConversational(s)
+    if (convTerm) return { kind: 'list', term: cleanMusicAuthor(convTerm) }
+  }
   return null
 }
 
@@ -4872,6 +4931,7 @@ export function isMusicRequest(text) {
   const s = String(text || '').replace(/\s+/g, ' ').trim()
   if (!s) return false
   if (parseMusicAuthorQuery(s)) return true
+  if (isMusicConversationalRequest(s)) return true
   if (/случайн\w*\s+трек/i.test(s)) return true
   if (new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+\\S`, 'i').test(s)) return true
   if (/(порекомендуй|посоветуй|рекомендуй).*(?:песн|трек|музык|композиц|аудио)/i.test(s)) return true
@@ -4898,6 +4958,7 @@ export function parseMusicRequest(text) {
   if (!s) return { kind: 'track', term: '' }
   const author = parseMusicAuthorQuery(s)
   if (author) return author
+  if (isMusicConversationalRequest(s)) return { kind: 'random', term: '' }
   const from = s.match(new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+(.+)$`, 'i'))
   if (from) return { kind: 'performer', term: cleanMusicAuthor(from[1]) }
   if (/случайн\w*\s+трек|трек\s+наугад|случайную\s+песню|что-нибудь\s+из\s+(?:музыкалки|музыки|каталога)/i.test(s)) {
