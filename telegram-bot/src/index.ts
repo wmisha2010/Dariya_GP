@@ -162,7 +162,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.13 (brain v3.93)'
+const VERSION = 'v0.6.14 (brain v3.94)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1096,21 +1096,59 @@ function collectMusicAuthorUserIds(rows: any[], term: string): string[] {
   return [...ids]
 }
 
-function filterMusicAuthorTracks(tracks: any[], term: string, allowedIds: string[] = []): any[] {
+function filterMusicAuthorTracks(tracks: any[], term: string, allowedIds: string[] = [], allowedNames: string[] = []): any[] {
   const t = String(term || '').trim().toLowerCase()
   if (!t.startsWith('@')) return Array.isArray(tracks) ? tracks : []
   const targetNick = t.replace(/^@/, '')
   const allowed = new Set((Array.isArray(allowedIds) ? allowedIds : []).map((x) => String(x || '').trim()).filter(Boolean))
+  const allowedNameSet = new Set((Array.isArray(allowedNames) ? allowedNames : []).map((x) => normalizeMusicSharedBy(x)).filter(Boolean))
   return (Array.isArray(tracks) ? tracks : []).filter((track) => {
     const uid = String(track?.shared_by_user_id || '').trim()
     if (uid && allowed.has(uid)) return true
-    const sharedBy = String(track?.shared_by || '').trim().toLowerCase()
+    const sharedBy = normalizeMusicSharedBy(track?.shared_by)
+    if (!uid && allowedNameSet.has(sharedBy)) return true
     const hasTarget = sharedBy.includes(t) || sharedBy.includes(targetNick)
     const hasAt = sharedBy.includes('@')
     // Чужие загрузчики, у которых целевой ник встретился только в
     // названии/исполнителе, не показываем как треки автора.
     return hasTarget || !hasAt
   })
+}
+
+function includeMusicAuthorTracks(expandedRows: any[], ranked: any[], allowedIds: string[] = [], allowedNames: string[] = []): any[] {
+  const allowedIdSet = new Set((Array.isArray(allowedIds) ? allowedIds : []).map((x) => String(x || '').trim()).filter(Boolean))
+  const allowedNameSet = new Set((Array.isArray(allowedNames) ? allowedNames : []).map((x) => normalizeMusicSharedBy(x)).filter(Boolean))
+  const seen = new Set((Array.isArray(ranked) ? ranked : []).map((track) => track?.id ?? track?.file_unique_id ?? track))
+  const extra = (Array.isArray(expandedRows) ? expandedRows : []).filter((track) => {
+    const key = track?.id ?? track?.file_unique_id ?? track
+    if (seen.has(key)) return false
+    const uid = String(track?.shared_by_user_id || '').trim()
+    const name = normalizeMusicSharedBy(track?.shared_by)
+    return (uid && allowedIdSet.has(uid)) || (!uid && allowedNameSet.has(name))
+  }).sort((a, b) => Number(b?.created_at || 0) - Number(a?.created_at || 0))
+  return [...(Array.isArray(ranked) ? ranked : []), ...extra]
+}
+
+function normalizeMusicSharedBy(value: any): string {
+  return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function collectMusicAuthorNames(rows: any[], term: string): string[] {
+  const t = String(term || '').trim()
+  if (!t.startsWith('@')) return []
+  const targetNick = t.replace(/^@/, '').toLowerCase()
+  const names = new Set<string>()
+  for (const track of Array.isArray(rows) ? rows : []) {
+    if (!musicAuthorDirectHit(track, t)) continue
+    const uid = String(track?.shared_by_user_id || '').trim()
+    if (uid) continue
+    const sharedBy = normalizeMusicSharedBy(track?.shared_by)
+    const sharedByHasTarget = sharedBy.includes(t.toLowerCase()) || sharedBy.includes(targetNick)
+    const sharedByHasAt = sharedBy.includes('@')
+    if (!sharedByHasTarget && sharedByHasAt) continue
+    if (sharedBy) names.add(sharedBy)
+  }
+  return [...names]
 }
 
 function expandMusicAuthorRows(rows: any[], term: string): any[] {
@@ -1127,9 +1165,13 @@ function expandMusicAuthorRows(rows: any[], term: string): any[] {
     return sharedByHasTarget || !sharedByHasAt
   })
   const ids = new Set(collectMusicAuthorUserIds(rows, t))
-  const expanded = ids.size
-    ? (Array.isArray(rows) ? rows : []).filter((track) => ids.has(String(track?.shared_by_user_id || '').trim()))
-    : []
+  const names = new Set(collectMusicAuthorNames(rows, t))
+  const expanded = (Array.isArray(rows) ? rows : []).filter((track) => {
+    const uid = String(track?.shared_by_user_id || '').trim()
+    if (uid && ids.has(uid)) return true
+    if (!uid && names.has(normalizeMusicSharedBy(track?.shared_by))) return true
+    return false
+  })
   const seen = new Set()
   const out: any[] = []
   for (const track of [...direct, ...expanded]) {
@@ -1322,11 +1364,12 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const term = ask.term
     const ownerAlias = isOwnerMusicAlias(term, env)
     const atIds = collectMusicAuthorUserIds(rows, term)
+    const atNames = collectMusicAuthorNames(rows, term)
     const expandedRows = expandMusicAuthorRows(rows, term)
     const participantIds = ownerAlias && env?.OWNER_USER_ID
       ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
       : [...atIds, ...matchingParticipantIds(participants, term)]
-    const candidates = term ? filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds) : rows
+    const candidates = term ? includeMusicAuthorTracks(expandedRows, filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds, atNames), participantIds, atNames) : rows
     if (term && !candidates.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
       return true
@@ -1371,11 +1414,12 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const participants = await loadMusicParticipants(db, catalogChats)
     const ownerAlias = isOwnerMusicAlias(term, env)
     const atIds = collectMusicAuthorUserIds(rows, term)
+    const atNames = collectMusicAuthorNames(rows, term)
     const expandedRows = expandMusicAuthorRows(rows, term)
     const participantIds = ownerAlias && env?.OWNER_USER_ID
       ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
       : [...atIds, ...matchingParticipantIds(participants, term)]
-    const ranked = filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds)
+    const ranked = includeMusicAuthorTracks(expandedRows, filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds, atNames), participantIds, atNames)
     if (!ranked.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
       return true
@@ -1810,11 +1854,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const term = args
     const ownerAlias = isOwnerMusicAlias(term, env)
     const atIds = collectMusicAuthorUserIds(rows, term)
+    const atNames = collectMusicAuthorNames(rows, term)
     const expandedRows = expandMusicAuthorRows(rows, term)
     const participantIds = ownerAlias && env?.OWNER_USER_ID
       ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
       : [...atIds, ...matchingParticipantIds(participants, term)]
-    const ranked = filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds)
+    const ranked = includeMusicAuthorTracks(expandedRows, filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds, atNames), participantIds, atNames)
     if (!ranked.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, isPrivate ? undefined : msg.message_id)
       return
