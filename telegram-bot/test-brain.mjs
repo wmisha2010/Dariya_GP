@@ -864,6 +864,13 @@ console.log('── Контекст поиска: честность ──')
   const ctx = formatSearchContext([{ title: 'Т', url: 'https://x.ru', snippet: 'С' }], 'тест')
   check('контекст: предупреждение о старых сниппетах', ctx.includes('старые данные'))
   check('контекст: запрет выдумывать цифры', ctx.includes('ДОСЛОВНО'))
+  check('контекст: обычный ответ — без ссылок', !ctx.includes('https://x.ru'))
+  const priceCtx = formatSearchContext([
+    { title: 'Очки на OZON', url: 'https://www.ozon.ru/category/ochki', snippet: 'Очки от 133 ₽' },
+  ], 'очки купить цена руб Wildberries Ozon')
+  check('контекст: товар с ценой — ссылка в блоке', priceCtx.includes('https://www.ozon.ru/category/ochki'))
+  check('контекст: товар с ценой — просим цену и ссылку',
+    /ссылк/i.test(priceCtx) && !/не выводи ссылки/i.test(priceCtx))
 }
 
 console.log('── Погода: ответ городом и короткое подтверждение ──')
@@ -2362,6 +2369,13 @@ console.log('\n── Реплай-уточнение: «посмотри тар
   check('reply: тарифы иностранного сервиса — без «руб» в запросе',
     buildSearchQuery(threadSearchSeed('посмотри тарифы', { quotedText: botAnswer }), { noCurrencyMarker: true }) === 'Riverflow 2.6 Pro тарифы цена')
   check('reply: цены товара по умолчанию всё ещё с «руб»', /руб/.test(buildSearchQuery('где купить чайник')))
+  check('цена: «подешевле» — ценовой запрос', isPriceQuery('найди очки подешевле'))
+  check('цена: RU-товар ищется на площадке с ценой',
+    /site:ozon\.ru/.test(buildSearchQuery('найди очки подешевле')))
+  check('цена: названный Wildberries — ищем на нём',
+    /site:wildberries\.ru/.test(buildSearchQuery('найди очки на вайлдберриз подешевле')))
+  check('цена: подписка остаётся без маркетплейсов',
+    !/Wildberries/.test(buildSearchQuery('сколько стоит подписка на ChatGPT', { noCurrencyMarker: true })))
 }
 
 console.log('\n── Кириллические названия: транслит и опечатки ──')
@@ -2599,6 +2613,10 @@ console.log('\n── Кэш, картинки, релевантность ─�
     { title: 'Чайник Polaris', snippet: 'отзывы', url: 'https://c' },
   ]
   check('rank: мусор отсеян при 2 совпадениях', rankSearchResults(mixed, 'чайник цена').length === 2)
+  check('rank: антибот-заглушка маркетплейса отброшена', rankSearchResults([
+    { title: 'Ozon', url: 'https://www.ozon.ru/category/x', snippet: 'Похоже, нет соединения' },
+    { title: 'Очки', url: 'https://www.ozon.ru/category/ochki', snippet: 'Очки 133 ₽' },
+  ], 'очки цена').length === 1)
   check('rank: старый год в новостях отброшен', rankSearchResults([{ title: 'Новость 2020 года', snippet: '' }, { title: 'Свежая новость', snippet: '' }], 'новости', { news: true }).every((r) => !/2020/.test(r.title)))
   check('rank: answer переносится', (() => { const r = [{ title: 'Чайник', snippet: '' }]; r.answer = 'ok'; return rankSearchResults(r, 'чайник').answer === 'ok' })())
 }
