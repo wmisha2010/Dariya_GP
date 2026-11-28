@@ -166,7 +166,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.25 (brain v3.98)'
+const VERSION = 'v0.6.26 (brain v3.98)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1101,10 +1101,21 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
       nameOnly.push(entry)
     }
   }
-  // Старые записи без shared_by_user_id сливаем только с однозначным профилем
-  // участника или с уже существующим uid-автором, у которого ровно тот же
-  // канонический ключ имени. Никаких substring-совпадений: «Юлия» не должна
+  // Старые записи без shared_by_user_id: сначала точное совпадение shared_by
+  // с именем или ником ровно одного профиля («Юлия» → «Юлия (@YurievnaJulia)»),
+  // затем однозначный канонический профиль, затем uid-автор с ровно тем же
+  // каноническим именем. Никаких substring-совпадений: «Юлия» не должна
   // прибавляться к «Yulia - (@yuliyasneg)» только из-за общей основы.
+  const exactUids = new Map<string, Set<string>>()
+  for (const p of Array.isArray(participants) ? participants : []) {
+    const pid = String(p?.user_id ?? p?.userId ?? '').trim()
+    if (!pid) continue
+    for (const form of musicParticipantExactNames(p)) {
+      const ids = exactUids.get(form) || new Set<string>()
+      ids.add(pid)
+      exactUids.set(form, ids)
+    }
+  }
   const profileByKey = new Map<string, any>()
   const sharedKeys = new Set<string>()
   for (const p of Array.isArray(participants) ? participants : []) {
@@ -1115,25 +1126,36 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
     }
   }
   for (const key of sharedKeys) profileByKey.delete(key)
+  const bindLegacy = (uid: string, profile: any, group: { name: string; count: number }) => {
+    let author = byUserId.get(uid)
+    if (!author) {
+      author = { name: String(profile?.display || '').trim() || group.name, count: 0, userId: uid }
+      byUserId.set(uid, author)
+      entries.push(author)
+    }
+    author.count += group.count
+  }
   for (const group of nameOnly) {
     const key = musicUploaderKey(group.name)
-    // 1. Однозначный профиль участника — привязываем к его user_id.
+    // 1. Точное совпадение имени/ника с единственным профилем — самый надёжный
+    //    признак: канонические ключи «Юлия» и «Yulia» совпадают, а имя — нет.
+    const exact = exactUids.get(musicExactNameForm(group.name))
+    if (exact && exact.size === 1) {
+      const [exactUid] = [...exact]
+      bindLegacy(exactUid, byId.get(exactUid), group)
+      continue
+    }
+    // 2. Однозначный профиль участника по каноническому ключу.
     const profile = profileByKey.get(key)
     const uid = String(profile?.user_id || '').trim()
     if (uid) {
-      let author = byUserId.get(uid)
-      if (!author) {
-        author = { name: String(profile?.display || '').trim() || group.name, count: 0, userId: uid }
-        byUserId.set(uid, author)
-        entries.push(author)
-      }
-      author.count += group.count
+      bindLegacy(uid, profile, group)
       continue
     }
-    // 2. Уже есть uid-автор с точно таким же каноническим именем.
+    // 3. Уже есть uid-автор с точно таким же каноническим именем.
     const twin = entries.find((e) => e.userId && musicUploaderKey(e.name) === key)
     if (twin) { twin.count += group.count; continue }
-    // 3. Иначе оставляем отдельным автором — лучше, чем приписать чужое.
+    // 4. Иначе оставляем отдельным автором — лучше, чем приписать чужое.
     entries.push({ name: group.name, count: group.count, userId: '' })
   }
   const sorted = entries.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
@@ -1335,6 +1357,26 @@ function musicUploaderNameMatches(raw: any, wanted: string[]): boolean {
     if (!want || want.length < 3) return false
     return key === want || key.includes(want)
   })
+}
+
+/** Точная форма имени для сравнения без транслита и снятия окончаний. */
+function musicExactNameForm(value: any): string {
+  return musicAuthorDisplayName(String(value || '').replace(/^@/, ''))
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Точные формы имени участника: display, ник, имя, имя+фамилия, подтверждённое имя. */
+function musicParticipantExactNames(participant: any): string[] {
+  return [
+    participant?.display,
+    participant?.username,
+    participant?.first_name,
+    [participant?.first_name, participant?.last_name].filter(Boolean).join(' '),
+    participant?.confirmed,
+  ].map((v) => musicExactNameForm(v)).filter(Boolean)
 }
 
 /** Ключи имён участника: display, ник, имя+фамилия, подтверждённое имя. */

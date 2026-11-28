@@ -1844,6 +1844,7 @@ console.log('\n── handleMessage: точные счётчики авторо�
   addTrack(12, 'audio-deleted-2', '', 'Deleted Account')
   addTrack(13, 'audio-legacy-yulia-1', '', 'Юлия')
   addTrack(14, 'audio-august-1', '', 'August Septemberov')
+  addTrack(15, 'audio-legacy-yurievna-nick-1', '', 'YurievnaJulia')
 
   const env2 = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
   const msg = (id) => ({
@@ -1864,9 +1865,51 @@ console.log('\n── handleMessage: точные счётчики авторо�
   check('/tracks: NV — ровно 2 (uid + legacy)', byName.get('NV (@NV95Nata)') === 2)
   check('/tracks: Deleted Account — ровно 2 отдельные записи', byName.get('Deleted Account') === 2)
   check('/tracks: Yulia - не получила чужую legacy-«Юлию»', byName.get('Yulia - (@yuliyasneg)') === 1)
-  check('/tracks: Юлия (@YurievnaJulia) — ровно 1', byName.get('Юлия (@YurievnaJulia)') === 1)
-  check('/tracks: неоднозначная legacy-«Юлия» осталась отдельной', byName.get('Юлия') === 1)
+  check('/tracks: legacy-«Юлия» привязана к профилю Юлия (@YurievnaJulia)', byName.get('Юлия (@YurievnaJulia)') === 3)
+  check('/tracks: legacy-ник «YurievnaJulia» привязан к тому же профилю', !byName.has('YurievnaJulia'))
+  check('/tracks: отдельного автора «Юлия» больше нет', !byName.has('Юлия'))
   check('/tracks: August Septemberov — 1', byName.get('August Septemberov') === 1)
+  check('/tracks: сумма счётчиков равна числу строк каталога',
+    parsed.reduce((sum, a) => sum + a.count, 0) === db.tracks.length)
+}
+
+console.log('\n── handleMessage: /tracks не угадывает при неоднозначном имени ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  const participant = (userId, username, display, firstName = display) => db.participants.set(`${musicChat}:${userId}`, {
+    chat_id: String(musicChat), user_id: String(userId), username, first_name: firstName, last_name: '',
+    display, updated_at: Date.now(),
+  })
+  participant('7101', 'julia_a', 'Юлия (@julia_a)', 'Юлия')
+  participant('7102', 'julia_b', 'Юлия (@julia_b)', 'Юлия')
+  const addTrack = (id, audio, uid, sharedBy) => db.tracks.push({
+    id, chat_id: String(musicChat), thread_id: String(musicThread),
+    file_id: audio, file_unique_id: `uniq-${audio}`, title: `Трек ${id}`, performer: '',
+    file_name: `${audio}.mp3`, caption: '', shared_by: sharedBy, shared_by_user_id: String(uid),
+    created_at: 6000 + id,
+  })
+  addTrack(1, 'audio-julia-a-1', '7101', 'Юлия (@julia_a)')
+  addTrack(2, 'audio-legacy-julia-1', '', 'Юлия')
+
+  const env2 = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  const msg = (id) => ({
+    message_id: id, date: Math.floor(Date.now() / 1000),
+    chat: { id: musicChat, type: 'supergroup', is_forum: true },
+    from: { id: 501, is_bot: false, first_name: 'Вася' },
+    message_thread_id: 9000,
+    text: '/tracks',
+  })
+  const before = sentMessages.length
+  await handleMessage(msg(9201), env2, ctx)
+  const out = sentMessages.slice(before).join('\n')
+  const parsed = [...out.matchAll(/^\d+\.\s+(.+?)\s+—\s+(\d+)\s+трек(?:а|ов)?/gm)]
+    .map((m) => ({ name: m[1].trim(), count: Number(m[2]) }))
+  const byName = new Map(parsed.map((a) => [a.name, a.count]))
+  check('/tracks: при двух профилях «Юлия» никто не получил чужую запись',
+    byName.get('Юлия (@julia_a)') === 1 && byName.get('Юлия (@julia_b)') === undefined)
+  check('/tracks: неоднозначная legacy-«Юлия» осталась отдельной', byName.get('Юлия') === 1)
   check('/tracks: сумма счётчиков равна числу строк каталога',
     parsed.reduce((sum, a) => sum + a.count, 0) === db.tracks.length)
 }
