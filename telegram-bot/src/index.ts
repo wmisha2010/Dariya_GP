@@ -109,7 +109,6 @@ import {
   parseMusicAuthorQuery,
   rankMusicTracks,
   matchingParticipantIds,
-  rankMusicByAuthor,
   MUSIC_OWNER_ALIASES,
   audioTranscriptPlanFor,
   planAudioTranscript,
@@ -167,7 +166,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.21 (brain v3.98)'
+const VERSION = 'v0.6.22 (brain v3.98)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1101,10 +1100,36 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
     }
   }
   // Старые записи без shared_by_user_id сливаем с автором того же имени.
-  for (const entry of nameOnly) {
-    const twin = entries.find((e) => normalizeMusicSharedBy(e.name) === normalizeMusicSharedBy(entry.name))
-    if (twin) twin.count += entry.count
-    else entries.push({ name: entry.name, count: entry.count, userId: '' })
+  // Ключи профилей: имя/ник участника → единственный участник с таким ключом.
+  const profileByKey = new Map<string, any>()
+  const sharedKeys = new Set<string>()
+  for (const p of Array.isArray(participants) ? participants : []) {
+    for (const key of musicParticipantNameKeys(p)) {
+      const known = profileByKey.get(key)
+      if (known && String(known.user_id) !== String(p?.user_id)) sharedKeys.add(key)
+      else profileByKey.set(key, p)
+    }
+  }
+  for (const key of sharedKeys) profileByKey.delete(key)
+  for (const group of nameOnly) {
+    const key = normalizeMusicSharedBy(group.name)
+    const twin = entries.find((e) => normalizeMusicSharedBy(e.name) === key)
+    if (twin) { twin.count += group.count; continue }
+    // Участник с таким именем/ником — берём его профиль и настоящий id,
+    // чтобы счётчик старой записи не висел отдельным «автором».
+    const profile = profileByKey.get(key)
+    const uid = String(profile?.user_id || '').trim()
+    if (uid) {
+      let author = byUserId.get(uid)
+      if (!author) {
+        author = { name: String(profile?.display || '').trim() || group.name, count: 0, userId: uid }
+        byUserId.set(uid, author)
+        entries.push(author)
+      }
+      author.count += group.count
+      continue
+    }
+    entries.push({ name: group.name, count: group.count, userId: '' })
   }
   const sorted = entries.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
   return limit > 0 ? sorted.slice(0, limit) : sorted
@@ -1230,119 +1255,88 @@ function resolveAuthorFromAuthorList(term: string, authors: Array<{ name: string
   return null
 }
 
-function musicAuthorDirectHit(track: any, term: string): boolean {
-  const needle = String(term || '').toLowerCase()
-  if (!needle) return false
-  return ['performer', 'title', 'file_name', 'caption', 'shared_by']
-    .some((field) => String(track?.[field] || '').toLowerCase().includes(needle))
-}
-
-function collectMusicAuthorUserIds(rows: any[], term: string): string[] {
-  const t = String(term || '').trim()
-  if (!t.startsWith('@')) return []
-  const ids = new Set<string>()
-  const targetNick = t.replace(/^@/, '').toLowerCase()
-  for (const track of Array.isArray(rows) ? rows : []) {
-    if (!musicAuthorDirectHit(track, t)) continue
-    const uid = String(track?.shared_by_user_id || '').trim()
-    const sharedBy = String(track?.shared_by || '').trim().toLowerCase()
-    if (!uid || sharedBy === 'deleted account' || uid.toLowerCase() === 'deleted account') continue
-    // Расширяем каталог загрузчика только если сам shared_by содержит искомый ник
-    // (с @ или без) либо в нём вообще нет другого @username. Иначе это чужой
-    // загрузчик, у которого целевой ник встретился лишь в названии/исполнителе.
-    const sharedByHasTarget = sharedBy.includes(t.toLowerCase()) || sharedBy.includes(targetNick)
-    const sharedByHasAt = sharedBy.includes('@')
-    if (!sharedByHasTarget && sharedByHasAt) continue
-    ids.add(uid)
-  }
-  return [...ids]
-}
-
-function filterMusicAuthorTracks(tracks: any[], term: string, allowedIds: string[] = [], allowedNames: string[] = []): any[] {
-  const t = String(term || '').trim().toLowerCase()
-  if (!t.startsWith('@')) return Array.isArray(tracks) ? tracks : []
-  const targetNick = t.replace(/^@/, '')
-  const allowed = new Set((Array.isArray(allowedIds) ? allowedIds : []).map((x) => String(x || '').trim()).filter(Boolean))
-  const allowedNameSet = new Set((Array.isArray(allowedNames) ? allowedNames : []).map((x) => normalizeMusicSharedBy(x)).filter(Boolean))
-  return (Array.isArray(tracks) ? tracks : []).filter((track) => {
-    const uid = String(track?.shared_by_user_id || '').trim()
-    if (uid && allowed.has(uid)) return true
-    const sharedBy = normalizeMusicSharedBy(track?.shared_by)
-    if (!uid && allowedNameSet.has(sharedBy)) return true
-    const hasTarget = sharedBy.includes(t) || sharedBy.includes(targetNick)
-    const hasAt = sharedBy.includes('@')
-    // Чужие загрузчики, у которых целевой ник встретился только в
-    // названии/исполнителе, не показываем как треки автора.
-    return hasTarget || !hasAt
-  })
-}
-
-function includeMusicAuthorTracks(expandedRows: any[], ranked: any[], allowedIds: string[] = [], allowedNames: string[] = []): any[] {
-  const allowedIdSet = new Set((Array.isArray(allowedIds) ? allowedIds : []).map((x) => String(x || '').trim()).filter(Boolean))
-  const allowedNameSet = new Set((Array.isArray(allowedNames) ? allowedNames : []).map((x) => normalizeMusicSharedBy(x)).filter(Boolean))
-  const seen = new Set((Array.isArray(ranked) ? ranked : []).map((track) => track?.id ?? track?.file_unique_id ?? track))
-  const extra = (Array.isArray(expandedRows) ? expandedRows : []).filter((track) => {
-    const key = track?.id ?? track?.file_unique_id ?? track
-    if (seen.has(key)) return false
-    const uid = String(track?.shared_by_user_id || '').trim()
-    const name = normalizeMusicSharedBy(track?.shared_by)
-    return (uid && allowedIdSet.has(uid)) || (!uid && allowedNameSet.has(name))
-  }).sort((a, b) => Number(b?.created_at || 0) - Number(a?.created_at || 0))
-  return [...(Array.isArray(ranked) ? ranked : []), ...extra]
-}
-
+/** Нормализация значения shared_by: регистр, пробелы. */
 function normalizeMusicSharedBy(value: any): string {
   return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-function collectMusicAuthorNames(rows: any[], term: string): string[] {
-  const t = String(term || '').trim()
-  if (!t.startsWith('@')) return []
-  const targetNick = t.replace(/^@/, '').toLowerCase()
-  const names = new Set<string>()
-  for (const track of Array.isArray(rows) ? rows : []) {
-    if (!musicAuthorDirectHit(track, t)) continue
-    const uid = String(track?.shared_by_user_id || '').trim()
-    if (uid) continue
-    const sharedBy = normalizeMusicSharedBy(track?.shared_by)
-    const sharedByHasTarget = sharedBy.includes(t.toLowerCase()) || sharedBy.includes(targetNick)
-    const sharedByHasAt = sharedBy.includes('@')
-    if (!sharedByHasTarget && sharedByHasAt) continue
-    if (sharedBy) names.add(sharedBy)
-  }
-  return [...names]
+/** Ключ имени загрузчика: без служебной метки «[TG: …]», @, регистра и лишних пробелов. */
+function musicUploaderKey(value: any): string {
+  return normalizeMusicSharedBy(musicAuthorDisplayName(String(value || '').replace(/^@/, '')))
 }
 
-function expandMusicAuthorRows(rows: any[], term: string): any[] {
-  const t = String(term || '').trim()
-  if (!t.startsWith('@')) return Array.isArray(rows) ? rows : []
-  const direct = (Array.isArray(rows) ? rows : []).filter((track) => {
-    if (!musicAuthorDirectHit(track, t)) return false
-    const sharedBy = String(track?.shared_by || '').trim().toLowerCase()
-    const targetNick = t.replace(/^@/, '').toLowerCase()
-    const sharedByHasTarget = sharedBy.includes(t.toLowerCase()) || sharedBy.includes(targetNick)
-    const sharedByHasAt = sharedBy.includes('@')
-    // Треки чужого загрузчика (например @vero_amico), где целевой ник
-    // встретился только в названии/исполнителе, не считаем треками автора.
-    return sharedByHasTarget || !sharedByHasAt
-  })
-  const ids = new Set(collectMusicAuthorUserIds(rows, t))
-  const names = new Set(collectMusicAuthorNames(rows, t))
-  const expanded = (Array.isArray(rows) ? rows : []).filter((track) => {
-    const uid = String(track?.shared_by_user_id || '').trim()
-    if (uid && ids.has(uid)) return true
-    if (!uid && names.has(normalizeMusicSharedBy(track?.shared_by))) return true
-    return false
-  })
-  const seen = new Set()
-  const out: any[] = []
-  for (const track of [...direct, ...expanded]) {
-    const key = track?.id ?? track?.file_unique_id ?? track
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(track)
+/** Имя загрузчика (только shared_by) совпадает с искомым: целиком, как начало
+ *  подписи «Имя (@ник)» или как ник в скобках. performer/caption/title/file_name
+ *  здесь не участвуют. */
+function musicUploaderNameMatches(raw: any, wanted: string[]): boolean {
+  const key = musicUploaderKey(raw)
+  if (!key) return false
+  for (const want of wanted) {
+    if (!want) continue
+    if (key === want) return true
+    if (key.startsWith(`${want} `) || key.startsWith(`${want}(`)) return true
+    if (key.includes(` ${want}`) || key.includes(`(@${want}`)) return true
   }
-  return out.length ? out : (Array.isArray(rows) ? rows : [])
+  return false
+}
+
+/** Ключи имён участника: display, ник, имя+фамилия, подтверждённое имя. */
+function musicParticipantNameKeys(participant: any): string[] {
+  const keys = [
+    participant?.display,
+    participant?.username,
+    [participant?.first_name, participant?.last_name].filter(Boolean).join(' '),
+    participant?.confirmed,
+  ].map((v) => musicUploaderKey(v)).filter(Boolean)
+  return [...new Set(keys)]
+}
+
+/** id загрузчиков по запросу: участники каталога + сам автор из контекста +,
+ *  для старых записей, загрузчики, у которых в shared_by стоит это имя/ник. */
+function musicUploaderIds(rows: any[], term: string, participantIds: string[], authorUserId = ''): string[] {
+  const ids = new Set<string>()
+  if (authorUserId) ids.add(String(authorUserId))
+  for (const id of participantIds) if (id) ids.add(String(id))
+  const termKey = musicUploaderKey(term)
+  if (termKey) {
+    for (const track of Array.isArray(rows) ? rows : []) {
+      const uid = String(track?.shared_by_user_id || '').trim()
+      if (uid && musicUploaderNameMatches(track?.shared_by, [termKey])) ids.add(uid)
+    }
+  }
+  return [...ids]
+}
+
+/** Треки, реально загруженные автором: shared_by_user_id — основной ключ,
+ *  записи без id — только по нормализованному shared_by. Совпадения имени
+ *  в performer, caption, title или file_name чужим загрузкам не приписываем. */
+function musicTracksByUploader(rows: any[], term: string, ids: string[], participantNames: string[] = []): any[] {
+  const idSet = new Set((ids || []).map((v) => String(v || '').trim()).filter(Boolean))
+  const wanted = [...new Set([
+    musicUploaderKey(term),
+    ...(participantNames || []).map((v) => musicUploaderKey(v)),
+  ].filter(Boolean))]
+  return (Array.isArray(rows) ? rows : [])
+    .filter((track) => {
+      const uid = String(track?.shared_by_user_id || '').trim()
+      if (uid) return idSet.has(uid)
+      return musicUploaderNameMatches(track?.shared_by, wanted)
+    })
+    .sort((a, b) => Number(b?.created_at || 0) - Number(a?.created_at || 0))
+}
+
+/** Имена участников, чьи треки выдаём, — чтобы подтянуть старые записи без id. */
+function musicUploaderDisplayNames(participants: any[], ids: string[]): string[] {
+  const idSet = new Set((ids || []).map((v) => String(v || '').trim()).filter(Boolean))
+  const names: string[] = []
+  for (const p of Array.isArray(participants) ? participants : []) {
+    if (!idSet.has(String(p?.user_id ?? ''))) continue
+    names.push(String(p?.display || '').trim())
+    if (p?.username) names.push(`@${p.username}`)
+    names.push([p?.first_name, p?.last_name].filter(Boolean).join(' '))
+    if (p?.confirmed) names.push(String(p.confirmed))
+  }
+  return names.filter(Boolean)
 }
 
 async function sendMusicAudio(token: string, chatId: number, threadId: number | undefined, track: any, replyTo?: number): Promise<boolean> {
@@ -1522,21 +1516,19 @@ async function handleMusicAuthorTracks(
   const catalogChats = await musicCatalogChatIds(db, chatId, env)
   const participants = await loadMusicParticipants(db, catalogChats)
   const ownerAlias = isOwnerMusicAlias(term, env)
-  const atIds = collectMusicAuthorUserIds(rows, term)
-  const atNames = collectMusicAuthorNames(rows, term)
-  const expandedRows = expandMusicAuthorRows(rows, term)
-  const knownIds = [...(authorUserId ? [String(authorUserId)] : []), ...atIds, ...matchingParticipantIds(participants, term)]
-  const participantIds = ownerAlias && env?.OWNER_USER_ID
-    ? [String(env.OWNER_USER_ID), ...knownIds]
-    : knownIds
-  const ranked = includeMusicAuthorTracks(expandedRows, filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds, atNames), participantIds, atNames)
+  const knownIds = [...matchingParticipantIds(participants, term)]
+  if (ownerAlias && env?.OWNER_USER_ID) knownIds.unshift(String(env.OWNER_USER_ID))
+  const uploaderIds = musicUploaderIds(rows, term, knownIds, authorUserId)
+  const ranked = musicTracksByUploader(rows, term, uploaderIds, musicUploaderDisplayNames(participants, uploaderIds))
   if (!ranked.length) {
     await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
     return true
   }
   // Запоминаем автора для следующих запросов местоимением: «дай его треки».
-  const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
-  const authorId = String(authorUserId || participants.find((p: any) => participantIds.includes(String(p.user_id)))?.user_id || '')
+  const author = participants.find((p: any) => authorUserId && String(p.user_id) === String(authorUserId))
+    || participants.find((p: any) => uploaderIds.includes(String(p.user_id)))
+  const authorLabel = String(author?.display || '').trim() || musicAuthorDisplayName(term) || term
+  const authorId = String(authorUserId || author?.user_id || '')
   if (kind === 'performer') {
     // Продолжение цепочки только для того же автора; новый запрос — с начала.
     const continued = continueFrom && musicSameLastAuthor(continueFrom, authorLabel, authorId, term)
@@ -1596,13 +1588,12 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const participants = await loadMusicParticipants(db, catalogChats)
     const term = ask.term
     const ownerAlias = isOwnerMusicAlias(term, env)
-    const atIds = collectMusicAuthorUserIds(rows, term)
-    const atNames = collectMusicAuthorNames(rows, term)
-    const expandedRows = expandMusicAuthorRows(rows, term)
-    const participantIds = ownerAlias && env?.OWNER_USER_ID
-      ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
-      : [...atIds, ...matchingParticipantIds(participants, term)]
-    const candidates = term ? includeMusicAuthorTracks(expandedRows, filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds, atNames), participantIds, atNames) : rows
+    const knownIds = [...matchingParticipantIds(participants, term)]
+    if (ownerAlias && env?.OWNER_USER_ID) knownIds.unshift(String(env.OWNER_USER_ID))
+    const uploaderIds = term ? musicUploaderIds(rows, term, knownIds) : []
+    const candidates = term
+      ? musicTracksByUploader(rows, term, uploaderIds, musicUploaderDisplayNames(participants, uploaderIds))
+      : rows
     if (term && !candidates.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
       return true
@@ -1614,7 +1605,7 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const shuffled = [...candidates].sort(() => Math.random() - 0.5)
     const picked = shuffled.slice(0, 5)
     const authorLabel = term
-      ? (participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term)
+      ? (participants.find((p: any) => uploaderIds.includes(String(p.user_id)))?.display || term)
       : 'каталог'
     const state: MusicListState = {
       kind: 'recommend',

@@ -859,7 +859,8 @@ console.log('\n── handleMessage: музыкальный каталог ─�
   }), musicEnv, ctx)
   const statsReply = sentMessages.slice(statsMsgBefore).join('\n')
   check('music author: stats ответил текстом, без аудио', sentAudio.length === authorBefore && /трек/.test(statsReply))
-  check('music author: stats нашёл треки Юли и её исполнителя', /Юлина песня/.test(statsReply) && /Мельник и русалка/.test(statsReply))
+  check('music author: stats считает только треки, загруженные Юлей',
+    /Юлина песня/.test(statsReply) && !/Мельник и русалка/.test(statsReply) && /1 трек/.test(statsReply))
 
   const listBefore = sentMessages.length
   await handleMessage(groupMsg({
@@ -868,7 +869,8 @@ console.log('\n── handleMessage: музыкальный каталог ─�
     text: 'Даша, что там у Юлии в музыкалке?',
   }), musicEnv, ctx)
   const listReply = sentMessages.slice(listBefore).join('\n')
-  check('music author: «что там у Юлии» — те же треки', /Юлина песня/.test(listReply) && /Мельник и русалка/.test(listReply))
+  check('music author: «что там у Юлии» — тот же набор загрузок',
+    /Юлина песня/.test(listReply) && !/Мельник и русалка/.test(listReply) && /\(1\)/.test(listReply))
 
   const nickBefore = sentMessages.length
   await handleMessage(groupMsg({
@@ -877,9 +879,10 @@ console.log('\n── handleMessage: музыкальный каталог ─�
     text: 'Даша, скинь список песен от Yuliasneg',
   }), musicEnv, ctx)
   const nickReply = sentMessages.slice(nickBefore).join('\n')
-  check('music author: «список от Yuliasneg» — те же треки', /Юлина песня/.test(nickReply) && /Мельник и русалка/.test(nickReply))
+  check('music author: «список от Yuliasneg» — тот же набор загрузок',
+    /Юлина песня/.test(nickReply) && !/Мельник и русалка/.test(nickReply) && /\(1\)/.test(nickReply))
   check('music author: три формулировки дали одинаковый набор',
-    /3 трек/.test(statsReply) && /\(3\)/.test(listReply) && /\(3\)/.test(nickReply))
+    /1 трек/.test(statsReply) && /\(1\)/.test(listReply) && /\(1\)/.test(nickReply))
   check('music author: запросы не ушли в LLM и без фоновых задач', bg.length === 0)
 
   const msgBefore2 = sentMessages.length
@@ -1656,6 +1659,49 @@ console.log('\n── handleMessage: список авторов и выбор �
   await send('Даша, ещё треки @multi', { message_id: 7035 })
   check('music chain: «ещё треки @ник» — повторный круг с нуля после сброса',
     sentAudio.slice(nickFirst).length === 3)
+
+  // Счётчики в /tracks: только реальные загрузчики, без совпадений по метаданным.
+  participant('7010', 'ghost', 'Призрак (@ghost)')
+  addTrack(41, 'audio-ghost-decoy', 'Песня про Призрака', '7005', '[TG: Korsow (@korsow)]')
+  const decoy = db.tracks.find((t) => t.file_id === 'audio-ghost-decoy')
+  decoy.performer = 'Призрак'
+  decoy.title = 'Призрак — песня'
+  decoy.caption = 'Призрак (@ghost)'
+  decoy.file_name = 'призрак-ghost.mp3'
+
+  const listAfterDecoy = await send('/tracks', { message_id: 7040 })
+  check('music authors: чужое упоминание в performer/caption/title/file_name не делает загрузчиком',
+    !/Призрак/.test(listAfterDecoy))
+  const counts = [...listAfterDecoy.matchAll(/— (\d+) трек/g)].map((m) => Number(m[1]))
+  check('music authors: сумма счётчиков равна числу треков каталога',
+    counts.length > 0 && counts.reduce((sum, n) => sum + n, 0) === db.tracks.length)
+
+  const ghostStatsMsg = sentMessages.length
+  await send('Даша, сколько у Призрака треков', { message_id: 7041 })
+  const ghostStats = sentMessages.slice(ghostStatsMsg).join('\n')
+  check('music author: «сколько» не считает чужие треки с именем в метаданных',
+    /пока нет треков/.test(ghostStats) && !/Призрак — песня/.test(ghostStats))
+
+  const ghostListMsg = sentMessages.length
+  await send('Даша, покажи все треки @ghost', { message_id: 7042 })
+  const ghostList = sentMessages.slice(ghostListMsg).join('\n')
+  check('music author: «треки @ник» без загрузок — пусто, без чужих треков',
+    /пока нет треков/.test(ghostList) && !/Призрак — песня/.test(ghostList))
+
+  // Старая запись без shared_by_user_id: группируется по shared_by и получает
+  // имя актуального профиля загрузчика, ничего не теряя и не дублируя.
+  db.participants.set(`${musicChat}:7011`, {
+    chat_id: String(musicChat), user_id: '7011', username: 'legacy_person',
+    first_name: 'Легаси', last_name: '', display: 'Легаси (@legacy_person)', updated_at: Date.now(),
+  })
+  addTrack(42, 'audio-legacy-a', 'Старый раз', '', 'Легаси')
+  addTrack(43, 'audio-legacy-b', 'Старый два', '', 'Легаси')
+  const legacyList = await send('/tracks', { message_id: 7043 })
+  check('music authors: старые записи без id — под профилем загрузчика с точным счётчиком',
+    /Легаси \(@legacy_person\) — 2 трека/.test(legacyList) && !/^Легаси —/m.test(legacyList))
+  const legacyCounts = [...legacyList.matchAll(/— (\d+) трек/g)].map((m) => Number(m[1]))
+  check('music authors: сумма после слияния старых записей сходится с каталогом',
+    legacyCounts.reduce((sum, n) => sum + n, 0) === db.tracks.length)
 }
 
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */
