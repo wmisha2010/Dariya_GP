@@ -105,6 +105,8 @@ import {
   parseMusicListPick,
   parseMusicAuthorListPick,
   parseMusicPronounQuery,
+  parseMusicContinueQuery,
+  parseMusicAuthorQuery,
   rankMusicTracks,
   matchingParticipantIds,
   rankMusicByAuthor,
@@ -165,7 +167,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.20 (brain v3.97)'
+const VERSION = 'v0.6.21 (brain v3.98)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1134,14 +1136,19 @@ async function saveMusicAuthorListState(db: any, chatId: number | string, state:
   try { await setBotSetting(db, musicAuthorListStateKey(chatId), JSON.stringify({ ...state, saved_at: state.saved_at || Date.now() })) } catch { /* ignore */ }
 }
 
-/** Последний автор, чьи треки запрашивали в чате — для «дай его треки». */
+/** Последний автор, чьи треки запрашивали в чате — для «дай его треки»
+ *  и для продолжения цепочки («а ещё его песни?», «дальше»). */
 interface MusicLastAuthorState {
   name: string
   userId: string
   saved_at: number
+  /** Сколько треков автора уже выдано в текущей цепочке порций по 3. */
+  offset: number
+  /** 'performer' — шли порции по 3 трека; 'list' — показывали список целиком. */
+  mode: 'performer' | 'list'
 }
 
-const MUSIC_LAST_AUTHOR_TTL_MS = 8 * 60 * 1000
+const MUSIC_LAST_AUTHOR_TTL_MS = 10 * 60 * 1000
 
 function musicLastAuthorKey(chatId: number | string): string {
   return `music_author_last:${chatId}`
@@ -1156,20 +1163,47 @@ async function loadMusicLastAuthor(db: any, chatId: number | string): Promise<Mu
     if (!name) return null
     const savedAt = Number(s?.saved_at || 0)
     if (Date.now() - savedAt > MUSIC_LAST_AUTHOR_TTL_MS) return null
-    return { name, userId: String(s?.userId || ''), saved_at: savedAt }
+    return {
+      name,
+      userId: String(s?.userId || ''),
+      saved_at: savedAt,
+      offset: Math.max(0, Number(s?.offset || 0)),
+      mode: s?.mode === 'list' ? 'list' : 'performer',
+    }
   } catch { return null }
 }
 
-async function saveMusicLastAuthor(db: any, chatId: number | string, name: string, userId: string): Promise<void> {
+async function saveMusicLastAuthor(
+  db: any, chatId: number | string, name: string, userId: string,
+  offset = 0, mode: 'performer' | 'list' = 'performer',
+): Promise<void> {
   const author = String(name || '').trim()
   if (!author) return
-  try { await setBotSetting(db, musicLastAuthorKey(chatId), JSON.stringify({ name: author, userId: String(userId || ''), saved_at: Date.now() })) } catch { /* ignore */ }
+  try {
+    await setBotSetting(db, musicLastAuthorKey(chatId), JSON.stringify({
+      name: author, userId: String(userId || ''), saved_at: Date.now(), offset: Math.max(0, Number(offset) || 0), mode,
+    }))
+  } catch { /* ignore */ }
 }
 
 /** Запоминаем автора отдельного показанного трека — «дай его треки» работает сразу. */
 async function rememberTrackAuthor(db: any, chatId: number | string, track: any): Promise<void> {
   if (!db || !track) return
   await saveMusicLastAuthor(db, chatId, musicAuthorDisplayName(track?.shared_by), String(track?.shared_by_user_id || ''))
+}
+
+/** Это тот же автор, что в контексте? Сравниваем по userId, имени и нику из запроса,
+ *  чтобы «ещё треки @ixVadim» продолжало цепочку «Вадим (@ixVadim)». */
+function musicSameLastAuthor(last: MusicLastAuthorState | null, name: string, userId: string, term: string): boolean {
+  if (!last) return false
+  if (userId && last.userId && String(userId) === String(last.userId)) return true
+  const key = (v: any) => normalizeMusicSharedBy(v).replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim()
+  const lastKey = key(last.name)
+  if (!lastKey) return false
+  return [name, term]
+    .map(key)
+    .filter(Boolean)
+    .some((candidate) => candidate === lastKey || lastKey.includes(candidate) || candidate.includes(lastKey))
 }
 
 /** Короткая реплика-выбор автора из показанного списка: «Вадим», «@ixVadim», «Юля».
@@ -1479,7 +1513,10 @@ function pickMusicLivePhrase() {
   return MUSIC_LIVE_PHRASES[Math.floor(Math.random() * MUSIC_LIVE_PHRASES.length)]
 }
 
-async function handleMusicAuthorTracks(token: string, db: any, chatId: number, threadId: number | undefined, term: string, kind: string, env: Env, replyTo?: number, authorUserId = ''): Promise<boolean> {
+async function handleMusicAuthorTracks(
+  token: string, db: any, chatId: number, threadId: number | undefined, term: string, kind: string, env: Env,
+  replyTo?: number, authorUserId = '', continueFrom: MusicLastAuthorState | null = null,
+): Promise<boolean> {
   if (!db) return false
   const rows = await loadMusicTracks(db, chatId, env)
   const catalogChats = await musicCatalogChatIds(db, chatId, env)
@@ -1500,11 +1537,21 @@ async function handleMusicAuthorTracks(token: string, db: any, chatId: number, t
   // Запоминаем автора для следующих запросов местоимением: «дай его треки».
   const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
   const authorId = String(authorUserId || participants.find((p: any) => participantIds.includes(String(p.user_id)))?.user_id || '')
-  await saveMusicLastAuthor(db, chatId, authorLabel, authorId)
   if (kind === 'performer') {
-    for (const t of ranked.slice(0, 3)) await sendMusicAudio(token, chatId, threadId, t, replyTo)
+    // Продолжение цепочки только для того же автора; новый запрос — с начала.
+    const continued = continueFrom && musicSameLastAuthor(continueFrom, authorLabel, authorId, term)
+    const start = continued ? Math.max(0, Number(continueFrom?.offset || 0)) : 0
+    if (start >= ranked.length) {
+      await saveMusicLastAuthor(db, chatId, authorLabel, authorId, 0)
+      await sendMessage(token, chatId, `Все треки автора «${authorLabel}» в каталоге уже показаны.`, replyTo)
+      return true
+    }
+    const portion = ranked.slice(start, start + 3)
+    for (const t of portion) await sendMusicAudio(token, chatId, threadId, t, replyTo)
+    await saveMusicLastAuthor(db, chatId, authorLabel, authorId, start + portion.length)
     return true
   }
+  await saveMusicLastAuthor(db, chatId, authorLabel, authorId, 0, 'list')
   const state: MusicListState = {
     kind: kind === 'stats' ? 'stats' : 'list',
     term,
@@ -2187,6 +2234,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Отвечаем в тот же чат и ту же ветку, откуда пришёл запрос.
   // Разбираем местоимение один раз: оно нужно и для проверки доступа, и для выдачи.
   const pronounAsk = !isMedia && !isVoice && command ? parseMusicPronounQuery(command) : null
+  // «Ещё», «дальше», «следующие» — продолжение цепочки треков автора, а не новый запрос.
+  const continueAsk = !isMedia && !isVoice && command ? parseMusicContinueQuery(command) : null
   if (!isMedia && !isVoice && command) {
     if (!musicAccessAllowed) {
       const listAction = parseMusicListAction(command)
@@ -2196,9 +2245,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       // только когда в сообщении вообще есть номер-выбор, а не на каждую реплику.
       const authorPickNum = listAction || listPick !== null ? null : parseMusicAuthorListPick(command)
       const deniedAuthorPick = authorPickNum !== null && Boolean(await loadMusicAuthorListState(db, chatId))
+      // Пагинация по автору — тоже запрос к каталогу: «дальше» без основного списка.
+      const deniedContinue = Boolean(continueAsk) && !listState && Boolean(await loadMusicLastAuthor(db, chatId))
       const musicAttempt = isMusicRequest(command)
         || !!pronounAsk
         || deniedAuthorPick
+        || deniedContinue
         || (!!listState && (!!listAction || listPick !== null))
         || await hasMusicNoResult(db, chatId, command)
       if (musicAttempt) {
@@ -2236,19 +2288,38 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
           return
         }
       }
+      // Состояние читаем один раз: оно нужно местоимению и продолжению цепочки.
+      const continueState = continueAsk ? await loadMusicLastAuthor(db, chatId) : null
       // Просьба о треках местоимением: «дай его треки», «покажи её песни».
       // Подставляем последнего активного автора из контекста чата и идём в D1
       // напрямую, чтобы модель не придумывала, что треков нет.
       if (pronounAsk) {
-        const lastAuthor = await loadMusicLastAuthor(db, chatId)
+        const lastAuthor = continueState ?? await loadMusicLastAuthor(db, chatId)
         if (!lastAuthor) {
           await sendMessageStopped(token, chatId, 'Чьи треки? Напиши имя или ник — покажу из каталога.', isPrivate ? undefined : msg.message_id)
           stopTyping()
           return
         }
-        await handleMusicAuthorTracks(token, db, chatId, requestThread, lastAuthor.name, pronounAsk.kind, env, isPrivate ? undefined : msg.message_id, lastAuthor.userId)
+        // «а ещё его песни?» — следующая порция того же автора.
+        const pronounKind = continueAsk && pronounAsk.kind !== 'stats' ? 'performer' : pronounAsk.kind
+        await handleMusicAuthorTracks(token, db, chatId, requestThread, lastAuthor.name, pronounKind, env, isPrivate ? undefined : msg.message_id, lastAuthor.userId, continueAsk ? lastAuthor : null)
         stopTyping()
         return
+      }
+      // Продолжение по имени/нику из контекста: «ещё треки @ixVadim».
+      if (continueAsk) {
+        const authorTerm = parseMusicAuthorQuery(command)?.term || ''
+        if (authorTerm) {
+          await handleMusicAuthorTracks(token, db, chatId, requestThread, authorTerm, 'performer', env, isPrivate ? undefined : msg.message_id, '', continueState)
+          stopTyping()
+          return
+        }
+        // Голое «дальше» продолжает порции автора, но не мешает листать список целиком.
+        if (continueAsk.bare && continueState?.mode === 'performer') {
+          await handleMusicAuthorTracks(token, db, chatId, requestThread, continueState.name, 'performer', env, isPrivate ? undefined : msg.message_id, continueState.userId, continueState)
+          stopTyping()
+          return
+        }
       }
       if (await handleMusicListFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
         stopTyping()

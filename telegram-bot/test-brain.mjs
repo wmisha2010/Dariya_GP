@@ -173,6 +173,7 @@ import {
   parseMusicAuthorQuery,
   parseMusicAuthorListPick,
   parseMusicPronounQuery,
+  parseMusicContinueQuery,
   personNameMatchScore,
   matchingParticipantIds,
   scoreMusicTrack,
@@ -3125,6 +3126,15 @@ console.log('\n── Музыкальный каталог: тема, запр�
   check('music pronoun: просьба с местоимением распознана', pronounForms.every(([t, kind]) => parseMusicPronounQuery(t)?.kind === kind))
   check('music pronoun: посторонние фразы не считаются запросом',
     ['дай его фото', 'как у него дела?', 'покажи им', 'у них всё хорошо', ''].every((t) => parseMusicPronounQuery(t) === null))
+
+  check('music continue: «ещё/дальше/следующие» — продолжение цепочки',
+    ['ещё', 'а ещё?', 'дальше', 'следующие его песни', 'а ещё его песни?'].every((t) => parseMusicContinueQuery(t)?.bare === true)
+      && ['ещё треки @ixVadim', 'ещё треки Мульти'].every((t) => parseMusicContinueQuery(t)?.bare === false))
+  check('music continue: листание списка и обычные фразы не путаются с цепочкой',
+    ['ещё 5', 'с 21 по 25', 'ещё случайный трек', 'трек Варежка', 'как дела?'].every((t) => parseMusicContinueQuery(t) === null))
+  check('music continue: автор после маркера продолжения',
+    parseMusicAuthorQuery('ещё треки @ixVadim')?.term === 'ixVadim'
+      && parseMusicAuthorQuery('следующие песни Вадима')?.term === 'Вадима')
 
   check('music author parse: «скинь треки от ...» остаётся performer', parseMusicRequest('скинь треки от Yuliasneg').kind === 'performer')
   check('music author parse: обычный трек не стал автором', parseMusicRequest('скинь трек Варежка').kind === 'track')

@@ -4863,7 +4863,12 @@ export const musicEmotionalRequest = isMusicConversationalRequest
 
 /** Статистика/список треков конкретного автора: { kind:'stats'|'list', term } или null. */
 export function parseMusicAuthorQuery(text) {
-  const s = stripMusicAddress(text)
+  // «Ещё треки @ник», «следующие песни Вадима» — тот же авторский запрос,
+  // только с маркером продолжения: отрезаем маркер и разбираем как обычно.
+  let s = stripMusicAddress(text).replace(
+    /^(?:а\s+)?(?:ещ[её]|дальше|далее|следующ[а-яё]*|продолж[а-яё]*)\s+(?=(?:треки|треков|трека|трек|песни|песен|песню|композиции|композиций)(?:\s|$))/i,
+    '',
+  )
   if (!s) return null
   // Короткие уточняющие реплики: «Треки от миши», «А от SiberiaRU», «От @ник», «Это все песни Юли?»
   let m = s.match(/^(?:а\s+)?от\s+(.+)$/i)
@@ -5053,6 +5058,28 @@ export function parseMusicPronounQuery(text) {
       ? 'list'
       : 'performer'
   return { kind }
+}
+
+/** Маркер «продолжи выдачу»: «ещё», «дальше», «следующие», «продолжи».
+ *  bare: кроме маркера и служебных слов ничего нет («а ещё?», «дальше»).
+ *  С числом («ещё 5», «с 21 по 25») это листание списка — не продолжение автора. */
+const MUSIC_CONTINUE_MARKER_RE = /(?:^|[^а-яёa-z])(?:ещ[её]|дальше|далее|следующ[а-яё]*|продолж[а-яё]*|остальн[а-яё]*)(?:[^а-яёa-z]|$)/
+const MUSIC_CONTINUE_FILLER_RE = /^(?:а|ну|и|давай|дай|скинь|кинь|покажи|плиз|пожалуйста|мне|тогда|ещё|еще|дальше|далее|следующий|следующая|следующее|следующие|следующих|продолжи|продолжение|остальные|остальных|те|эти|его|её|ее|их|него|неё|нее|них|трек|треки|треков|трека|песни|песен|песню|песня|композиции|музыки|музыку|аудио)$/
+
+export function parseMusicContinueQuery(text) {
+  const s = stripMusicAddress(String(text || '')).replace(/\s+/g, ' ').trim().toLowerCase()
+    .replace(/[.!?…]+$/, '')
+  if (!s || /\d/.test(s)) return null
+  if (!MUSIC_CONTINUE_MARKER_RE.test(s)) return null
+  if (/случайн|любой|какой-нибудь|какую-нибудь/.test(s)) return null
+  const words = s.split(/\s+/).filter(Boolean)
+  const bare = words.every((w) => MUSIC_CONTINUE_FILLER_RE.test(w))
+  if (!bare && !/трек|песн|композиц|музык|аудио/.test(s)) return null
+  return { bare }
+}
+
+export function isMusicContinueRequest(text) {
+  return Boolean(parseMusicContinueQuery(text))
 }
 
 /** Выбор автора из последнего списка: «1», «№1», «1 дай список», «список 2»,

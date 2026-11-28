@@ -1044,6 +1044,16 @@ console.log('\n── handleMessage: доступ к музыкальному к
       && sentAudio.length === pickDenyAudio
       && llmSystems.length === pickDenyLlm)
 
+  // Пагинация «дальше» по цепочке автора тоже под проверкой доступа.
+  db.settings.delete('music_list:8201')
+  const continueDenyMsg = sentMessages.length
+  const continueDenyAudio = sentAudio.length
+  await handleMessage(pm(8201, 'дальше', 5211), accessEnv, ctx)
+  check('music access: «дальше» по автору закрыто для left',
+    sentMessages.slice(continueDenyMsg).length === 1
+      && sentMessages[continueDenyMsg] === deny
+      && sentAudio.length === continueDenyAudio)
+
   chatMemberStatuses.set('8203', 'error')
   const errorMsg = sentMessages.length
   await handleMessage(pm(8203, 'Дарья, найди трек Варежка', 5206), accessEnv, ctx)
@@ -1556,7 +1566,7 @@ console.log('\n── handleMessage: список авторов и выбор �
 
   // Контекст живёт 5–10 минут: просроченный автор больше не подставляется.
   db.settings.set(`music_author_last:${musicChat}`, JSON.stringify({
-    name: 'Вадим (@ixVadim)', userId: '7003', saved_at: Date.now() - 9 * 60 * 1000,
+    name: 'Вадим (@ixVadim)', userId: '7003', saved_at: Date.now() - 11 * 60 * 1000,
   }))
   const staleAuthAudio = sentAudio.length
   const staleAuthMsg = sentMessages.length
@@ -1599,6 +1609,53 @@ console.log('\n── handleMessage: список авторов и выбор �
   check('music authors: число внутри фразы не считается выбором',
     sentAudio.length === phraseAudio && llmSystems.length >= phraseLlm + 1)
   check('music authors: выбор из списка не ушёл в LLM', llmSystems.length > 0)
+
+  // Цепочка: автор с 7 треками → первые 3 → «а ещё его песни?» → следующие 3 без повторов.
+  participant('7007', 'multi', 'Мульти (@multi)')
+  for (let i = 1; i <= 7; i += 1) {
+    addTrack(30 + i, `audio-multi-${i}`, `Мульти ${i}`, '7007', '[TG: Мульти (@multi)]')
+  }
+  await send('/tracks', { message_id: 7030 })
+  const chainFirst = sentAudio.length
+  await send('Даша, Мульти', { message_id: 7031 })
+  const firstPortion = sentAudio.slice(chainFirst).map((p) => String(p.audio || ''))
+  check('music chain: выбор автора — первая порция из трёх треков',
+    firstPortion.length === 3 && firstPortion.every((a) => /^audio-multi-/.test(a)))
+  const afterFirst = JSON.parse(db.settings.get(`music_author_last:${musicChat}`) || 'null')
+  check('music chain: offset после первой порции',
+    Number(afterFirst?.offset) === 3 && afterFirst?.mode === 'performer')
+
+  const chainSecond = sentAudio.length
+  const chainSecondMsg = sentMessages.length
+  await send('Даша, а ещё его песни?', { message_id: 7032 })
+  const secondPortion = sentAudio.slice(chainSecond).map((p) => String(p.audio || ''))
+  check('music chain: «а ещё его песни?» — следующие три без повторов',
+    secondPortion.length === 3
+      && secondPortion.every((a) => /^audio-multi-/.test(a))
+      && secondPortion.every((a) => !firstPortion.includes(a))
+      && sentMessages.slice(chainSecondMsg).length === 0)
+
+  const chainThird = sentAudio.length
+  await send('Даша, дальше', { message_id: 7033 })
+  const thirdPortion = sentAudio.slice(chainThird).map((p) => String(p.audio || ''))
+  check('music chain: «дальше» — остаток цепочки без повторов',
+    thirdPortion.length === 1
+      && thirdPortion.every((a) => !firstPortion.includes(a) && !secondPortion.includes(a)))
+
+  const exhaustedMsg = sentMessages.length
+  const exhaustedAudio = sentAudio.length
+  await send('Даша, следующие его песни', { message_id: 7034 })
+  check('music chain: треки закончились — сообщение и без аудио',
+    /Все треки автора/.test(sentMessages.slice(exhaustedMsg).join('\n'))
+      && sentAudio.length === exhaustedAudio)
+  const resetLast = JSON.parse(db.settings.get(`music_author_last:${musicChat}`) || 'null')
+  check('music chain: offset сброшен после конца цепочки', Number(resetLast?.offset) === 0)
+
+  // Прямое продолжение по нику: «ещё треки @ник» идёт с сохранённым offset.
+  const nickFirst = sentAudio.length
+  await send('Даша, ещё треки @multi', { message_id: 7035 })
+  check('music chain: «ещё треки @ник» — повторный круг с нуля после сброса',
+    sentAudio.slice(nickFirst).length === 3)
 }
 
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */
