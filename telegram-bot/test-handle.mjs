@@ -1309,6 +1309,78 @@ console.log('\n── handleMessage: «Покажи все песни @SiberiaRU
   check('music @ник: обе формулировки без LLM', llmSystems.length === llmBefore)
 }
 
+console.log('\n── handleMessage: «Покажи треки Mamayka» ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const mamayDb = fakeMusicDb()
+  mamayDb.participants.set(`${musicChat}:7002`, {
+    chat_id: String(musicChat),
+    user_id: '7002',
+    username: 'LMamayka',
+    first_name: 'Mamayka',
+    last_name: '',
+    display: 'Mamayka (@LMamayka)',
+    updated_at: Date.now(),
+  })
+  mamayDb.participants.set(`${musicChat}:7003`, {
+    chat_id: String(musicChat),
+    user_id: '7003',
+    username: 'ixVadim',
+    first_name: 'Vadim',
+    last_name: '',
+    display: 'Vadim',
+    updated_at: Date.now(),
+  })
+  mamayDb.tracks.push({
+    id: 1,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-mamay-1',
+    file_unique_id: 'uniq-mamay-1',
+    title: 'Мамайка трек',
+    performer: 'Mamayka',
+    file_name: 'mamay-1.mp3',
+    caption: '',
+    shared_by: 'Mamayka (@LMamayka)',
+    shared_by_user_id: '7002',
+    created_at: 2001,
+  }, {
+    id: 2,
+    chat_id: String(musicChat),
+    thread_id: String(musicThread),
+    file_id: 'audio-vadim-drill',
+    file_unique_id: 'uniq-vadim-drill',
+    title: 'Мамайка и дрель.',
+    performer: '',
+    file_name: 'drill.mp3',
+    caption: '',
+    shared_by: 'Vadim',
+    shared_by_user_id: '7003',
+    created_at: 2002,
+  })
+  const mamayEnv = { ...env, DB: mamayDb, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  chatMemberStatuses.set('8501', 'member')
+  const pm = (text, id) => ({
+    message_id: id,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 8501, type: 'private' },
+    from: { id: 8501, is_bot: false, first_name: 'Пользователь 8501' },
+    text,
+  })
+  const send = async (text, id) => {
+    const before = sentMessages.length
+    await handleMessage(pm(text, id), mamayEnv, ctx)
+    return sentMessages.slice(before).join('\n')
+  }
+  const llmBefore = llmSystems.length
+  const reply = await send('покажи треки Mamayka', 6001)
+  check('music Mamayka: ответ — список автора', /Треки автора/.test(reply))
+  check('music Mamayka: трек автора есть', /Мамайка трек/.test(reply))
+  check('music Mamayka: чужой трек «Мамайка и дрель.» не попал', !/Мамайка и дрель/.test(reply))
+  check('music Mamayka: без LLM', llmSystems.length === llmBefore)
+}
+
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */
 function fakeMusicDb() {
   const settings = new Map()

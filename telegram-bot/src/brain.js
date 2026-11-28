@@ -5081,7 +5081,10 @@ export function scoreMusicAuthor(track, term, participantIds = []) {
   const ids = new Set((Array.isArray(participantIds) ? participantIds : []).map((id) => String(id)))
   if (track?.shared_by_user_id && ids.has(String(track.shared_by_user_id))) return 200
   let best = 0
-  for (const field of ['shared_by', 'performer', 'title', 'file_name', 'caption']) {
+  // В списке автора совпадение по title/file_name не считаем: трек
+  // «Мамайка и дрель.» от Вадима не должен попадать в список автора
+  // Mamayka. Совпадения по названию остаются для обычного поиска трека.
+  for (const field of ['shared_by', 'performer', 'caption']) {
     const v = String(track?.[field] || '').replace(/@/g, '')
     if (!v) continue
     best = Math.max(best, personNameMatchScore(v, t))
