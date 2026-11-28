@@ -167,7 +167,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.30 (brain v4.01)'
+const VERSION = 'v0.6.31 (brain v4.02)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -3105,6 +3105,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     photo: photo || undefined,
     // v0.3.57: разбор одной истории — больше выходных токенов (1600)
     detail: detailMode,
+    // Жёсткий потолок на весь мозг: поиск уже съел время, а воркера убьют
+    // посреди ответа — после «печатает…» наступает тишина
+    budgetMs: 18000,
   })
 
   let reply: string
@@ -3130,7 +3133,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }
   } else {
     console.error('[llm] ни один провайдер не ответил: ' + JSON.stringify(llmDebug))
-    reply = NO_BRAIN[Math.floor(Math.random() * NO_BRAIN.length)]
+    // Поиск отработал, но модель промолчала — отдаём найденное списком.
+    // Молчание после «печатает…» — худший вариант: запрос был, ответа нет.
+    const found = formatSourceLinks(searchSources)
+    reply = found
+      ? `Мозг сейчас не отвечает, но вот что нашлось по запросу:\n${found.replace(/^Откуда брала:\n/, '')}`
+      : NO_BRAIN[Math.floor(Math.random() * NO_BRAIN.length)]
     const replyMessageId = await appendMessage(chatId, userId, 'assistant', reply, env)
     if (!replyMessageId) await clearLastSearchState(chatId, userId, env)
   }
@@ -3981,6 +3989,15 @@ async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext):
         }
       } catch (e) {
         console.error('update failed', e)
+        // Сбой в обработке — не оставляем собеседника с горящим «печатает…»
+        const failChat = update.message?.chat?.id
+        if (failChat) {
+          await tgCall(token, 'sendMessage', {
+            chat_id: failChat,
+            text: 'Что-то у меня сломалось на этом сообщении 🙈 Повтори, пожалуйста.',
+            ...(update.message?.chat?.type === 'private' ? {} : { reply_to_message_id: update.message.message_id }),
+          }).catch(() => null)
+        }
       }
     })(),
   )

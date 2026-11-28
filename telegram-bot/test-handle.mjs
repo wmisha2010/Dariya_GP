@@ -45,6 +45,7 @@ const sentMessages = []
 const sentAudio = []
 const reactions = []
 const llmSystems = []
+let llmSilent = false
 const searchCalls = []
 const chatMemberStatuses = new Map()
 const chatMemberCalls = []
@@ -103,6 +104,8 @@ globalThis.fetch = async (url, init = {}) => {
     allText = (body?.messages || []).map((m) => String(m?.content || '')).join('\n')
   } catch { system = ''; allText = '' }
   llmSystems.push(system)
+  // Режим «мозг молчит»: пустой ответ от всех провайдеров (боевой сбой)
+  if (llmSilent) return json({ choices: [{ message: { content: '' } }], candidates: [{ content: { parts: [{ text: '' }] } }] })
   // Цепочка про GigaChat: модель «отговаривается» — так проверяется анти-повтор
   if (/GigaChat/.test(system) && /подписк/i.test(system)) {
     const refusal = 'Точных цифр нет, называть наугад не буду.'
@@ -1930,6 +1933,28 @@ console.log('\n── handleMessage: /tracks не угадывает при не
   check('/tracks: неоднозначная legacy-«Юлия» осталась отдельной', byName.get('Юлия') === 1)
   check('/tracks: сумма счётчиков равна числу строк каталога',
     parsed.reduce((sum, a) => sum + a.count, 0) === db.tracks.length)
+}
+
+console.log('\n── handleMessage: LLM молчит, но поиск нашёл — ответ всё равно уходит ──')
+{
+  llmSilent = true
+  const laptopSearch = async () => [
+    { title: 'Системные блоки до 40 000 ₽ — Ozon', snippet: 'от 10 093 ₽', url: 'https://www.ozon.ru/category/sistemnye-bloki-do-40000-rubley/', engine: 'stub' },
+    { title: 'Игровые ПК до 40 000 ₽ — Wildberries', snippet: 'от 22 990 ₽', url: 'https://www.wildberries.ru/catalog/tags/igrovoi-pk-za-40k', engine: 'stub' },
+  ]
+  const before = sentMessages.length
+  await handleMessage({
+    message_id: 9301,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: 'Найди компьютер до 40000 рублей',
+  }, env, ctx, { search: laptopSearch })
+  const out = sentMessages.slice(before).join('\n')
+  check('llm молчит: ответ всё равно отправлен', out.trim().length > 0)
+  check('llm молчит: в ответе ссылки из выдачи', /ozon\.ru/.test(out) && /wildberries\.ru/.test(out))
+  check('llm молчит: это не заглушка «мозг молчит»', !/Мозг сегодня молчит/.test(out))
+  llmSilent = false
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)

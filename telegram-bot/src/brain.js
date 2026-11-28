@@ -5771,6 +5771,13 @@ export async function askLLM(history, opts = {}) {
   const geminiKey = opts.geminiKey || ''
   const primary = opts.openrouterModel || OPENROUTER_CHAIN[0]
   const webContext = opts.webContext || ''
+  // Жёсткий бюджет времени: фон Telegram живёт около 30 с, дальше воркер могут
+  // убить прямо посреди ответа — и бот молчит после «печатает…» (баг с товарным
+  // поиском). Новую модель не начинаем, если бюджет кончился, а таймаут каждой
+  // попытки режем остатком — лучше честная заглушка, чем тишина.
+  const deadline = Date.now() + (Number(opts.budgetMs) > 0 ? Number(opts.budgetMs) : 25000)
+  const timeLeft = () => deadline - Date.now()
+  const timeoutFor = (cap) => AbortSignal.timeout(Math.max(2000, Math.min(cap, timeLeft())))
   // Разбору одной истории нужен запас токенов на 2–4 абзаца, ссылки и «От себя»
   const maxTokens = replyMaxTokens(opts.detail)
   let system = SYSTEM_PROMPT
@@ -5825,6 +5832,7 @@ export async function askLLM(history, opts = {}) {
   if (coarenaKey && Date.now() >= coarenaBreaker.skipUntil) {
     const models = [...new Set([opts.coarenaModel || 'deepseek-v4-1-flash-1017', ...COARENA_CHAIN])]
     for (const model of models) {
+      if (timeLeft() < 2000) break
       try {
         const res = await fetch(`${COARENA_BASE}/chat/completions`, {
           method: 'POST',
@@ -5841,8 +5849,8 @@ export async function askLLM(history, opts = {}) {
             // 2–4 абзаца + ссылки + «💡 От себя:» не влезали и обрывались
             max_tokens: maxTokens,
           }),
-          // 20 с на модель: арена не должна съесть весь 30-секундный фон Telegram
-          signal: AbortSignal.timeout(20000),
+          // 20 с на модель, но не больше остатка общего бюджета
+          signal: timeoutFor(20000),
         })
         if (res.ok) {
           const data = await res.json()
@@ -5893,6 +5901,7 @@ export async function askLLM(history, opts = {}) {
     const lastUserIdx = history.map((m) => m.role).lastIndexOf('user')
     const models = [...new Set([opts.geminiModel || 'gemini-3.6-flash', ...GEMINI_FALLBACKS])]
     for (const model of models) {
+      if (timeLeft() < 2000) break
       try {
         const res = await fetch(
           `${base}/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
@@ -5912,9 +5921,8 @@ export async function askLLM(history, opts = {}) {
               // с 500 токенами ответ мог обрезаться до пустоты
               generationConfig: { temperature: 0.9, maxOutputTokens: 2048 },
             }),
-            // 20 с на модель: медленный/зависший провайдер не должен съесть
-            // весь 30-секундный фон Telegram — бот лучше честно ответит заглушкой
-            signal: AbortSignal.timeout(20000),
+            // 20 с на модель, но не больше остатка общего бюджета
+            signal: timeoutFor(20000),
           },
         )
         if (res.ok) {
@@ -5953,7 +5961,7 @@ export async function askLLM(history, opts = {}) {
   // OpenRouter — запасной мозг (бесплатные модели, бывают капризными).
   // С фото (v0.3.24) базовая модель может не принимать картинки — после неё
   // перебираем бесплатные vision-модели (живой список API, 2026-11).
-  if (openrouterKey) {
+  if (openrouterKey && timeLeft() > 2000) {
     const models = opts.photo?.b64
       ? [...new Set([primary, ...VISION_OPENROUTER])]
       : [primary, ...OPENROUTER_CHAIN.filter((m) => m !== primary)]
@@ -5972,7 +5980,7 @@ export async function askLLM(history, opts = {}) {
           // 1024 (v0.3.21); detail-разбору — 1600, чтобы не обрываться до «От себя»
           max_tokens: maxTokens,
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: timeoutFor(25000),
       })
       if (res.ok) {
         const data = await res.json()
