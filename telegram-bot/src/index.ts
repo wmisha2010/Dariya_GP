@@ -166,7 +166,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.24 (brain v3.98)'
+const VERSION = 'v0.6.25 (brain v3.98)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1090,7 +1090,9 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
       continue
     }
     const name = sharedBy || 'неизвестный автор'
-    const key = musicUploaderKey(name)
+    // Старые записи группируем по сырому имени, а не по каноническому ключу:
+    // иначе разные люди с похожими именами складываются в одного автора.
+    const key = normalizeMusicSharedBy(name)
     const prev = byName.get(key)
     if (prev) prev.count += 1
     else {
@@ -1099,8 +1101,10 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
       nameOnly.push(entry)
     }
   }
-  // Старые записи без shared_by_user_id сливаем с автором того же имени.
-  // Ключи профилей: имя/ник участника → единственный участник с таким ключом.
+  // Старые записи без shared_by_user_id сливаем только с однозначным профилем
+  // участника или с уже существующим uid-автором, у которого ровно тот же
+  // канонический ключ имени. Никаких substring-совпадений: «Юлия» не должна
+  // прибавляться к «Yulia - (@yuliyasneg)» только из-за общей основы.
   const profileByKey = new Map<string, any>()
   const sharedKeys = new Set<string>()
   for (const p of Array.isArray(participants) ? participants : []) {
@@ -1113,10 +1117,7 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
   for (const key of sharedKeys) profileByKey.delete(key)
   for (const group of nameOnly) {
     const key = musicUploaderKey(group.name)
-    const twin = entries.find((e) => musicUploaderNameMatches(e.name, [key]))
-    if (twin) { twin.count += group.count; continue }
-    // Участник с таким именем/ником — берём его профиль и настоящий id,
-    // чтобы счётчик старой записи не висел отдельным «автором».
+    // 1. Однозначный профиль участника — привязываем к его user_id.
     const profile = profileByKey.get(key)
     const uid = String(profile?.user_id || '').trim()
     if (uid) {
@@ -1129,6 +1130,10 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
       author.count += group.count
       continue
     }
+    // 2. Уже есть uid-автор с точно таким же каноническим именем.
+    const twin = entries.find((e) => e.userId && musicUploaderKey(e.name) === key)
+    if (twin) { twin.count += group.count; continue }
+    // 3. Иначе оставляем отдельным автором — лучше, чем приписать чужое.
     entries.push({ name: group.name, count: group.count, userId: '' })
   }
   const sorted = entries.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))

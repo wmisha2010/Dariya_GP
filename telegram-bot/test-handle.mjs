@@ -1809,5 +1809,67 @@ function fakeMusicDb() {
   }
 }
 
+
+console.log('\n── handleMessage: точные счётчики авторов в /tracks ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  const participant = (userId, username, display, firstName = display) => db.participants.set(`${musicChat}:${userId}`, {
+    chat_id: String(musicChat), user_id: String(userId), username, first_name: firstName, last_name: '',
+    display, updated_at: Date.now(),
+  })
+  participant('7003', 'ixVadim', 'Vadim (@ixVadim)', 'Vadim')
+  participant('7004', 'yuliyasneg', 'Yulia - (@yuliyasneg)', 'Yulia')
+  participant('7005', 'Ramiroww', 'Korsow (@Ramiroww)', 'Korsow')
+  participant('7006', 'NV95Nata', 'NV (@NV95Nata)', 'NV')
+  participant('7007', 'YurievnaJulia', 'Юлия (@YurievnaJulia)', 'Юлия')
+  const addTrack = (id, audio, uid, sharedBy) => db.tracks.push({
+    id, chat_id: String(musicChat), thread_id: String(musicThread),
+    file_id: audio, file_unique_id: `uniq-${audio}`, title: `Трек ${id}`, performer: '',
+    file_name: `${audio}.mp3`, caption: '', shared_by: sharedBy, shared_by_user_id: String(uid),
+    created_at: 5000 + id,
+  })
+  addTrack(1, 'audio-korsow-1', '7005', '[TG: Korsow (@Ramiroww)]')
+  addTrack(2, 'audio-korsow-2', '7005', '[TG: Korsow (@Ramiroww)]')
+  addTrack(3, 'audio-nv-1', '7006', 'NV')
+  addTrack(4, 'audio-vadim-1', '7003', 'Vadim')
+  addTrack(5, 'audio-yulia-1', '7004', 'Yulia -')
+  addTrack(6, 'audio-yurievna-1', '7007', '[TG: Юлия (@YurievnaJulia)]')
+  addTrack(7, 'audio-legacy-vadim-1', '', 'Vadim')
+  addTrack(8, 'audio-legacy-vadim-2', '', 'Vadim')
+  addTrack(9, 'audio-legacy-nv-1', '', 'NV')
+  addTrack(10, 'audio-legacy-korsow-1', '', 'Korsow')
+  addTrack(11, 'audio-deleted-1', '', 'Deleted Account')
+  addTrack(12, 'audio-deleted-2', '', 'Deleted Account')
+  addTrack(13, 'audio-legacy-yulia-1', '', 'Юлия')
+  addTrack(14, 'audio-august-1', '', 'August Septemberov')
+
+  const env2 = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  const msg = (id) => ({
+    message_id: id, date: Math.floor(Date.now() / 1000),
+    chat: { id: musicChat, type: 'supergroup', is_forum: true },
+    from: { id: 501, is_bot: false, first_name: 'Вася' },
+    message_thread_id: 9000,
+    text: '/tracks',
+  })
+  const before = sentMessages.length
+  await handleMessage(msg(9101), env2, ctx)
+  const out = sentMessages.slice(before).join('\n')
+  const parsed = [...out.matchAll(/^\d+\.\s+(.+?)\s+—\s+(\d+)\s+трек(?:а|ов)?/gm)]
+    .map((m) => ({ name: m[1].trim(), count: Number(m[2]) }))
+  const byName = new Map(parsed.map((a) => [a.name, a.count]))
+  check('/tracks: Korsow — ровно 3 загруженных трека', byName.get('Korsow (@Ramiroww)') === 3)
+  check('/tracks: Vadim — ровно 3 (uid + legacy)', byName.get('Vadim (@ixVadim)') === 3)
+  check('/tracks: NV — ровно 2 (uid + legacy)', byName.get('NV (@NV95Nata)') === 2)
+  check('/tracks: Deleted Account — ровно 2 отдельные записи', byName.get('Deleted Account') === 2)
+  check('/tracks: Yulia - не получила чужую legacy-«Юлию»', byName.get('Yulia - (@yuliyasneg)') === 1)
+  check('/tracks: Юлия (@YurievnaJulia) — ровно 1', byName.get('Юлия (@YurievnaJulia)') === 1)
+  check('/tracks: неоднозначная legacy-«Юлия» осталась отдельной', byName.get('Юлия') === 1)
+  check('/tracks: August Septemberov — 1', byName.get('August Septemberov') === 1)
+  check('/tracks: сумма счётчиков равна числу строк каталога',
+    parsed.reduce((sum, a) => sum + a.count, 0) === db.tracks.length)
+}
+
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
 process.exit(failed === 0 ? 0 : 1)
