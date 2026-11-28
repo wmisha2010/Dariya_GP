@@ -123,6 +123,7 @@ import {
   purchaseSearchSeed,
   detectPriceCountry,
   priceRegionInfo,
+  priceBudget,
   countryFromText,
   englishProductWord,
   isBareSearchCommand,
@@ -2630,7 +2631,56 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('en: «мышление» — не mouse', englishProductWord('мышление') === '')
     check('en: «часто» — не watch', englishProductWord('часто') === '')
     check('en: «часы» — watch', englishProductWord('часы') === 'watch')
+    check('en: «смартфон» — smartphone, не phone', englishProductWord('смартфон') === 'smartphone')
+    check('en: «цветочки» — не очки', englishProductWord('цветочки') === '')
     check('en: незнакомый товар — пусто', englishProductWord('антигравитон') === '')
+    // Бюджет: сравниваем с ценой товара, а не отправляем номером модели в поиск
+    const bUs = priceBudget('найди наушники до 200 долларов')
+    check('budget: «до 200 долларов» → 200 $ США',
+      bUs?.amount === 200 && bUs?.symbol === '$' && bUs?.region === 'US')
+    check('budget: кусок с суммой вырезается из запроса', bUs?.text === 'до 200 долларов')
+    check('budget: «under $200» → 200', priceBudget('headphones under $200')?.amount === 200)
+    check('budget: «до 20 000 рублей» → 20000 ₽', (() => {
+      const b = priceBudget('ноутбук до 20 000 рублей')
+      return b?.amount === 20000 && b?.symbol === '₽' && b?.region === 'RU'
+    })())
+    check('budget: «не дороже 500 €» → 500 €', (() => {
+      const b = priceBudget('телефон не дороже 500 €')
+      return b?.amount === 500 && b?.symbol === '€'
+    })())
+    check('budget: без суммы — пусто', priceBudget('купить наушники') === null)
+    check('budget: номер модели — не бюджет', priceBudget('Sony WH-1000XM5') === null)
+    check('budget: бюджет без товара — «купить товар» и сумма', (() => {
+      const q = buildSearchQuery('до 200 долларов')
+      return /^купить товар/.test(q) && /under \$200/.test(q)
+    })())
+    const rBudget = buildSearchQuery('найди наушники до 200 долларов')
+    check('budget: в запросе ограничитель «under $200»', /under \$200/.test(rBudget))
+    check('budget: голого «200» в запросе нет',
+      !/\b200\b/.test(rBudget.replace('under $200', '')))
+    check('budget: ядро запроса — английское слово без русского дубля',
+      /^headphones/.test(rBudget) && !/наушники/.test(rBudget))
+    check('budget: карточка дороже бюджета отброшена', (() => {
+      const r = rankSearchResults([
+        { title: 'Sony WH-1000XM5', url: 'https://www.bestbuy.com/site/sony/6505727.p', snippet: '$399.99' },
+        { title: 'JBL Tune 510BT', url: 'https://www.bestbuy.com/site/jbl/6470789.p', snippet: '$49.95' },
+        { title: 'Anker Soundcore', url: 'https://www.bestbuy.com/site/anker/6491234.p', snippet: '$29.99' },
+      ], 'наушники headphones under $200 price site:bestbuy.com')
+      return r.length === 2 && !r.some((x) => /399/.test(x.snippet))
+    })())
+    check('budget: всё дороже — выдача остаётся', (() => {
+      const list = [
+        { title: 'Sony', url: 'https://www.bestbuy.com/site/sony/1.p', snippet: '$399.99' },
+        { title: 'Bose', url: 'https://www.bestbuy.com/site/bose/2.p', snippet: '$349.00' },
+      ]
+      return rankSearchResults(list, 'наушники headphones under $200 price site:bestbuy.com').length === 2
+    })())
+    check('context: бюджет дошёл до модели', (() => {
+      const ctx = formatSearchContext([
+        { title: 'JBL', url: 'https://www.bestbuy.com/site/jbl/1.p', snippet: '$49.95' },
+      ], 'наушники headphones under $200 price site:bestbuy.com')
+      return /до 200 \$/.test(ctx) && /не цена/.test(ctx)
+    })())
     check('rank: карточка товара выше категории', (() => {
       const r = rankSearchResults([
         { title: 'Headphones', url: 'https://www.bestbuy.com/site/shop/headphones', snippet: 'Shop headphones' },
