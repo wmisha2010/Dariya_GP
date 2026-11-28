@@ -2542,7 +2542,7 @@ console.log('\n── Поиск: когда идти в интернет ──
     const rKZ = buildSearchQuery('сколько стоит ноутбук в Казахстане')
     check('purchase region: KZ запрос содержит Казахстан', /Казахстан/i.test(rKZ))
     check('purchase region: KZ запрос содержит тенге', /тенге/i.test(rKZ))
-    check('purchase region: KZ запрос содержит Kaspi', /Kaspi/i.test(rKZ))
+    check('purchase region: KZ запрос содержит site:kaspi.kz', /site:kaspi\.kz/.test(rKZ))
     const rKZ2 = buildSearchQuery('сколько стоит ноутбук в Казахстане', { userCountry: 'KZ' })
     check('purchase region: KZ с памятью содержит тенге', /тенге/i.test(rKZ2))
     const rDef = buildSearchQuery('где купить чайник')
@@ -2550,8 +2550,31 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('purchase region: default не содержит тенге', !/тенге/i.test(rDef))
     check('purchase region: default не содержит евро', !/€/i.test(rDef))
     const rDe = buildSearchQuery('сколько стоит ноутбук в Германии')
-    check('purchase region: DE содержит евро', /€/i.test(rDe))
-    check('purchase region: DE содержит Amazon', /Amazon/i.test(rDe))
+    check('purchase region: DE содержит евро', /евро|€/i.test(rDe))
+    check('purchase region: DE содержит site:amazon.de', /site:amazon\.de/.test(rDe))
+    check('region: США -> US', detectPriceCountry('найди кроссовки в США') === 'US')
+    check('region: Лондон -> UK', detectPriceCountry('цена пальто в Лондоне') === 'UK')
+    check('region: Варшава -> PL', detectPriceCountry('телефон в Варшаве') === 'PL')
+    check('region: Стамбул -> TR', detectPriceCountry('телефон в Стамбуле') === 'TR')
+    check('region: Киев -> UA', detectPriceCountry('телефон в Киеве') === 'UA')
+    check('region: Ташкент -> UZ', detectPriceCountry('телефон в Ташкенте') === 'UZ')
+    check('region: Париж -> FR', detectPriceCountry('телефон в Париже') === 'FR')
+    check('region: город из памяти погоды Алматы -> KZ', countryFromText('Алматы') === 'KZ')
+    check('region: город из памяти погоды Берлине -> DE', countryFromText('Берлине') === 'DE')
+    check('region: Мадрид -> ES', detectPriceCountry('телефон в Мадриде') === 'ES')
+    const rUS = buildSearchQuery('найди ноутбук до 500 долларов в США')
+    check('purchase region: US содержит site:amazon.com', /site:amazon\.com/.test(rUS))
+    check('purchase region: US содержит валюту', /доллар/i.test(rUS))
+    check('purchase region: US — местное «price»', /\bprice\b/.test(rUS))
+    check('purchase region: DE — местное «Preis»', /Preis/.test(rDe))
+    check('purchase region: US не тащит Ozon', !/site:ozon/.test(rUS))
+    check('purchase region: Берлин — site:amazon.de', /site:amazon\.de/.test(buildSearchQuery('купить наушники в Берлине')))
+    check('purchase region: Польша — site:allegro.pl', /site:allegro\.pl/.test(buildSearchQuery('купить телефон в Польше')))
+    check('purchase region: Украина — site:rozetka.com.ua', /site:rozetka\.com\.ua/.test(buildSearchQuery('купить телефон в Украине')))
+    check('purchase region: Турция — site:trendyol.com', /site:trendyol\.com/.test(buildSearchQuery('купить телефон в Турции')))
+    check('price: бюджет в долларах — ценовой запрос', isPriceQuery('найди наушники до 200 долларов'))
+    check('price: бюджет в евро — ценовой запрос', isPriceQuery('найди наушники до 200 евро'))
+    check('price: амазон без «цены» — ценовой запрос', isPriceQuery('что есть на амазоне из ноутбуков'))
     const rMem = buildSearchQuery('ноутбук', { userCountry: 'KZ' })
     // ноутбук не цена-запрос -> не добавляет регион; просто не падает
     check('purchase region: не-цена не падает', typeof rMem === 'string')
@@ -2634,6 +2657,14 @@ console.log('\n── Кэш, картинки, релевантность ─�
     { title: 'Очки', url: 'https://global.wildberries.ru/catalog/x', snippet: '1 470 ₸' },
     { title: 'Очки', url: 'https://www.ozon.ru/category/ochki', snippet: '107 ₽' },
   ], 'очки цена').every((r) => !/global\.wildberries/.test(r.url)))
+  check('rank: казахстанское зеркало в KZ-запросе остаётся', rankSearchResults([
+    { title: 'Ноутбук', url: 'https://www.wildberries.kz/catalog/noutbuki', snippet: '299 990 ₸' },
+    { title: 'Ноутбук', url: 'https://kaspi.kz/shop/noutbuki', snippet: '289 990 ₸' },
+  ], 'ноутбук в Казахстане тенге цена').some((r) => /wildberries\.kz/.test(r.url)))
+  check('rank: US-запрос оставляет карточки Amazon', rankSearchResults([
+    { title: 'Best laptops 2026', url: 'https://www.pcmag.com/picks/laptops', snippet: 'how to choose' },
+    { title: 'Laptop', url: 'https://www.amazon.com/dp/B123', snippet: '$499' },
+  ], 'ноутбук в США цена site:amazon.com').length === 1)
   check('rank: антибот-заглушка маркетплейса отброшена', rankSearchResults([
     { title: 'Ozon', url: 'https://www.ozon.ru/category/x', snippet: 'Похоже, нет соединения' },
     { title: 'Очки', url: 'https://www.ozon.ru/category/ochki', snippet: 'Очки 133 ₽' },

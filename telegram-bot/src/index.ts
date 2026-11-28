@@ -167,7 +167,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.31 (brain v4.02)'
+const VERSION = 'v0.6.34 (brain v4.05)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2787,7 +2787,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const offerReply = isSearchOffer(prevAssistantText) && isSearchOfferReply(command)
   const offerQuery = offerReply ? searchOfferQuery(prevAssistantText, contextTexts, command) : ''
   const userPriceCountry = await loadPriceCountry(chatId, userId, env)
-  const purchaseSearch = purchaseSearchSeed(command, contextTexts, prevAssistantText, { userCountry: userPriceCountry })
+  // Страна для цен: явная память, иначе город из погоды («погода в Алматы» → KZ,
+  // «в Берлине» → DE): человек за границей не должен получать российские цены
+  const priceCountry = userPriceCountry || countryFromText(storedCity || '') || ''
+  const purchaseSearch = purchaseSearchSeed(command, contextTexts, prevAssistantText, { userCountry: priceCountry })
   // Короткий реплай на ответ бота («посмотри тарифы», «а какие минусы?»):
   // склеиваем название объекта из цитаты/LastSearchState с вопросом, иначе
   // поиск не запускается и модель отвечает «данные не подгрузились».
@@ -2844,7 +2847,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const seedQuery = buildSearchQuery(seed, {
     prevAssistant: prevAssistantText,
     prevUser: prevUserTexts.slice(-1)[0] || '',
-    userCountry: userPriceCountry,
+    userCountry: priceCountry,
     // Склейка из реплая или тарифы сервиса — про конкретную модель, а не
     // товар на WB: валюта «руб» в таком запросе только портит выдачу
     noCurrencyMarker: !!threadSearch || !!brandQuery,
