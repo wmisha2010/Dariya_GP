@@ -166,7 +166,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.22 (brain v3.98)'
+const VERSION = 'v0.6.23 (brain v3.98)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1090,7 +1090,7 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
       continue
     }
     const name = sharedBy || 'неизвестный автор'
-    const key = normalizeMusicSharedBy(name)
+    const key = musicUploaderKey(name)
     const prev = byName.get(key)
     if (prev) prev.count += 1
     else {
@@ -1112,8 +1112,8 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
   }
   for (const key of sharedKeys) profileByKey.delete(key)
   for (const group of nameOnly) {
-    const key = normalizeMusicSharedBy(group.name)
-    const twin = entries.find((e) => normalizeMusicSharedBy(e.name) === key)
+    const key = musicUploaderKey(group.name)
+    const twin = entries.find((e) => musicUploaderNameMatches(e.name, [key]))
     if (twin) { twin.count += group.count; continue }
     // Участник с таким именем/ником — берём его профиль и настоящий id,
     // чтобы счётчик старой записи не висел отдельным «автором».
@@ -1222,7 +1222,7 @@ async function rememberTrackAuthor(db: any, chatId: number | string, track: any)
 function musicSameLastAuthor(last: MusicLastAuthorState | null, name: string, userId: string, term: string): boolean {
   if (!last) return false
   if (userId && last.userId && String(userId) === String(last.userId)) return true
-  const key = (v: any) => normalizeMusicSharedBy(v).replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim()
+  const key = (v: any) => musicUploaderKey(v)
   const lastKey = key(last.name)
   if (!lastKey) return false
   return [name, term]
@@ -1260,9 +1260,64 @@ function normalizeMusicSharedBy(value: any): string {
   return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-/** Ключ имени загрузчика: без служебной метки «[TG: …]», @, регистра и лишних пробелов. */
+/** Транслитерация для сравнения имён загрузчиков: кириллица ↔ латиница. */
+const MUSIC_NAME_TRANSLIT: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y',
+  к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f',
+  х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+}
+
+function musicTranslitNameToken(token: string): string {
+  let out = ''
+  for (const ch of String(token || '').toLowerCase()) out += MUSIC_NAME_TRANSLIT[ch] ?? ch
+  return out.replace(/[^a-z0-9]/g, '')
+}
+
+// Канонические имена в транслите (уменьшительные → полное).
+const MUSIC_NAME_CANON = new Map(Object.entries({
+  yulya: 'yuliya', yulka: 'yuliya', yulchik: 'yuliya', yulechka: 'yuliya', yulenka: 'yuliya', yulichka: 'yuliya',
+  misha: 'mikhail', mishka: 'mikhail', mishutka: 'mikhail',
+  sasha: 'aleksandr', sashka: 'aleksandr', sanya: 'aleksandr',
+  dasha: 'daria', dashka: 'daria',
+  nastya: 'anastasiya', nastic: 'anastasiya',
+  katya: 'ekaterina', kate: 'ekaterina',
+  anya: 'anna', anechka: 'anna',
+  kolya: 'nikolay', vasya: 'vasiliy', petya: 'petr', lena: 'elena', lenka: 'elena',
+}))
+
+// Падежные/уменьшительные окончания в латинице (после транслита),
+// от длинных к коротким — снимаем самое длинное подходящее.
+const MUSIC_NAME_SUFFIXES = [
+  'iyakh', 'iyami', 'iyu', 'iya', 'iey', 'ii', 'ia', 'ya', 'yami', 'ami', 'yakh', 'akh',
+  'ichka', 'echka', 'ochka', 'ushka', 'yushka', 'enka', 'onka', 'chik', 'chek', 'chka',
+  'ey', 'oy', 'yy', 'aya', 'yaya', 'oe', 'ee', 'ka', 'ik', 'ek', 'ok', 'en', 'on',
+  'yu', 'e', 'i', 'a', 'y', 'o', 'u', 'k',
+].sort((a, b) => b.length - a.length)
+
+/** Базовая форма имени загрузчика: транслит + снятие падежного окончания. */
+function musicCanonicalNameToken(token: string): string {
+  const latin = musicTranslitNameToken(token)
+  if (!latin) return ''
+  const canon = MUSIC_NAME_CANON.get(latin) || latin
+  for (const suffix of MUSIC_NAME_SUFFIXES) {
+    if (suffix && canon.endsWith(suffix) && canon.length - suffix.length >= 3) {
+      return canon.slice(0, -suffix.length)
+    }
+  }
+  return canon
+}
+
+/** Ключ имени загрузчика: без служебной метки «[TG: …]», @, регистра,
+ *  с транслитерацией и снятой падежной формой. */
 function musicUploaderKey(value: any): string {
-  return normalizeMusicSharedBy(musicAuthorDisplayName(String(value || '').replace(/^@/, '')))
+  const cleaned = musicAuthorDisplayName(String(value || '').replace(/^@/, ''))
+  const tokens = String(cleaned || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-zа-я0-9]+/gi, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+  return tokens.map((t) => musicCanonicalNameToken(t)).filter(Boolean).join(' ')
 }
 
 /** Имя загрузчика (только shared_by) совпадает с искомым: целиком, как начало
@@ -1271,13 +1326,10 @@ function musicUploaderKey(value: any): string {
 function musicUploaderNameMatches(raw: any, wanted: string[]): boolean {
   const key = musicUploaderKey(raw)
   if (!key) return false
-  for (const want of wanted) {
-    if (!want) continue
-    if (key === want) return true
-    if (key.startsWith(`${want} `) || key.startsWith(`${want}(`)) return true
-    if (key.includes(` ${want}`) || key.includes(`(@${want}`)) return true
-  }
-  return false
+  return wanted.some((want) => {
+    if (!want || want.length < 3) return false
+    return key === want || key.includes(want)
+  })
 }
 
 /** Ключи имён участника: display, ник, имя+фамилия, подтверждённое имя. */
