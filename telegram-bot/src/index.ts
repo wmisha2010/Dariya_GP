@@ -165,7 +165,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.19 (brain v3.97)'
+const VERSION = 'v0.6.20 (brain v3.97)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1166,6 +1166,12 @@ async function saveMusicLastAuthor(db: any, chatId: number | string, name: strin
   try { await setBotSetting(db, musicLastAuthorKey(chatId), JSON.stringify({ name: author, userId: String(userId || ''), saved_at: Date.now() })) } catch { /* ignore */ }
 }
 
+/** Запоминаем автора отдельного показанного трека — «дай его треки» работает сразу. */
+async function rememberTrackAuthor(db: any, chatId: number | string, track: any): Promise<void> {
+  if (!db || !track) return
+  await saveMusicLastAuthor(db, chatId, musicAuthorDisplayName(track?.shared_by), String(track?.shared_by_user_id || ''))
+}
+
 /** Короткая реплика-выбор автора из показанного списка: «Вадим», «@ixVadim», «Юля».
  *  Фраза с посторонними словами автором не считается. */
 function resolveAuthorFromAuthorList(term: string, authors: Array<{ name: string; userId: string; count: number }>): { name: string; userId: string; count: number } | null {
@@ -1458,6 +1464,7 @@ async function handleMusicListFollowUp(
     return true
   }
   const sent = await sendMusicAudio(token, chatId, threadId, track, replyTo)
+  if (sent) await rememberTrackAuthor(db, chatId, track)
   if (!sent) await sendMessage(token, chatId, 'Не смогла отправить трек — Telegram не принял файл. Попробуй другой номер.', replyTo)
   return true
 }
@@ -1580,7 +1587,8 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
       await sendMessage(token, chatId, 'В каталоге пока нет треков — пришли их в музыкальный топик, и я запомню.', replyTo)
       return true
     }
-    await sendMusicAudio(token, chatId, threadId, rows[Math.floor(Math.random() * rows.length)], replyTo)
+    const randomTrack = rows[Math.floor(Math.random() * rows.length)]
+    if (await sendMusicAudio(token, chatId, threadId, randomTrack, replyTo)) await rememberTrackAuthor(db, chatId, randomTrack)
     return true
   }
   const term = ask.term
@@ -1599,6 +1607,7 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
   }
   if (ranked.length === 1) {
     const sent = await sendMusicAudio(token, chatId, threadId, ranked[0], replyTo)
+    if (sent) await rememberTrackAuthor(db, chatId, ranked[0])
     if (!sent) {
       await sendMessage(token, chatId, 'Не смогла отправить трек — Telegram не принял файл. Попробуй другой запрос.', replyTo)
     }
@@ -1962,7 +1971,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       await sendMessage(token, chatId, 'В каталоге пока нет треков — пришли их в музыкальный топик, и я запомню.', isPrivate ? undefined : msg.message_id)
       return
     }
-    await sendMusicAudio(token, chatId, requestThread, rows[Math.floor(Math.random() * rows.length)], isPrivate ? undefined : msg.message_id)
+    const randomTrack = rows[Math.floor(Math.random() * rows.length)]
+    if (await sendMusicAudio(token, chatId, requestThread, randomTrack, isPrivate ? undefined : msg.message_id)) await rememberTrackAuthor(db, chatId, randomTrack)
     return
   }
 
@@ -2175,17 +2185,20 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   // Просьба выдать трек из каталога — до поиска и LLM, без токенов модели.
   // Отвечаем в тот же чат и ту же ветку, откуда пришёл запрос.
+  // Разбираем местоимение один раз: оно нужно и для проверки доступа, и для выдачи.
+  const pronounAsk = !isMedia && !isVoice && command ? parseMusicPronounQuery(command) : null
   if (!isMedia && !isVoice && command) {
     if (!musicAccessAllowed) {
       const listAction = parseMusicListAction(command)
       const listPick = parseMusicListPick(command)
-      const pronounAsk = parseMusicPronounQuery(command)
       const listState = (listAction || listPick !== null) ? await loadMusicListState(db, chatId) : null
-      // Номер после списка авторов — тоже запрос к каталогу, проверка доступа нужна.
-      const deniedAuthorPick = (await loadMusicAuthorListState(db, chatId)) ? parseMusicAuthorListPick(command) : null
+      // Номер после списка авторов — тоже запрос к каталогу: состояние читаем
+      // только когда в сообщении вообще есть номер-выбор, а не на каждую реплику.
+      const authorPickNum = listAction || listPick !== null ? null : parseMusicAuthorListPick(command)
+      const deniedAuthorPick = authorPickNum !== null && Boolean(await loadMusicAuthorListState(db, chatId))
       const musicAttempt = isMusicRequest(command)
         || !!pronounAsk
-        || deniedAuthorPick !== null
+        || deniedAuthorPick
         || (!!listState && (!!listAction || listPick !== null))
         || await hasMusicNoResult(db, chatId, command)
       if (musicAttempt) {
@@ -2226,7 +2239,6 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       // Просьба о треках местоимением: «дай его треки», «покажи её песни».
       // Подставляем последнего активного автора из контекста чата и идём в D1
       // напрямую, чтобы модель не придумывала, что треков нет.
-      const pronounAsk = parseMusicPronounQuery(command)
       if (pronounAsk) {
         const lastAuthor = await loadMusicLastAuthor(db, chatId)
         if (!lastAuthor) {

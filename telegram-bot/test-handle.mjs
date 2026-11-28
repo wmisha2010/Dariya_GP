@@ -1566,6 +1566,21 @@ console.log('\n── handleMessage: список авторов и выбор �
     /Чьи треки/.test(staleAuth) && sentAudio.length === staleAuthAudio && llmSystems.length === pronounLlm)
   check('music authors: запросы с местоимением не ушли в LLM', llmSystems.length === pronounLlm)
 
+  // Отдельный трек тоже делает своего автора активным: «дай его треки» сразу после него.
+  addTrack(11, 'audio-solo', 'Уникальный Соло', '7005', '[TG: Korsow (@korsow)]')
+  const soloAudio = sentAudio.length
+  await send('Даша, скинь трек Уникальный Соло', { message_id: 7021 })
+  check('music authors: отдельный трек отправлен',
+    sentAudio.slice(soloAudio).some((p) => p.audio === 'audio-solo'))
+  const soloLast = JSON.parse(db.settings.get(`music_author_last:${musicChat}`) || 'null')
+  check('music authors: автор отдельного трека запомнен',
+    soloLast?.name === 'Korsow (@korsow)' && String(soloLast?.userId) === '7005')
+  const afterSoloAudio = sentAudio.length
+  await send('Даша, дай его треки', { message_id: 7022 })
+  check('music authors: «дай его треки» сразу после отдельного трека',
+    sentAudio.slice(afterSoloAudio).length > 0
+      && sentAudio.slice(afterSoloAudio).every((p) => /^audio-korsow-|^audio-solo$/.test(String(p.audio))))
+
   // Без активного списка числа — обычная болтовня, а не выбор.
   db.settings.delete(stateKey)
   db.settings.delete(`music_list:${musicChat}`)
