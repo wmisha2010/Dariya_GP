@@ -162,7 +162,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.12 (brain v3.92)'
+const VERSION = 'v0.6.13 (brain v3.93)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1079,20 +1079,53 @@ function collectMusicAuthorUserIds(rows: any[], term: string): string[] {
   const t = String(term || '').trim()
   if (!t.startsWith('@')) return []
   const ids = new Set<string>()
+  const targetNick = t.replace(/^@/, '').toLowerCase()
   for (const track of Array.isArray(rows) ? rows : []) {
     if (!musicAuthorDirectHit(track, t)) continue
     const uid = String(track?.shared_by_user_id || '').trim()
     const sharedBy = String(track?.shared_by || '').trim().toLowerCase()
     if (!uid || sharedBy === 'deleted account' || uid.toLowerCase() === 'deleted account') continue
+    // Расширяем каталог загрузчика только если сам shared_by содержит искомый ник
+    // (с @ или без) либо в нём вообще нет другого @username. Иначе это чужой
+    // загрузчик, у которого целевой ник встретился лишь в названии/исполнителе.
+    const sharedByHasTarget = sharedBy.includes(t.toLowerCase()) || sharedBy.includes(targetNick)
+    const sharedByHasAt = sharedBy.includes('@')
+    if (!sharedByHasTarget && sharedByHasAt) continue
     ids.add(uid)
   }
   return [...ids]
 }
 
+function filterMusicAuthorTracks(tracks: any[], term: string, allowedIds: string[] = []): any[] {
+  const t = String(term || '').trim().toLowerCase()
+  if (!t.startsWith('@')) return Array.isArray(tracks) ? tracks : []
+  const targetNick = t.replace(/^@/, '')
+  const allowed = new Set((Array.isArray(allowedIds) ? allowedIds : []).map((x) => String(x || '').trim()).filter(Boolean))
+  return (Array.isArray(tracks) ? tracks : []).filter((track) => {
+    const uid = String(track?.shared_by_user_id || '').trim()
+    if (uid && allowed.has(uid)) return true
+    const sharedBy = String(track?.shared_by || '').trim().toLowerCase()
+    const hasTarget = sharedBy.includes(t) || sharedBy.includes(targetNick)
+    const hasAt = sharedBy.includes('@')
+    // Чужие загрузчики, у которых целевой ник встретился только в
+    // названии/исполнителе, не показываем как треки автора.
+    return hasTarget || !hasAt
+  })
+}
+
 function expandMusicAuthorRows(rows: any[], term: string): any[] {
   const t = String(term || '').trim()
   if (!t.startsWith('@')) return Array.isArray(rows) ? rows : []
-  const direct = (Array.isArray(rows) ? rows : []).filter((track) => musicAuthorDirectHit(track, t))
+  const direct = (Array.isArray(rows) ? rows : []).filter((track) => {
+    if (!musicAuthorDirectHit(track, t)) return false
+    const sharedBy = String(track?.shared_by || '').trim().toLowerCase()
+    const targetNick = t.replace(/^@/, '').toLowerCase()
+    const sharedByHasTarget = sharedBy.includes(t.toLowerCase()) || sharedBy.includes(targetNick)
+    const sharedByHasAt = sharedBy.includes('@')
+    // Треки чужого загрузчика (например @vero_amico), где целевой ник
+    // встретился только в названии/исполнителе, не считаем треками автора.
+    return sharedByHasTarget || !sharedByHasAt
+  })
   const ids = new Set(collectMusicAuthorUserIds(rows, t))
   const expanded = ids.size
     ? (Array.isArray(rows) ? rows : []).filter((track) => ids.has(String(track?.shared_by_user_id || '').trim()))
@@ -1293,7 +1326,7 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const participantIds = ownerAlias && env?.OWNER_USER_ID
       ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
       : [...atIds, ...matchingParticipantIds(participants, term)]
-    const candidates = term ? rankMusicByAuthor(expandedRows, term, participantIds) : rows
+    const candidates = term ? filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds) : rows
     if (term && !candidates.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
       return true
@@ -1342,7 +1375,7 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const participantIds = ownerAlias && env?.OWNER_USER_ID
       ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
       : [...atIds, ...matchingParticipantIds(participants, term)]
-    const ranked = rankMusicByAuthor(expandedRows, term, participantIds)
+    const ranked = filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds)
     if (!ranked.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
       return true
@@ -1781,7 +1814,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const participantIds = ownerAlias && env?.OWNER_USER_ID
       ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
       : [...atIds, ...matchingParticipantIds(participants, term)]
-    const ranked = rankMusicByAuthor(expandedRows, term, participantIds)
+    const ranked = filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds)
     if (!ranked.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, isPrivate ? undefined : msg.message_id)
       return
