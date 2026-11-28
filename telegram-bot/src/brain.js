@@ -694,7 +694,7 @@ const PRICE_BUY_RE = new RegExp([
   // «подешевле»/«дешевле»: приставка «по» не должна выключать ценовой разбор
   `${WB_L}(?:(?:по)?дешев|недорог|бюджетн)[а-яё]*${WB_R}`,
   // «до 2000 рублей», «за 500 ₽», «under $500» — бюджет уже назван, это цена
-  `${WB_L}\\d[\\d\\s]*(?:₽|руб[а-яё]*|р\\.|₸|тенге|₴|гривн[а-яё]*|\\$|доллар[а-яё]*|€|евро|£|фунт[а-яё]*|₺|лир[а-яё]*)${WB_R}`,
+  `${WB_L}\\d[\\d\\s]*(?:₽|руб[а-яё]*|р\\.|₸|тенге|₴|гривн[а-яё]*|\\$|доллар[а-яё]*|€|евро|£|фунт(?:[аыуе]|ов)?|₺|лир(?:[аыуе]|ах|ами|ов)?)${WB_R}`,
   `${WB_L}(?:купить|купите|куплю|купим|покупать|покупаю|покупк[а-яё]*|заказать|курить|курит)${WB_R}`,
   `${WB_L}(?:цен[аыу]?|стоимост[а-яё]*)${WB_R}`,
   `${WB_L}сколько[ ]+сто(?:ит|ят)${WB_R}`,
@@ -801,7 +801,8 @@ const PRICE_MARKET_WORDS_RE = /(?:^|\s)(?:на|в|во|с)?\s*(?:вайлдбе�
 
 const PRICE_NOISE_RE = new RegExp([
   `${WB_L}(?:где|сколько|стоит|стоят|сам(?:ый|ая|ое|ые|ого|ой|ую)|подешевле|сейчас|и|он|она|они)${WB_R}`,
-  `${WB_L}(?:цена|цены|цену|стоимост[а-яё]*|руб|рублей|рубля|рублях|₽|₸|тенге|₴|гривн[а-яё]*|€|евро|\\$|доллар[а-яё]*|£|фунт[а-яё]*|₺|лир[а-яё]*)${WB_R}`,
+  // Валюты — целыми словами: «лир» в «лирике» и «фунт» в «фундуке» — не цены
+  `${WB_L}(?:цена|цены|цену|стоимост[а-яё]*|рубл[а-яё]*|руб|₽|₸|тенге|₴|гривн[а-яё]*|€|евро|\\$|доллар[а-яё]*|£|фунт(?:[аыуе]|ов)?|₺|лир(?:[аыуе]|ах|ами|ов)?)${WB_R}`,
 ].join('|'), 'gi')
 
 /** Слова новости/свежести — не тема, а формат запроса */
@@ -938,19 +939,9 @@ export function buildSearchQuery(command, opts = {}) {
     const region = detectPriceCountry(clean, { userCountry: opts?.userCountry })
     const parts = [tidyQuery(essence) || 'купить товар']
     if (region && region !== 'RU') {
-      const info = priceRegionInfo(region)
-      if (info) {
-        // Местное слово «цена» лучше собирает карточки с ценниками: на русское
-        // «цена» англоязычные площадки отдают статьи и категории без цен
-        parts.push(info.priceWord || 'цена')
-        if (info.country) parts.push(info.country)
-        if (info.currencyWord) parts.push(info.currencyWord)
-        // site: по местным площадкам — без него выдача забивается статьями
-        // «как выбрать» и чужими магазинами без цен. Один-два домена: больше
-        // поисковику тяжело, а карточек и так хватает.
-        const sites = priceSitesFor(region).slice(0, 3)
-        if (sites.length && !/site:/i.test(clean)) parts.push(sites.map((s) => `site:${s}`).join(' OR '))
-      }
+      // Хвост регионального запроса; site: собеседник мог задать сам
+      const tail = priceRegionParts(region)
+      parts.push(...(/site:/i.test(clean) ? tail.filter((p) => !p.startsWith('site:')) : tail))
     } else if (opts?.noCurrencyMarker || isSubscriptionQuery(clean)) {
       // Тарифы иностранного сервиса: «руб» уводит выдачу в чужие цены
       parts.push('цена')
@@ -2574,8 +2565,7 @@ export function rankSearchResults(results, query, opts = {}) {
   const priceAsk = isPriceQuery(query)
   // Зеркала WB/Ozon с чужой валютой режем только для РФ-запроса: в Казахстане
   // wildberries.kz и ozon.kz — свои, легитимные площадки
-  const priceRegion = priceAsk ? detectPriceCountry(query) : ''
-  const dropMirrors = priceAsk && (!priceRegion || priceRegion === 'RU')
+  const dropMirrors = priceAsk && detectPriceCountry(query) === 'RU'
   const live = results.filter((r) => !BROKEN_PAGE_RE.test(String(r?.snippet || '')) &&
     !(dropMirrors && MIRROR_RE.test(String(r?.url || ''))))
   if (live.length && live.length < results.length) results = live
@@ -4154,52 +4144,51 @@ export function purchaseSearchSeed(command, prevUserTexts = [], prevAssistant = 
   const parts = [product]
   if (attr) parts.push(attr)
   if (market) parts.push(market)
-  parts.push('цена')
-  // Локальные цены/маркетплейсы других стран: добавляем регион, валюту и
-  // характерные площадки, чтобы поиск отдавал местную выдачу, а не только РФ.
+  // Своя страна — регион, валюта и местные площадки, а не только РФ
   const region = detectPriceCountry([t, ...(Array.isArray(prevUserTexts) ? prevUserTexts : [])], { userCountry: opts?.userCountry })
-  if (region && region !== 'RU') {
-    const info = priceRegionInfo(region)
-    if (info) {
-      if (info.priceWord) parts.push(info.priceWord)
-      if (info.country) parts.push(info.country)
-      if (info.currencyWord) parts.push(info.currencyWord)
-      const sites = priceSitesFor(region).slice(0, 3)
-      if (sites.length) parts.push(sites.map((s) => `site:${s}`).join(' OR '))
-    }
-  }
+  parts.push(...(region && region !== 'RU' ? priceRegionParts(region) : ['цена']))
   return tidyQuery(parts.join(' '))
 }
 
 // ── Локальные цены/маркетплейсы по странам ───────────────────────────────
+// sites — магазины региона (идут в ценовой запрос как site:), priceWord —
+// местное слово «цена»: на русское англоязычные площадки отдают статьи
+// без ценников.
 export const PRICE_REGIONS = {
-  RU: { country: 'Россия', currency: '₽', currencyWord: 'руб', currencyCode: 'RUB', marketplaces: ['Wildberries', 'Ozon', 'Яндекс.Маркет', 'Avito'], sites: ['ozon.ru', 'wildberries.ru', 'market.yandex.ru', 'avito.ru'] },
-  KZ: { country: 'Казахстан', currency: '₸', currencyWord: 'тенге', currencyCode: 'KZT', marketplaces: ['Kaspi', 'Wildberries', 'Ozon', 'Technodom'], sites: ['kaspi.kz', 'wildberries.kz', 'ozon.kz', 'technodom.kz'] },
-  BY: { country: 'Беларусь', currency: 'BYN', currencyWord: 'BYN', currencyCode: 'BYN', marketplaces: ['Onliner', '21vek', 'Wildberries', 'Ozon'], sites: ['onliner.by', '21vek.by', 'wildberries.by', 'ozon.by'] },
-  UA: { country: 'Украина', currency: '₴', currencyWord: 'гривна', currencyCode: 'UAH', marketplaces: ['Rozetka', 'Prom', 'OLX'], sites: ['rozetka.com.ua', 'prom.ua', 'olx.ua'] },
-  UZ: { country: 'Узбекистан', currency: 'сум', currencyWord: 'сум', currencyCode: 'UZS', marketplaces: ['Uzum', 'OLX'], sites: ['uzum.uz', 'olx.uz'] },
-  KG: { country: 'Кыргызстан', currency: 'сом', currencyWord: 'сом', currencyCode: 'KGS', marketplaces: ['Wildberries', 'OLX'], sites: ['wildberries.kg', 'olx.kg'] },
-  AM: { country: 'Армения', currency: 'драм', currencyWord: 'драм', currencyCode: 'AMD', marketplaces: ['Wildberries', 'OLX'], sites: ['wildberries.am', 'olx.am'] },
-  GE: { country: 'Грузия', currency: 'лари', currencyWord: 'лари', currencyCode: 'GEL', marketplaces: ['Wildberries', 'MyMarket'], sites: ['wildberries.ge', 'mymarket.ge'] },
-  DE: { country: 'Германия', currency: '€', currencyWord: 'евро', currencyCode: 'EUR', priceWord: 'Preis', marketplaces: ['Amazon', 'MediaMarkt', 'Saturn', 'Otto'], sites: ['amazon.de', 'mediamarkt.de', 'otto.de', 'idealo.de'] },
-  FR: { country: 'Франция', currency: '€', currencyWord: 'евро', currencyCode: 'EUR', priceWord: 'prix', marketplaces: ['Amazon', 'Cdiscount', 'Fnac'], sites: ['amazon.fr', 'cdiscount.com', 'fnac.com'] },
-  IT: { country: 'Италия', currency: '€', currencyWord: 'евро', currencyCode: 'EUR', priceWord: 'prezzo', marketplaces: ['Amazon', 'Unieuro', 'MediaWorld'], sites: ['amazon.it', 'unieuro.it', 'mediaworld.it'] },
-  ES: { country: 'Испания', currency: '€', currencyWord: 'евро', currencyCode: 'EUR', priceWord: 'precio', marketplaces: ['Amazon', 'PcComponentes', 'El Corte Inglés'], sites: ['amazon.es', 'pccomponentes.com', 'elcorteingles.es'] },
-  NL: { country: 'Нидерланды', currency: '€', currencyWord: 'евро', currencyCode: 'EUR', priceWord: 'prijs', marketplaces: ['Bol.com', 'Coolblue', 'Amazon'], sites: ['bol.com', 'coolblue.nl', 'amazon.nl'] },
-  PL: { country: 'Польша', currency: 'zł', currencyWord: 'злотый', currencyCode: 'PLN', priceWord: 'cena', marketplaces: ['Allegro', 'Media Expert', 'Amazon'], sites: ['allegro.pl', 'mediaexpert.pl', 'amazon.pl'] },
-  UK: { country: 'Великобритания', currency: '£', currencyWord: 'фунт', currencyCode: 'GBP', priceWord: 'price', marketplaces: ['Amazon', 'Argos', 'Currys'], sites: ['amazon.co.uk', 'argos.co.uk', 'currys.co.uk'] },
-  EU: { country: 'Европа', currency: '€', currencyWord: 'евро', currencyCode: 'EUR', priceWord: 'Preis', marketplaces: ['Amazon', 'MediaMarkt', 'Idealo'], sites: ['amazon.de', 'bol.com', 'allegro.pl', 'idealo.de'] },
+  RU: { country: 'Россия', currency: '₽', currencyWord: 'руб', sites: ['ozon.ru', 'wildberries.ru', 'market.yandex.ru', 'avito.ru'] },
+  KZ: { country: 'Казахстан', currency: '₸', currencyWord: 'тенге', sites: ['kaspi.kz', 'wildberries.kz', 'ozon.kz', 'technodom.kz'] },
+  BY: { country: 'Беларусь', currency: 'BYN', currencyWord: 'BYN', sites: ['onliner.by', '21vek.by', 'wildberries.by', 'ozon.by'] },
+  UA: { country: 'Украина', currency: '₴', currencyWord: 'гривна', sites: ['rozetka.com.ua', 'prom.ua', 'olx.ua'] },
+  UZ: { country: 'Узбекистан', currency: 'сум', currencyWord: 'сум', sites: ['uzum.uz', 'olx.uz'] },
+  KG: { country: 'Кыргызстан', currency: 'сом', currencyWord: 'сом', sites: ['wildberries.kg', 'olx.kg'] },
+  AM: { country: 'Армения', currency: 'драм', currencyWord: 'драм', sites: ['wildberries.am', 'olx.am'] },
+  GE: { country: 'Грузия', currency: 'лари', currencyWord: 'лари', sites: ['wildberries.ge', 'mymarket.ge'] },
+  DE: { country: 'Германия', currency: '€', currencyWord: 'евро', priceWord: 'Preis', sites: ['amazon.de', 'mediamarkt.de', 'otto.de', 'idealo.de'] },
+  FR: { country: 'Франция', currency: '€', currencyWord: 'евро', priceWord: 'prix', sites: ['amazon.fr', 'cdiscount.com', 'fnac.com'] },
+  IT: { country: 'Италия', currency: '€', currencyWord: 'евро', priceWord: 'prezzo', sites: ['amazon.it', 'unieuro.it', 'mediaworld.it'] },
+  ES: { country: 'Испания', currency: '€', currencyWord: 'евро', priceWord: 'precio', sites: ['amazon.es', 'pccomponentes.com', 'elcorteingles.es'] },
+  NL: { country: 'Нидерланды', currency: '€', currencyWord: 'евро', priceWord: 'prijs', sites: ['bol.com', 'coolblue.nl', 'amazon.nl'] },
+  PL: { country: 'Польша', currency: 'zł', currencyWord: 'злотый', priceWord: 'cena', sites: ['allegro.pl', 'mediaexpert.pl', 'amazon.pl'] },
+  UK: { country: 'Великобритания', currency: '£', currencyWord: 'фунт', priceWord: 'price', sites: ['amazon.co.uk', 'argos.co.uk', 'currys.co.uk'] },
+  EU: { country: 'Европа', currency: '€', currencyWord: 'евро', priceWord: 'Preis', sites: ['amazon.de', 'bol.com', 'allegro.pl', 'idealo.de'] },
   // Amazon в США отдаёт страницы без цен в сниппете — Best Buy и Walmart первыми
-  US: { country: 'США', currency: '$', currencyWord: 'доллар', currencyCode: 'USD', priceWord: 'price', marketplaces: ['Best Buy', 'Walmart', 'Amazon', 'Newegg'], sites: ['bestbuy.com', 'walmart.com', 'amazon.com', 'newegg.com'] },
-  CA: { country: 'Канада', currency: 'C$', currencyWord: 'канадский доллар', currencyCode: 'CAD', priceWord: 'price', marketplaces: ['Best Buy', 'Walmart', 'Amazon'], sites: ['bestbuy.ca', 'walmart.ca', 'amazon.ca'] },
-  TR: { country: 'Турция', currency: '₺', currencyWord: 'лира', currencyCode: 'TRY', priceWord: 'fiyat', marketplaces: ['Trendyol', 'Hepsiburada', 'N11'], sites: ['trendyol.com', 'hepsiburada.com', 'n11.com'] },
-  MX: { country: 'Мексика', currency: 'MXN', currencyWord: 'песо', currencyCode: 'MXN', priceWord: 'precio', marketplaces: ['Mercado Libre', 'Amazon', 'Liverpool'], sites: ['mercadolibre.com.mx', 'amazon.com.mx', 'liverpool.com.mx'] },
-  LATAM: { country: 'Латинская Америка', currency: '$', currencyWord: 'доллар', currencyCode: 'USD', priceWord: 'precio', marketplaces: ['Mercado Libre', 'Amazon'], sites: ['mercadolibre.com', 'amazon.com'] },
+  US: { country: 'США', currency: '$', currencyWord: 'доллар', priceWord: 'price', sites: ['bestbuy.com', 'walmart.com', 'amazon.com', 'newegg.com'] },
+  CA: { country: 'Канада', currency: 'C$', currencyWord: 'канадский доллар', priceWord: 'price', sites: ['bestbuy.ca', 'walmart.ca', 'amazon.ca'] },
+  TR: { country: 'Турция', currency: '₺', currencyWord: 'лира', priceWord: 'fiyat', sites: ['trendyol.com', 'hepsiburada.com', 'n11.com'] },
+  MX: { country: 'Мексика', currency: 'MXN', currencyWord: 'песо', priceWord: 'precio', sites: ['mercadolibre.com.mx', 'amazon.com.mx', 'liverpool.com.mx'] },
+  LATAM: { country: 'Латинская Америка', currency: '$', currencyWord: 'доллар', priceWord: 'precio', sites: ['mercadolibre.com', 'amazon.com'] },
 }
 
-/** Домены магазинов региона — для site:-фильтра в ценовом запросе. */
-export function priceSitesFor(code) {
-  return [...((priceRegionInfo(code)?.sites) || [])]
+/** Хвост ценового запроса по региону: слово «цена», страна, валюта, площадки */
+function priceRegionParts(region) {
+  const info = priceRegionInfo(region)
+  if (!info) return []
+  const parts = [info.priceWord || 'цена']
+  if (info.country) parts.push(info.country)
+  if (info.currencyWord) parts.push(info.currencyWord)
+  const sites = (info.sites || []).slice(0, 3)
+  if (sites.length) parts.push(sites.map((s) => `site:${s}`).join(' OR '))
+  return parts
 }
 
 /** Все домены магазинов из таблицы регионов — для приоритета карточек в выдаче. */
@@ -4224,17 +4213,19 @@ export function priceRegionInfo(code) {
 export function countryFromText(s) {
   const t = String(s || '').toLowerCase()
   if (!t) return ''
+  // Формы стран и валют — целыми словами: «англи» в «английский словарь»,
+  // «лир» в «лирике», «грузи» в «загрузи фото» — это не страна и не валюта
   if (/казахстан|алматы|астана|тенге|₸|kaspi|каспи|technodom|технодом/i.test(t)) return 'KZ'
   if (/беларус|белорус|минск|\bbyn\b|\bbyr\b|onliner|21vek|21\s*век/i.test(t)) return 'BY'
-  if (/украин|киеве?|київ|киев|харьков|одесс|львов|гривн|₴|\buah\b|rozetka|розетка|prom\.ua|olx\.ua/i.test(t)) return 'UA'
+  if (/украин|киев|київ|харьков|одесс|львов|гривн|₴|\buah\b|rozetka|розетка|prom\.ua|olx\.ua/i.test(t)) return 'UA'
   if (/узбекистан|ташкент|самарканд|узбек|\buzs\b|uzum|узум|olx\.uz/i.test(t)) return 'UZ'
   if (/кыргыз|киргиз|бишкек|\bkgs\b|olx\.kg/i.test(t)) return 'KG'
-  if (/армени|ереван|\bamd\b|драм/i.test(t)) return 'AM'
-  if (/грузи|тбилиси|батуми|\bgel\b|лари/i.test(t)) return 'GE'
-  if (/турци|стамбул|анкар|антали|лир|₺|\btry\b|trendyol|трендиол|hepsiburada/i.test(t)) return 'TR'
-  if (/великобритани|британ|англи|лондон|\bgbp\b|фунт|£|amazon\.co\.uk|argos|currys/i.test(t)) return 'UK'
-  if (/франци|париж|лион|марсел|amazon\.fr|cdiscount|fnac/i.test(t)) return 'FR'
-  if (/итали|рим|милан|турин|amazon\.it|unieuro|mediaworld/i.test(t)) return 'IT'
+  if (/армени|армянск|ереван|\bamd\b/i.test(t)) return 'AM'
+  if (/(?<![а-яё])грузи[яию](?![а-яё])|тбилиси|батуми|\bgel\b|лари/i.test(t)) return 'GE'
+  if (/турци|стамбул|анкар|антали|(?<![а-яё])лир(?:[аыуе]|ах|ами|ов)?(?![а-яё])|₺|\btry\b|trendyol|трендиол|hepsiburada/i.test(t)) return 'TR'
+  if (/(?<![а-яё])англи[яию](?![а-яё])|англичан|великобритани|британ|лондон|\bgbp\b|фунт(?:[аыуе]|ов)?|£|amazon\.co\.uk|argos|currys/i.test(t)) return 'UK'
+  if (/франци|париж|(?<![а-яё])лион[еу]?(?![а-яё])|марсел|amazon\.fr|cdiscount|fnac/i.test(t)) return 'FR'
+  if (/итали[яию]|итальян|(?<![а-яё])рим[еу]?(?![а-яё])|милан|турин|amazon\.it|unieuro|mediaworld/i.test(t)) return 'IT'
   if (/испани|мадрид|барселон|amazon\.es|pccomponentes|el\s*corte/i.test(t)) return 'ES'
   if (/нидерланд|голланд|амстердам|гаага|bol\.com|coolblue/i.test(t)) return 'NL'
   if (/польш|варшав|краков|гдан|zł|злот|allegro|mediaexpert|amazon\.pl/i.test(t)) return 'PL'
@@ -4244,10 +4235,9 @@ export function countryFromText(s) {
   if (/германи|берлин|мюнхен|франкфурт|ганновер|mediamarkt|media\s*markt|saturn|otto\.de|idealo|amazon\.de/i.test(t)) return 'DE'
   if (/европ|\beu\b|евро/i.test(t)) return 'EU'
   if (/латинск.*америк|латам/i.test(t)) return 'LATAM'
-  if (/россия|москва|петербург|санкт|руб|₽|wildberries|озон|\bozon\b|яндекс\.маркет|авито/i.test(t)) return 'RU'
+  if (/россия|москва|петербург|санкт|руб(?:л[а-яё]*|(?![а-яё]))|₽|wildberries|озон|\bozon\b|яндекс\.маркет|авито/i.test(t)) return 'RU'
+  // Голое «Amazon» без домена — чаще всего США
   if (/amazon/i.test(t)) return 'US'
-  if (/mercado\s*libre/i.test(t)) return 'MX'
-  if (/kaspi|каспи/i.test(t)) return 'KZ'
   return ''
 }
 

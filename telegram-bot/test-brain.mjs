@@ -2578,6 +2578,38 @@ console.log('\n── Поиск: когда идти в интернет ──
     const rMem = buildSearchQuery('ноутбук', { userCountry: 'KZ' })
     // ноутбук не цена-запрос -> не добавляет регион; просто не падает
     check('purchase region: не-цена не падает', typeof rMem === 'string')
+    // Ложные срабатывания: подстроки в обычных словах не должны уводить регион
+    check('region: «английский словарь» — не UK', countryFromText('английский словарь') === '')
+    check('region: «по-английски» — не UK', countryFromText('ответь по-английски') === '')
+    check('region: «лирика» — не TR', countryFromText('сборник лирики') === '')
+    check('region: «драма» — не AM', countryFromText('драма на вечер') === '')
+    check('region: «загрузи фото» — не GE', countryFromText('загрузи фото в чат') === '')
+    check('region: «пример» — не IT', countryFromText('пример расчёта') === '')
+    check('region: «миллион» — не FR', countryFromText('миллион рублей') !== 'FR')
+    check('region: «новая рубрика» — не RU по «руб»', countryFromText('новая рубрика') === '')
+    check('region: «фундук» — не UK', countryFromText('купить фундук') === '')
+    // Настоящие указания страны/валюты — по-прежнему работают
+    check('region: «в Англии» -> UK', countryFromText('цена в Англии') === 'UK')
+    check('region: «турецкие лиры» -> TR', countryFromText('турецкие лиры') === 'TR')
+    check('region: «цена в лирах» -> TR', countryFromText('цена в лирах') === 'TR')
+    check('region: «армянский драм» -> AM', countryFromText('армянский драм') === 'AM')
+    check('region: «в Грузии» -> GE', countryFromText('телефон в Грузии') === 'GE')
+    check('region: «в Риме» -> IT', countryFromText('отель в Риме') === 'IT')
+    check('region: «в Лионе» -> FR', countryFromText('отель в Лионе') === 'FR')
+    check('region: «500 руб» -> RU', countryFromText('сковорода 500 руб') === 'RU')
+    check('region: «рублей» -> RU', countryFromText('сковорода за 500 рублей') === 'RU')
+    check('цена: «купить английский словарь» — РФ-площадки',
+      /site:ozon\.ru/.test(buildSearchQuery('купить английский словарь')))
+    check('цена: «купить сборник лирики» — РФ-площадки',
+      /site:ozon\.ru/.test(buildSearchQuery('купить сборник лирики')))
+    check('цена: товар «лирика» не съеден как валюта',
+      /лирик/.test(buildSearchQuery('купить сборник лирики')))
+    check('цена: товар «фундук» не съеден как валюта',
+      /фундук/.test(buildSearchQuery('купить фундук')))
+    check('цена: «купить книгу про драму» — РФ-площадки',
+      /site:ozon\.ru/.test(buildSearchQuery('купить книгу про драму')))
+    check('цена: «купить телефон в Грузии» — грузинские площадки',
+      /site:wildberries\.ge/.test(buildSearchQuery('купить телефон в Грузии')))
     check('region info: KZ валюта', priceRegionInfo('KZ').currency === '₸')
     check('region info: DE валюта', priceRegionInfo('DE').currency === '€')
   }
