@@ -1024,6 +1024,26 @@ console.log('\n── handleMessage: доступ к музыкальному к
   check('music access: kicked получает отказ',
     sentMessages.slice(kickedMsg).length === 1 && sentMessages[kickedMsg] === deny)
 
+  // Выбор автора по номеру и по местоимению — тоже под проверкой доступа.
+  db.settings.set('music_authors:8201', JSON.stringify({
+    authors: [{ name: 'Секретный участник', userId: '9999', count: 1 }],
+    message_id: 99,
+    saved_at: Date.now(),
+  }))
+  db.settings.set('music_author_last:8201', JSON.stringify({
+    name: 'Секретный участник', userId: '9999', saved_at: Date.now(),
+  }))
+  const pickDenyMsg = sentMessages.length
+  const pickDenyAudio = sentAudio.length
+  const pickDenyLlm = llmSystems.length
+  await handleMessage(pm(8201, '2', 5209), accessEnv, ctx)
+  await handleMessage(pm(8201, 'дай его треки', 5210), accessEnv, ctx)
+  check('music access: выбор по номеру и местоимению закрыт для left',
+    sentMessages.slice(pickDenyMsg).length === 2
+      && sentMessages.slice(pickDenyMsg).every((t) => t === deny)
+      && sentAudio.length === pickDenyAudio
+      && llmSystems.length === pickDenyLlm)
+
   chatMemberStatuses.set('8203', 'error')
   const errorMsg = sentMessages.length
   await handleMessage(pm(8203, 'Дарья, найди трек Варежка', 5206), accessEnv, ctx)
@@ -1505,6 +1525,46 @@ console.log('\n── handleMessage: список авторов и выбор �
   }), env2, ctx)
   check('music authors: реплай на список + имя — выбор автора',
     sentAudio.slice(replyAudio).some((p) => p.audio === 'audio-yulya-a'))
+
+  // Местоимения: последний активный автор запоминается, «дай его треки» идёт в D1.
+  const pronounLlm = llmSystems.length
+  const pronounAudio = sentAudio.length
+  const pronounFirstMsg = sentMessages.length
+  await send('Даша, треки @ixVadim', { message_id: 7016 })
+  const lastAuthorState = JSON.parse(db.settings.get(`music_author_last:${musicChat}`) || 'null')
+  check('music authors: автор запомнен для местоимений',
+    lastAuthorState?.name === 'Вадим (@ixVadim)' && String(lastAuthorState?.userId) === '7003'
+      && sentMessages.slice(pronounFirstMsg).length > 0)
+
+  const hisAudio = sentAudio.length
+  await send('Даша, дай его треки', { message_id: 7017 })
+  check('music authors: «дай его треки» — треки последнего автора',
+    sentAudio.slice(hisAudio).length > 0
+      && sentAudio.slice(hisAudio).every((p) => /^audio-vadim-/.test(String(p.audio))))
+
+  const hisListMsg = sentMessages.length
+  await send('Даша, список его треков', { message_id: 7018 })
+  const hisList = sentMessages.slice(hisListMsg).join('\n')
+  check('music authors: «список его треков» — список последнего автора',
+    /Треки автора/.test(hisList) && /Вадим раз/.test(hisList) && !/Мамайка/.test(hisList))
+
+  const herStatsMsg = sentMessages.length
+  await send('Даша, сколько у него треков', { message_id: 7019 })
+  const herStats = sentMessages.slice(herStatsMsg).join('\n')
+  check('music authors: «сколько у него треков» — статистика автора',
+    /в каталоге 2 трека/.test(herStats) && !/Мамайка/.test(herStats))
+
+  // Контекст живёт 5–10 минут: просроченный автор больше не подставляется.
+  db.settings.set(`music_author_last:${musicChat}`, JSON.stringify({
+    name: 'Вадим (@ixVadim)', userId: '7003', saved_at: Date.now() - 9 * 60 * 1000,
+  }))
+  const staleAuthAudio = sentAudio.length
+  const staleAuthMsg = sentMessages.length
+  await send('Даша, покажи её песни', { message_id: 7020 })
+  const staleAuth = sentMessages.slice(staleAuthMsg).join('\n')
+  check('music authors: просроченный автор — просит уточнить имя',
+    /Чьи треки/.test(staleAuth) && sentAudio.length === staleAuthAudio && llmSystems.length === pronounLlm)
+  check('music authors: запросы с местоимением не ушли в LLM', llmSystems.length === pronounLlm)
 
   // Без активного списка числа — обычная болтовня, а не выбор.
   db.settings.delete(stateKey)

@@ -104,6 +104,7 @@ import {
   parseMusicListAction,
   parseMusicListPick,
   parseMusicAuthorListPick,
+  parseMusicPronounQuery,
   rankMusicTracks,
   matchingParticipantIds,
   rankMusicByAuthor,
@@ -164,7 +165,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.18 (brain v3.97)'
+const VERSION = 'v0.6.19 (brain v3.97)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1133,6 +1134,38 @@ async function saveMusicAuthorListState(db: any, chatId: number | string, state:
   try { await setBotSetting(db, musicAuthorListStateKey(chatId), JSON.stringify({ ...state, saved_at: state.saved_at || Date.now() })) } catch { /* ignore */ }
 }
 
+/** Последний автор, чьи треки запрашивали в чате — для «дай его треки». */
+interface MusicLastAuthorState {
+  name: string
+  userId: string
+  saved_at: number
+}
+
+const MUSIC_LAST_AUTHOR_TTL_MS = 8 * 60 * 1000
+
+function musicLastAuthorKey(chatId: number | string): string {
+  return `music_author_last:${chatId}`
+}
+
+async function loadMusicLastAuthor(db: any, chatId: number | string): Promise<MusicLastAuthorState | null> {
+  const raw = await getBotSetting(db, musicLastAuthorKey(chatId))
+  if (!raw) return null
+  try {
+    const s = JSON.parse(raw)
+    const name = String(s?.name || '').trim()
+    if (!name) return null
+    const savedAt = Number(s?.saved_at || 0)
+    if (Date.now() - savedAt > MUSIC_LAST_AUTHOR_TTL_MS) return null
+    return { name, userId: String(s?.userId || ''), saved_at: savedAt }
+  } catch { return null }
+}
+
+async function saveMusicLastAuthor(db: any, chatId: number | string, name: string, userId: string): Promise<void> {
+  const author = String(name || '').trim()
+  if (!author) return
+  try { await setBotSetting(db, musicLastAuthorKey(chatId), JSON.stringify({ name: author, userId: String(userId || ''), saved_at: Date.now() })) } catch { /* ignore */ }
+}
+
 /** Короткая реплика-выбор автора из показанного списка: «Вадим», «@ixVadim», «Юля».
  *  Фраза с посторонними словами автором не считается. */
 function resolveAuthorFromAuthorList(term: string, authors: Array<{ name: string; userId: string; count: number }>): { name: string; userId: string; count: number } | null {
@@ -1457,11 +1490,14 @@ async function handleMusicAuthorTracks(token: string, db: any, chatId: number, t
     await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
     return true
   }
+  // Запоминаем автора для следующих запросов местоимением: «дай его треки».
+  const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
+  const authorId = String(authorUserId || participants.find((p: any) => participantIds.includes(String(p.user_id)))?.user_id || '')
+  await saveMusicLastAuthor(db, chatId, authorLabel, authorId)
   if (kind === 'performer') {
     for (const t of ranked.slice(0, 3)) await sendMusicAudio(token, chatId, threadId, t, replyTo)
     return true
   }
-  const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
   const state: MusicListState = {
     kind: kind === 'stats' ? 'stats' : 'list',
     term,
@@ -2143,8 +2179,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if (!musicAccessAllowed) {
       const listAction = parseMusicListAction(command)
       const listPick = parseMusicListPick(command)
+      const pronounAsk = parseMusicPronounQuery(command)
       const listState = (listAction || listPick !== null) ? await loadMusicListState(db, chatId) : null
+      // Номер после списка авторов — тоже запрос к каталогу, проверка доступа нужна.
+      const deniedAuthorPick = (await loadMusicAuthorListState(db, chatId)) ? parseMusicAuthorListPick(command) : null
       const musicAttempt = isMusicRequest(command)
+        || !!pronounAsk
+        || deniedAuthorPick !== null
         || (!!listState && (!!listAction || listPick !== null))
         || await hasMusicNoResult(db, chatId, command)
       if (musicAttempt) {
@@ -2181,6 +2222,21 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
           stopTyping()
           return
         }
+      }
+      // Просьба о треках местоимением: «дай его треки», «покажи её песни».
+      // Подставляем последнего активного автора из контекста чата и идём в D1
+      // напрямую, чтобы модель не придумывала, что треков нет.
+      const pronounAsk = parseMusicPronounQuery(command)
+      if (pronounAsk) {
+        const lastAuthor = await loadMusicLastAuthor(db, chatId)
+        if (!lastAuthor) {
+          await sendMessageStopped(token, chatId, 'Чьи треки? Напиши имя или ник — покажу из каталога.', isPrivate ? undefined : msg.message_id)
+          stopTyping()
+          return
+        }
+        await handleMusicAuthorTracks(token, db, chatId, requestThread, lastAuthor.name, pronounAsk.kind, env, isPrivate ? undefined : msg.message_id, lastAuthor.userId)
+        stopTyping()
+        return
       }
       if (await handleMusicListFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
         stopTyping()

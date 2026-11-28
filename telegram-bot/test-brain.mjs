@@ -172,6 +172,7 @@ import {
   parseMusicRequest,
   parseMusicAuthorQuery,
   parseMusicAuthorListPick,
+  parseMusicPronounQuery,
   personNameMatchScore,
   matchingParticipantIds,
   scoreMusicTrack,
@@ -3110,6 +3111,20 @@ console.log('\n── Музыкальный каталог: тема, запр�
   check('music author pick: номера по порядку', authorPicks.every((t, i) => parseMusicAuthorListPick(t) === [1, 1, 1, 2, 3, 1, 2, 2][i]))
   check('music author pick: числа в болтовне не выбирают автора',
     ['у меня 2 кота', 'мне 25 лет', 'вчера было 3 встречи', 'как дела?', 'Вадим', ''].every((t) => parseMusicAuthorListPick(t) === null))
+
+  // Местоимение вместо имени: «дай его треки» — автора подставляет обработчик.
+  const pronounForms = [
+    ['дай его треки', 'performer'],
+    ['покажи её песни', 'list'],
+    ['кинь ещё его треки', 'performer'],
+    ['список его треков', 'list'],
+    ['сколько у него треков', 'stats'],
+    ['а какие у неё композиции?', 'list'],
+    ['дай их треки', 'performer'],
+  ]
+  check('music pronoun: просьба с местоимением распознана', pronounForms.every(([t, kind]) => parseMusicPronounQuery(t)?.kind === kind))
+  check('music pronoun: посторонние фразы не считаются запросом',
+    ['дай его фото', 'как у него дела?', 'покажи им', 'у них всё хорошо', ''].every((t) => parseMusicPronounQuery(t) === null))
 
   check('music author parse: «скинь треки от ...» остаётся performer', parseMusicRequest('скинь треки от Yuliasneg').kind === 'performer')
   check('music author parse: обычный трек не стал автором', parseMusicRequest('скинь трек Варежка').kind === 'track')
