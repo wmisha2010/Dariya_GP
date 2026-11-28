@@ -879,7 +879,12 @@ export function newsSubject(query) {
 
 /** Запрос про цену: покупка, «сколько стоит», «цены на» — нужны ценники в выдаче */
 export function isPriceQuery(text) {
-  return PRICE_BUY_RE.test(String(text || ''))
+  const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
+  if (!t) return false
+  // «Цены вырастут», «тарифы ЖКХ», «инфляция» — это не покупка товара на
+  // маркетплейсе: идти надо в открытую сеть, а не на Ozon/Wildberries
+  if (/(?:выраст|повыс|подорож|инфляц|жкх|коммунал)/i.test(t)) return false
+  return PRICE_BUY_RE.test(t)
 }
 
 /**
