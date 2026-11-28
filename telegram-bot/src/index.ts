@@ -53,6 +53,7 @@ import {
   withCityContext,
   weatherCityMissing,
   extractWeatherCity,
+  priceCity,
   isBareSearchCommand,
   isRedoSearchCommand,
   isSearchOffer,
@@ -166,7 +167,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.29 (brain v4.00)'
+const VERSION = 'v0.6.30 (brain v4.01)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -249,8 +250,9 @@ async function loadWeatherCity(chatId: number, userId: number, env: Env): Promis
     // Сначала — личная запись пользователя
     let res = await db.prepare("SELECT content FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'weather' ORDER BY id DESC LIMIT 1").bind(String(chatId), String(userId)).all()
     let raw = res?.results?.[0]?.content
-    if (!raw) {
-      // Fallback: старая запись на весь чат (до per-user миграции)
+    if (!raw && String(chatId) === String(userId)) {
+      // Fallback: старая запись без userId. Только для лички — в группе такая
+      // запись чужая и подставила бы всем один город
       res = await db.prepare("SELECT content FROM ChatMemory WHERE chatId = ? AND (userId IS NULL OR userId = ?) AND source = 'weather' ORDER BY id DESC LIMIT 1").bind(String(chatId), String(chatId)).all()
       raw = res?.results?.[0]?.content
     }
@@ -2960,9 +2962,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       webContext = formatSearchContext(results, searchQuery || seed, {
         detail: detailMode,
         item: detailItemText,
-        // Город — в ответ, а не в запрос: в запросе к маркетплейсу он превращает
-        // карточки с ценами в случайные страницы Ozon
-        city: isPriceQuery(seed) ? (extractWeatherCity(seed) || storedCity || '') : '',
+        // Город — в ответ, а не в запрос (в запросе он превращает карточки с
+        // ценами в случайные страницы), и только свой: реплика, личная погода,
+        // свои прошлые сообщения — без чужой болтовни группы
+        city: isPriceQuery(seed)
+          ? priceCity(command, { ownCity: storedCity || '', ownTexts: prevUserTexts })
+          : '',
       })
       // Запасной вариант картинки — пул поисковика: страницы читаются ниже
       searchImages = searchImageUrls(results)

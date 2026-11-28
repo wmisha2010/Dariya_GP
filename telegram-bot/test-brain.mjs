@@ -39,6 +39,7 @@ import {
   timeLookup,
   weatherLookup,
   weatherIntentCity,
+  priceCity,
   isWeatherConfirmation,
   isWeatherCityQuestion,
   resetGeminiBreaker,
@@ -875,7 +876,7 @@ console.log('── Контекст поиска: честность ──')
     { title: 'Очки на OZON', url: 'https://www.ozon.ru/category/ochki', snippet: 'Очки от 133 ₽' },
   ], 'очки цена руб site:ozon.ru', { city: 'Ачинск' })
   check('контекст: город дошёл до ответа', cityCtx.includes('Ачинск') && /достав/i.test(cityCtx))
-  check('контекст: без города лишней строки нет', !/Собеседник в городе/.test(priceCtx))
+  check('контекст: без города лишней строки нет', !/Город собеседника/.test(priceCtx))
 }
 
 console.log('── Погода: ответ городом и короткое подтверждение ──')
@@ -885,6 +886,11 @@ console.log('── Погода: ответ городом и короткое 
   check('короткие подтверждения распознаны', isWeatherConfirmation('посмотри') && isWeatherConfirmation('давай') && isWeatherConfirmation('глянь'))
   check('«посмотри фильм» — не подтверждение погоды', !isWeatherConfirmation('посмотри фильм'))
   check('ответ на вопрос о городе: «Ачинск»', weatherIntentCity('Ачинск', { prevAssistant: ask, prevUserTexts: ['Что там с погодой?'] }) === 'Ачинск')
+  check('цена: город берётся из своей реплики', /Томск/.test(priceCity('найди очки в Томске до 2000 рублей')))
+  check('цена: город — из своей памяти погоды', priceCity('найди очки подешевле', { ownCity: 'Красноярск' }) === 'Красноярск')
+  check('цена: город — из своих прошлых сообщений',
+    /Абакан/.test(priceCity('найди очки подешевле', { ownTexts: ['я из Абакана', 'посмотри цены'] })))
+  check('цена: без своего города — пусто', priceCity('найди очки подешевле') === '')
   check('ответ на вопрос о городе: «СПБ»', weatherIntentCity('СПБ', { prevAssistant: ask }) === 'Санкт-Петербург')
   check('«посмотри» после города и погоды', weatherIntentCity('посмотри', {
     prevAssistant: 'Скажи «посмотри погоду в Ачинске»',
