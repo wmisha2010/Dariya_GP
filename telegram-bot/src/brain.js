@@ -4786,7 +4786,7 @@ const MUSIC_REQUEST_RE = new RegExp(
 )
 
 // Разговорные формы «сколько/какие/что/покажи ... <имя>».
-const MUSIC_PLURAL_NOUN_RE = '(?:треки|треков|трека|песни|песен|музыки|композиции|композиций)'
+const MUSIC_PLURAL_NOUN_RE = '(?:трек|трека|треки|треков|песня|песни|песен|песню|музыки|композиции|композиций)'
 const MUSIC_AUTHOR_ACTION_RE = '(?:загрузил[аи]?|скинул[аи]?|залил[аи]?|выложил[аи]?|накидал[аи]?|добавил[аи]?|выкладывал[аи]?|скидывал[аи]?|загружал[аи]?|заливал[аи]?|накидывал[аи]?|добавлял[аи]?)'
 
 function stripMusicAddress(text) {
@@ -4811,8 +4811,22 @@ function cleanMusicAuthor(raw) {
 export function parseMusicAuthorQuery(text) {
   const s = stripMusicAddress(text)
   if (!s) return null
+  // Короткие уточняющие реплики: «Треки от миши», «А от SiberiaRU», «От @ник», «Это все песни Юли?»
+  let m = s.match(/^(?:а\s+)?от\s+(.+)$/i)
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  m = s.match(new RegExp(`^(?:${MUSIC_PLURAL_NOUN_RE})\\s+от\\s+(.+)$`, 'i'))
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  m = s.match(new RegExp(`^(?:это\\s+)?(?:все|всех)\\s+${MUSIC_PLURAL_NOUN_RE}\\s+(.+)$`, 'i'))
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // Рекомендации из каталога: «порекомендуй/посоветуй песни [автор]»
+  m = s.match(/(?:порекомендуй|посоветуй|рекомендуй)\s+(?:мне\s+)?(?:треки|треков|трек|песни|песен|песню|песня|музыку|композицию|аудио)\s*(.*)$/i)
+  if (m) return { kind: 'recommend', term: cleanMusicAuthor(m[1] || '') }
+  // Статистика авторов: «кто больше всех опубликовал песен», «топ авторов»
+  if (/(?:кто\s+(?:больше|больше\s+всех|больше\s+всего)\s+(?:всего\s+)?(?:опубликовал|выложил|загрузил|добавил|скинул|залил)|топ\s+(?:авторов|участников)|рейтинг\s+по\s+(?:трекам|песням|музыке)|по\s+количеству\s+(?:треков|песен))/i.test(s)) {
+    return { kind: 'top', term: '' }
+  }
   // «сколько у Юли треков?», «сколько от Юли песен?»
-  let m = s.match(new RegExp(`(?:сколько|скока)\\s+(?:у\\s+|от\\s+)(.+?)\\s+${MUSIC_PLURAL_NOUN_RE}`, 'i'))
+  m = s.match(new RegExp(`(?:сколько|скока)\\s+(?:у\\s+|от\\s+)(.+?)\\s+${MUSIC_PLURAL_NOUN_RE}`, 'i'))
   if (m) return { kind: 'stats', term: cleanMusicAuthor(m[1]) }
   // «сколько треков Юля загрузила?»
   m = s.match(new RegExp(`(?:сколько|скока)\\s+${MUSIC_PLURAL_NOUN_RE}\\s+(.+?)\\s+${MUSIC_AUTHOR_ACTION_RE}`, 'i'))
@@ -4857,6 +4871,8 @@ export function isMusicRequest(text) {
   if (parseMusicAuthorQuery(s)) return true
   if (/случайн\w*\s+трек/i.test(s)) return true
   if (new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+\\S`, 'i').test(s)) return true
+  if (/(порекомендуй|посоветуй|рекомендуй).*(?:песн|трек|музык|композиц|аудио)/i.test(s)) return true
+  if (/(кто\s+(?:больше|больше\s+всех|больше\s+всего).*(?:опубликовал|выложил|загрузил|добавил|скинул|залил)|(?:топ\s+(?:авторов|участников))|(?:рейтинг\s+по\s+(?:трекам|песням|музыке)))/i.test(s)) return true
   return MUSIC_REQUEST_RE.test(s)
 }
 
@@ -5049,15 +5065,17 @@ export function matchingParticipantIds(participants, term) {
   return [...ids]
 }
 
+export const MUSIC_OWNER_ALIASES = ['миша', 'миши', 'мишу', 'сибиряк', 'siberia', 'siberiaru', 'siberiaru124', 'sibiryak', 'sibiryakru', 'siberia ru']
+
 /** Совпадение трека с автором: сначала shared_by_user_id, потом имя/ник. */
 export function scoreMusicAuthor(track, term, participantIds = []) {
-  const t = String(term || '').trim()
+  const t = String(term || '').replace(/@/g, '').trim()
   if (!t) return 0
   const ids = new Set((Array.isArray(participantIds) ? participantIds : []).map((id) => String(id)))
   if (track?.shared_by_user_id && ids.has(String(track.shared_by_user_id))) return 200
   let best = 0
-  for (const field of ['shared_by', 'performer']) {
-    const v = track?.[field]
+  for (const field of ['shared_by', 'performer', 'title', 'file_name', 'caption']) {
+    const v = String(track?.[field] || '').replace(/@/g, '')
     if (!v) continue
     best = Math.max(best, personNameMatchScore(v, t))
   }
@@ -5101,7 +5119,7 @@ function musicStemWords(text) {
 
 /** Насколько трек похож на запрос: точное название важнее исполнителя. */
 export function scoreMusicTrack(track, term) {
-  const t = musicNorm(term)
+  const t = musicNorm(term).replace(/@/g, '')
   if (!t) return 0
   const fields = [
     ['title', 100],
@@ -5112,7 +5130,7 @@ export function scoreMusicTrack(track, term) {
   ]
   let best = 0
   for (const [field, weight] of fields) {
-    const v = musicNorm(track?.[field])
+    const v = musicNorm(track?.[field]).replace(/@/g, '')
     if (!v) continue
     if (v === t) best = Math.max(best, weight + 20)
     else if (v.startsWith(t)) best = Math.max(best, weight + 8)
