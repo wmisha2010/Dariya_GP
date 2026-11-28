@@ -939,6 +939,10 @@ export function buildSearchQuery(command, opts = {}) {
     const region = detectPriceCountry(clean, { userCountry: opts?.userCountry })
     const parts = [tidyQuery(essence) || 'купить товар']
     if (region && region !== 'RU') {
+      // Английское название товара — иначе зарубежные площадки по русскому
+      // слову отдают случайные страницы без цен
+      const en = englishProductWord(essence)
+      if (en && !new RegExp(`\\b${en}\\b`, 'i').test(essence)) parts.push(en)
       // Хвост регионального запроса; site: собеседник мог задать сам
       const tail = priceRegionParts(region)
       parts.push(...(/site:/i.test(clean) ? tail.filter((p) => !p.startsWith('site:')) : tail))
@@ -2012,8 +2016,12 @@ async function rotatedApiSearch(q, max, opts) {
   // карточек маркетплейсов содержат сами цены, а Tavily отдаёт мета-описание
   // категории без цифр. Остальные ключи остаются фолбэком.
   const firecrawl = sources.findIndex((s) => s.name === 'firecrawl')
+  const tavily = sources.findIndex((s) => s.name === 'tavily')
   const priceMode = isPriceQuery(q) && firecrawl >= 0
-  const start = opts.newsMode ? 0 : priceMode ? firecrawl : apiRotateIdx++ % sources.length
+  // США/Канада/UK: Tavily отдаёт сниппеты Best Buy/Walmart с ценами, а Firecrawl
+  // на английских магазинах чаще приносит страницы-каталоги без цифр
+  const englishMarket = priceMode && ['US', 'CA', 'UK'].includes(detectPriceCountry(q)) && tavily >= 0
+  const start = opts.newsMode ? 0 : englishMarket ? tavily : priceMode ? firecrawl : apiRotateIdx++ % sources.length
   const order = [...sources.slice(start), ...sources.slice(0, start)]
   const failures = []
   for (const src of order) {
@@ -2573,7 +2581,7 @@ export function rankSearchResults(results, query, opts = {}) {
   // если такие есть — оставляем только их
   if (priceAsk) {
     const shop = live.filter((r) => isShopUrl(String(r?.url || '')))
-    if (shop.length) results = shop
+    if (shop.length) results = productPagesFirst(shop)
   }
   const roots = queryRoots(query)
   const onTopic = roots.length ? results.filter((r) => relevanceScore(r, roots) > 0) : []
@@ -2619,6 +2627,18 @@ function reviewTargetRoots(query) {
 
 /** Антибот-заглушки маркетплейсов вместо карточки товара */
 const BROKEN_PAGE_RE = /Похоже, нет соединения|Выключите VPN|Инцидент: fab_/i
+
+/**
+ * Карточки товара вперёд страниц-категорий: в сниппете карточки есть цена,
+ * а у «Выберите ноутбук» в выдаче одни заголовки без цифр.
+ */
+const PRODUCT_PAGE_RE = /\/(?:ip|dp|itm|item|product|products|product-page|p)\/|\.p(?:\?|$)|\/site\/[^/]+\/\d+/i
+
+function productPagesFirst(list) {
+  const items = list.filter((r) => PRODUCT_PAGE_RE.test(String(r?.url || '')))
+  if (!items.length || items.length === list.length) return list
+  return [...items, ...list.filter((r) => !items.includes(r))]
+}
 
 /** Зеркала маркетплейсов с чужой валютой: site:wildberries.ru их не отсекает */
 const MIRROR_RE = /^https?:\/\/(?:[^/]+\.)?(?:global\.wildberries\.ru|wildberries\.(?:am|by|kz|uz|ge|com)|ozon\.(?:kz|by|uz|com)|am\.ozon\.com)\//i
@@ -4171,12 +4191,74 @@ export const PRICE_REGIONS = {
   PL: { country: 'Польша', currency: 'zł', currencyWord: 'злотый', priceWord: 'cena', sites: ['allegro.pl', 'mediaexpert.pl', 'amazon.pl'] },
   UK: { country: 'Великобритания', currency: '£', currencyWord: 'фунт', priceWord: 'price', sites: ['amazon.co.uk', 'argos.co.uk', 'currys.co.uk'] },
   EU: { country: 'Европа', currency: '€', currencyWord: 'евро', priceWord: 'Preis', sites: ['amazon.de', 'bol.com', 'allegro.pl', 'idealo.de'] },
-  // Amazon в США отдаёт страницы без цен в сниппете — Best Buy и Walmart первыми
-  US: { country: 'США', currency: '$', currencyWord: 'доллар', priceWord: 'price', sites: ['bestbuy.com', 'walmart.com', 'amazon.com', 'newegg.com'] },
+  // Amazon в США почти не отдаёт цены в сниппете (и тянет за собой aws.amazon.com),
+  // поэтому в первой тройке его нет: Best Buy, Walmart и Newegg дают ценники.
+  US: { country: 'США', currency: '$', currencyWord: 'доллар', priceWord: 'price', sites: ['bestbuy.com', 'walmart.com', 'target.com', 'newegg.com'] },
   CA: { country: 'Канада', currency: 'C$', currencyWord: 'канадский доллар', priceWord: 'price', sites: ['bestbuy.ca', 'walmart.ca', 'amazon.ca'] },
   TR: { country: 'Турция', currency: '₺', currencyWord: 'лира', priceWord: 'fiyat', sites: ['trendyol.com', 'hepsiburada.com', 'n11.com'] },
   MX: { country: 'Мексика', currency: 'MXN', currencyWord: 'песо', priceWord: 'precio', sites: ['mercadolibre.com.mx', 'amazon.com.mx', 'liverpool.com.mx'] },
   LATAM: { country: 'Латинская Америка', currency: '$', currencyWord: 'доллар', priceWord: 'precio', sites: ['mercadolibre.com', 'amazon.com'] },
+}
+
+/**
+ * Английское слово для частых товаров: зарубежные площадки по русскому
+ * «наушники» отдают случайные страницы (моторное масло, часы), а по
+ * «headphones» — карточки с ценой. Не знаем товар — ничего не добавляем.
+ */
+const PRODUCT_WORDS_EN = [
+  [/(?<![а-яё])наушник|наушники|беспроводные наушники/i, 'headphones'],
+  [/(?<![а-яё])колонк/i, 'speaker'],
+  [/(?<![а-яё])ноутбук/i, 'laptop'],
+  [/(?<![а-яё])компьютер|пк(?![а-яёa-z])/i, 'computer'],
+  [/(?<![а-яё])монитор/i, 'monitor'],
+  [/(?<![а-яё])клавиатур/i, 'keyboard'],
+  [/(?<![а-яё])мышк|мышь/i, 'mouse'],
+  [/(?<![а-яё])телефон|смартфон/i, 'smartphone'],
+  [/(?<![а-яё])планшет/i, 'tablet'],
+  [/(?<![а-яё])телевизор|тв(?![а-яёa-z])/i, 'tv'],
+  [/(?<![а-яё])камер|фотоаппарат/i, 'camera'],
+  [/(?<![а-яё])объектив/i, 'lens'],
+  [/(?<![а-яё])час(?:ы|ов)(?![а-яёa-z])/i, 'watch'],
+  [/(?<![а-яё])пылесос/i, 'vacuum cleaner'],
+  [/(?<![а-яё])кофеварк|кофемашин|кофе(?![а-яёa-z])/i, 'coffee machine'],
+  [/(?<![а-яё])микроволнов/i, 'microwave'],
+  [/(?<![а-яё])холодильник/i, 'refrigerator'],
+  [/(?<![а-яё])стиральн/i, 'washing machine'],
+  [/(?<![а-яё])блендер/i, 'blender'],
+  [/(?<![а-яё])тостер/i, 'toaster'],
+  [/(?<![а-яё])утюг/i, 'iron'],
+  [/(?<![а-яё])фен(?![а-яёa-z])/i, 'hair dryer'],
+  [/(?<![а-яё])чайник/i, 'kettle'],
+  [/(?<![а-яё])посудомоечн/i, 'dishwasher'],
+  [/(?<![а-яё])кондиционер/i, 'air conditioner'],
+  [/(?<![а-яё])обогревател/i, 'heater'],
+  [/(?<![а-яё])велосипед/i, 'bike'],
+  [/(?<![а-яё])самокат/i, 'scooter'],
+  [/(?<![а-яё])кроссовк/i, 'sneakers'],
+  [/(?<![а-яё])ботинк|сапог/i, 'boots'],
+  [/(?<![а-яё])куртк/i, 'jacket'],
+  [/(?<![а-яё])пальто/i, 'coat'],
+  [/(?<![а-яё])футболк/i, 't-shirt'],
+  [/(?<![а-яё])джинс/i, 'jeans'],
+  [/(?<![а-яё])платье/i, 'dress'],
+  [/(?<![а-яё])сумк/i, 'bag'],
+  [/(?<![а-яё])рюкзак/i, 'backpack'],
+  [/(?<![а-яё])очк(?:и|ов)(?![а-яёa-z])/i, 'glasses'],
+  [/(?<![а-яё])книг/i, 'book'],
+  [/(?<![а-яё])игрушк/i, 'toy'],
+  [/(?<![а-яё])кроват/i, 'bed'],
+  [/(?<![а-яё])диван/i, 'sofa'],
+  [/(?<![а-яё])стол(?![а-яёa-z])/i, 'desk'],
+  [/(?<![а-яё])стул(?![а-яёa-z])/i, 'chair'],
+  [/(?<![а-яё])матрас/i, 'mattress'],
+  [/(?<![а-яё])ламп/i, 'lamp'],
+]
+
+export function englishProductWord(text) {
+  const t = String(text || '').trim().toLowerCase()
+  if (!t) return ''
+  for (const [re, word] of PRODUCT_WORDS_EN) if (re.test(t)) return word
+  return ''
 }
 
 /** Хвост ценового запроса по региону: слово «цена», страна, валюта, площадки */
@@ -4235,7 +4317,14 @@ export function countryFromText(s) {
   if (/германи|берлин|мюнхен|франкфурт|ганновер|mediamarkt|media\s*markt|saturn|otto\.de|idealo|amazon\.de/i.test(t)) return 'DE'
   if (/европ|\beu\b|евро/i.test(t)) return 'EU'
   if (/латинск.*америк|латам/i.test(t)) return 'LATAM'
-  if (/россия|москва|петербург|санкт|руб(?:л[а-яё]*|(?![а-яё]))|₽|wildberries|озон|\bozon\b|яндекс\.маркет|авито/i.test(t)) return 'RU'
+  if (/россия|москв|петербург|санкт|руб(?:л[а-яё]*|(?![а-яё]))|₽|wildberries|озон|\bozon\b|яндекс\.маркет|авито/i.test(t)) return 'RU'
+  // Валюта без названия страны: «до 200 долларов» — это США, а не Ozon.
+  // Проверяем после стран: «в Москве за 200 долларов» всё равно остаётся RU.
+  if (/доллар[а-яё]*|\busd\b|\$/i.test(t)) return 'US'
+  if (/евро|\beur\b|€/i.test(t)) return 'EU'
+  if (/фунт(?:[аыуе]|ов)?|\bgbp\b|£/i.test(t)) return 'UK'
+  if (/злот|\bpln\b|zł/i.test(t)) return 'PL'
+  if (/песо|\bmxn\b/i.test(t)) return 'MX'
   // Голое «Amazon» без домена — чаще всего США
   if (/amazon/i.test(t)) return 'US'
   return ''

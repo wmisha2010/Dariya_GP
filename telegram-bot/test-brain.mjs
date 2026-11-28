@@ -124,6 +124,7 @@ import {
   detectPriceCountry,
   priceRegionInfo,
   countryFromText,
+  englishProductWord,
   isBareSearchCommand,
   topicFromContext,
   isRepeatSearchCommand,
@@ -2563,7 +2564,8 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('region: город из памяти погоды Берлине -> DE', countryFromText('Берлине') === 'DE')
     check('region: Мадрид -> ES', detectPriceCountry('телефон в Мадриде') === 'ES')
     const rUS = buildSearchQuery('найди ноутбук до 500 долларов в США')
-    check('purchase region: US содержит site:amazon.com', /site:amazon\.com/.test(rUS))
+    check('purchase region: US содержит site:bestbuy.com', /site:bestbuy\.com/.test(rUS))
+    check('purchase region: US без Amazon (нет цен в сниппете)', !/site:amazon\.com/.test(rUS))
     check('purchase region: US содержит валюту', /доллар/i.test(rUS))
     check('purchase region: US — местное «price»', /\bprice\b/.test(rUS))
     check('purchase region: DE — местное «Preis»', /Preis/.test(rDe))
@@ -2588,6 +2590,13 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('region: «миллион» — не FR', countryFromText('миллион рублей') !== 'FR')
     check('region: «новая рубрика» — не RU по «руб»', countryFromText('новая рубрика') === '')
     check('region: «фундук» — не UK', countryFromText('купить фундук') === '')
+    // Валюта без страны — это тоже регион
+    check('region: «до 200 долларов» -> US', countryFromText('наушники до 200 долларов') === 'US')
+    check('region: «$200» -> US', countryFromText('airpods $200') === 'US')
+    check('region: «до 200 евро» -> EU', countryFromText('наушники до 200 евро') === 'EU')
+    check('region: «200 фунтов» -> UK', countryFromText('до 200 фунтов') === 'UK')
+    check('region: «в Москве за 200 долларов» — всё равно RU', countryFromText('в Москве за 200 долларов') === 'RU')
+    check('region: «сумка» — не сум', countryFromText('сумка до 3000 рублей') === 'RU')
     // Настоящие указания страны/валюты — по-прежнему работают
     check('region: «в Англии» -> UK', countryFromText('цена в Англии') === 'UK')
     check('region: «турецкие лиры» -> TR', countryFromText('турецкие лиры') === 'TR')
@@ -2610,6 +2619,25 @@ console.log('\n── Поиск: когда идти в интернет ──
       /site:ozon\.ru/.test(buildSearchQuery('купить книгу про драму')))
     check('цена: «купить телефон в Грузии» — грузинские площадки',
       /site:wildberries\.ge/.test(buildSearchQuery('купить телефон в Грузии')))
+    const rDollar = buildSearchQuery('наушники до 200 долларов')
+    check('цена: «до 200 долларов» — площадки США',
+      /site:bestbuy\.com/.test(rDollar) && !/site:ozon/.test(rDollar))
+    check('цена: «до 200 долларов» — местное price', /\bprice\b/.test(rDollar))
+    check('цена: «наушники» — английское headphones в запросе',
+      /\bheadphones\b/.test(buildSearchQuery('наушники до 200 долларов')))
+    check('цена: «кофеварку» — coffee machine',
+      /coffee machine/.test(buildSearchQuery('купить кофеварку в США')))
+    check('en: «мышление» — не mouse', englishProductWord('мышление') === '')
+    check('en: «часто» — не watch', englishProductWord('часто') === '')
+    check('en: «часы» — watch', englishProductWord('часы') === 'watch')
+    check('en: незнакомый товар — пусто', englishProductWord('антигравитон') === '')
+    check('rank: карточка товара выше категории', (() => {
+      const r = rankSearchResults([
+        { title: 'Headphones', url: 'https://www.bestbuy.com/site/shop/headphones', snippet: 'Shop headphones' },
+        { title: 'Sony WH-1000XM5', url: 'https://www.bestbuy.com/site/sony-wh-1000xm5/6505727.p', snippet: '$399.99' },
+      ], 'наушники цена site:bestbuy.com')
+      return /6505727/.test(r[0]?.url || '')
+    })())
     check('region info: KZ валюта', priceRegionInfo('KZ').currency === '₸')
     check('region info: DE валюта', priceRegionInfo('DE').currency === '€')
   }
