@@ -171,6 +171,7 @@ import {
   isMusicRequest,
   parseMusicRequest,
   parseMusicAuthorQuery,
+  parseMusicAuthorListPick,
   personNameMatchScore,
   matchingParticipantIds,
   scoreMusicTrack,
@@ -3091,6 +3092,24 @@ console.log('\n── Музыкальный каталог: тема, запр�
     const ask = parseMusicRequest(t)
     return isMusicRequest(t) && ask.kind === 'list' && ask.term === 'SiberiaRU124'
   }))
+
+  const shortAuthorForms = [
+    ['список Вадима', 'Вадима'],
+    ['дай список Вадима', 'Вадима'],
+    ['покажи Korsow', 'Korsow'],
+    ['треки @ixVadim', 'ixVadim'],
+  ]
+  check('music author parse: «список Вадима» / «треки @ник» — единый авторский поиск', shortAuthorForms.every(([t, term]) => {
+    const ask = parseMusicRequest(t)
+    return isMusicRequest(t) && ask.kind === 'list' && ask.term === term
+  }))
+
+  // Выбор автора из последнего списка: «1», «№1», «1 дай список», «список 2», «кинь 3».
+  const authorPicks = ['1', '№1', '1 дай список', 'список 2', 'кинь 3', 'покажи 1', 'треки 2', 'Даша, 2']
+  check('music author pick: номер из списка распознан', authorPicks.every((t) => parseMusicAuthorListPick(t) !== null))
+  check('music author pick: номера по порядку', authorPicks.every((t, i) => parseMusicAuthorListPick(t) === [1, 1, 1, 2, 3, 1, 2, 2][i]))
+  check('music author pick: числа в болтовне не выбирают автора',
+    ['у меня 2 кота', 'мне 25 лет', 'вчера было 3 встречи', 'как дела?', 'Вадим', ''].every((t) => parseMusicAuthorListPick(t) === null))
 
   check('music author parse: «скинь треки от ...» остаётся performer', parseMusicRequest('скинь треки от Yuliasneg').kind === 'performer')
   check('music author parse: обычный трек не стал автором', parseMusicRequest('скинь трек Варежка').kind === 'track')

@@ -103,6 +103,7 @@ import {
   parseMusicClarification,
   parseMusicListAction,
   parseMusicListPick,
+  parseMusicAuthorListPick,
   rankMusicTracks,
   matchingParticipantIds,
   rankMusicByAuthor,
@@ -163,7 +164,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.17 (brain v3.97)'
+const VERSION = 'v0.6.18 (brain v3.97)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1050,23 +1051,110 @@ function isOwnerMusicAlias(term: string, env?: Env): boolean {
   return aliases.has(t)
 }
 
-function topMusicAuthors(tracks: any[], participants: any[], limit = 10): Array<{ name: string; count: number; userId: string }> {
-  const byId = new Map((participants || []).map((p: any) => [String(p.user_id ?? p.userId ?? ''), p]))
-  const counts = new Map<string, { count: number; name: string; userId: string }>()
+/** Имя автора для списка: без служебной метки «[TG: …]», с @ником отправителя. */
+function musicAuthorDisplayName(raw: any): string {
+  const s = String(raw || '')
+    .trim()
+    .replace(/^\[TG:\s*/i, '')
+    .replace(/\]$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return s
+}
+
+/** Полный список авторов каталога: группировка по shared_by_user_id (или имени),
+ *  имя — из профиля участника, сортировка по убыванию числа треков. */
+function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{ name: string; count: number; userId: string }> {
+  const byId = new Map<string, any>((participants || []).map((p: any) => [String(p.user_id ?? p.userId ?? ''), p]))
+  const entries: Array<{ name: string; count: number; userId: string }> = []
+  const nameOnly: Array<{ name: string; count: number }> = []
+  const byUserId = new Map<string, { name: string; count: number; userId: string }>()
+  const byName = new Map<string, { name: string; count: number }>()
   for (const t of Array.isArray(tracks) ? tracks : []) {
     const uid = String(t?.shared_by_user_id || '').trim()
-    const key = uid ? `id:${uid}` : `name:${String(t?.shared_by || '').trim()}`
-    const prev = counts.get(key) || { count: 0, name: '', userId: uid }
-    prev.count += 1
-    if (!prev.name) {
-      if (uid && byId.get(uid)) prev.name = String(byId.get(uid)?.display || byId.get(uid)?.username || byId.get(uid)?.first_name || '').trim()
-      if (!prev.name) prev.name = String(t?.shared_by || '').trim() || (uid ? `участник ${uid}` : 'неизвестный автор')
+    const sharedBy = musicAuthorDisplayName(t?.shared_by)
+    if (uid) {
+      let entry = byUserId.get(uid)
+      if (!entry) {
+        const p = byId.get(uid)
+        const fromProfile = String(p?.display || '').trim()
+        entry = { name: fromProfile || sharedBy || `участник ${uid}`, count: 0, userId: uid }
+        byUserId.set(uid, entry)
+        entries.push(entry)
+      } else if (!entry.name && sharedBy) {
+        entry.name = sharedBy
+      }
+      entry.count += 1
+      continue
     }
-    counts.set(key, prev)
+    const name = sharedBy || 'неизвестный автор'
+    const key = normalizeMusicSharedBy(name)
+    const prev = byName.get(key)
+    if (prev) prev.count += 1
+    else {
+      const entry = { name, count: 1 }
+      byName.set(key, entry)
+      nameOnly.push(entry)
+    }
   }
-  return [...counts.values()]
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
-    .slice(0, limit)
+  // Старые записи без shared_by_user_id сливаем с автором того же имени.
+  for (const entry of nameOnly) {
+    const twin = entries.find((e) => normalizeMusicSharedBy(e.name) === normalizeMusicSharedBy(entry.name))
+    if (twin) twin.count += entry.count
+    else entries.push({ name: entry.name, count: entry.count, userId: '' })
+  }
+  const sorted = entries.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
+  return limit > 0 ? sorted.slice(0, limit) : sorted
+}
+
+interface MusicAuthorListState {
+  authors: Array<{ name: string; userId: string; count: number }>
+  saved_at: number
+  message_id?: number
+}
+
+function musicAuthorListStateKey(chatId: number | string): string {
+  return `music_authors:${chatId}`
+}
+
+async function loadMusicAuthorListState(db: any, chatId: number | string): Promise<MusicAuthorListState | null> {
+  const raw = await getBotSetting(db, musicAuthorListStateKey(chatId))
+  if (!raw) return null
+  try {
+    const s = JSON.parse(raw)
+    const authors = Array.isArray(s?.authors) ? s.authors : []
+    if (!authors.length) return null
+    // TTL проверяет вызывающий: реплай на само сообщение со списком оживляет его.
+    return { authors, saved_at: Number(s.saved_at || 0), message_id: Number(s.message_id || 0) }
+  } catch { return null }
+}
+
+async function saveMusicAuthorListState(db: any, chatId: number | string, state: MusicAuthorListState): Promise<void> {
+  try { await setBotSetting(db, musicAuthorListStateKey(chatId), JSON.stringify({ ...state, saved_at: state.saved_at || Date.now() })) } catch { /* ignore */ }
+}
+
+/** Короткая реплика-выбор автора из показанного списка: «Вадим», «@ixVadim», «Юля».
+ *  Фраза с посторонними словами автором не считается. */
+function resolveAuthorFromAuthorList(term: string, authors: Array<{ name: string; userId: string; count: number }>): { name: string; userId: string; count: number } | null {
+  const tokenize = (v: any) => String(v || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-zа-я0-9@]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+  const words = tokenize(term)
+  if (!words.length || words.length > 4 || !Array.isArray(authors)) return null
+  for (const a of authors) {
+    const authorWords = tokenize(a?.name)
+    if (!authorWords.length) continue
+    const matched = words.every((w) => authorWords.some((aw) => (
+      aw === w || (w.length >= 4 && aw.startsWith(w)) || (aw.length >= 4 && w.startsWith(aw))
+    )))
+    if (matched) return a
+  }
+  return null
 }
 
 function musicAuthorDirectHit(track: any, term: string): boolean {
@@ -1351,6 +1439,43 @@ function pickMusicLivePhrase() {
   return MUSIC_LIVE_PHRASES[Math.floor(Math.random() * MUSIC_LIVE_PHRASES.length)]
 }
 
+async function handleMusicAuthorTracks(token: string, db: any, chatId: number, threadId: number | undefined, term: string, kind: string, env: Env, replyTo?: number, authorUserId = ''): Promise<boolean> {
+  if (!db) return false
+  const rows = await loadMusicTracks(db, chatId, env)
+  const catalogChats = await musicCatalogChatIds(db, chatId, env)
+  const participants = await loadMusicParticipants(db, catalogChats)
+  const ownerAlias = isOwnerMusicAlias(term, env)
+  const atIds = collectMusicAuthorUserIds(rows, term)
+  const atNames = collectMusicAuthorNames(rows, term)
+  const expandedRows = expandMusicAuthorRows(rows, term)
+  const knownIds = [...(authorUserId ? [String(authorUserId)] : []), ...atIds, ...matchingParticipantIds(participants, term)]
+  const participantIds = ownerAlias && env?.OWNER_USER_ID
+    ? [String(env.OWNER_USER_ID), ...knownIds]
+    : knownIds
+  const ranked = includeMusicAuthorTracks(expandedRows, filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds, atNames), participantIds, atNames)
+  if (!ranked.length) {
+    await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
+    return true
+  }
+  if (kind === 'performer') {
+    for (const t of ranked.slice(0, 3)) await sendMusicAudio(token, chatId, threadId, t, replyTo)
+    return true
+  }
+  const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
+  const state: MusicListState = {
+    kind: kind === 'stats' ? 'stats' : 'list',
+    term,
+    author: authorLabel,
+    track_ids: ranked.map((t: any) => Number(t.id)).filter(Number.isFinite),
+    total: ranked.length,
+    next_index: 1,
+    message_id: 0,
+    saved_at: 0,
+  }
+  await sendMusicListPage(token, db, chatId, threadId, state, rows, 1, 20, replyTo)
+  return true
+}
+
 /** Выдача треков по просьбе: в текущий чат и текущую ветку. */
 async function handleMusicRequest(token: string, db: any, chatId: number, threadId: number | undefined, command: string, env: Env, replyTo?: number): Promise<boolean> {
   if (!db) return false
@@ -1362,13 +1487,18 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
   if (ask.kind === 'top') {
     const catalogChats = await musicCatalogChatIds(db, chatId, env)
     const participants = await loadMusicParticipants(db, catalogChats)
-    const authors = topMusicAuthors(rows, participants, 10)
+    const authors = topMusicAuthors(rows, participants)
     if (!authors.length) {
       await sendMessage(token, chatId, 'В каталоге пока нет треков — пришли их в музыкальный топик, и я запомню.', replyTo)
       return true
     }
     const lines = authors.map((a, i) => `${i + 1}. ${a.name} — ${a.count} ${musicCountWord(a.count)}`)
-    await sendMessage(token, chatId, `🎵 Топ авторов по трекам:\n${lines.join('\n')}`, replyTo)
+    const sent: any = await sendMessage(token, chatId, `🎵 Авторы каталога — ${authors.length}:\n${lines.join('\n')}\n\nВыбери: «1» или имя/ник из списка.`, replyTo)
+    await saveMusicAuthorListState(db, chatId, {
+      authors: authors.map((a) => ({ name: a.name, userId: a.userId, count: a.count })),
+      saved_at: Date.now(),
+      message_id: Number(sent?.result?.message_id || 0),
+    })
     return true
   }
   if (ask.kind === 'recommend') {
@@ -1423,37 +1553,7 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     return true
   }
   if (ask.kind === 'stats' || ask.kind === 'list' || ask.kind === 'performer') {
-    const catalogChats = await musicCatalogChatIds(db, chatId, env)
-    const participants = await loadMusicParticipants(db, catalogChats)
-    const ownerAlias = isOwnerMusicAlias(term, env)
-    const atIds = collectMusicAuthorUserIds(rows, term)
-    const atNames = collectMusicAuthorNames(rows, term)
-    const expandedRows = expandMusicAuthorRows(rows, term)
-    const participantIds = ownerAlias && env?.OWNER_USER_ID
-      ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
-      : [...atIds, ...matchingParticipantIds(participants, term)]
-    const ranked = includeMusicAuthorTracks(expandedRows, filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds, atNames), participantIds, atNames)
-    if (!ranked.length) {
-      await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
-      return true
-    }
-    if (ask.kind === 'performer') {
-      for (const t of ranked.slice(0, 3)) await sendMusicAudio(token, chatId, threadId, t)
-      return true
-    }
-    const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
-    const state: MusicListState = {
-      kind: ask.kind,
-      term,
-      author: authorLabel,
-      track_ids: ranked.map((t: any) => Number(t.id)).filter(Number.isFinite),
-      total: ranked.length,
-      next_index: 1,
-      message_id: 0,
-      saved_at: 0,
-    }
-    await sendMusicListPage(token, db, chatId, threadId, state, rows, 1, 20, replyTo)
-    return true
+    return await handleMusicAuthorTracks(token, db, chatId, threadId, term, ask.kind, env, replyTo)
   }
   const ranked = rankMusicTracks(rows, term)
   if (!ranked.length) {
@@ -1844,51 +1944,33 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const catalogChats = await musicCatalogChatIds(db, chatId, env)
     const participants = await loadMusicParticipants(db, catalogChats)
     if (!args) {
-      const authors = topMusicAuthors(rows, participants, 5)
+      const authors = topMusicAuthors(rows, participants)
       const lines = authors.length
         ? authors.map((a, i) => `${i + 1}. ${a.name} — ${a.count} ${musicCountWord(a.count)}`).join('\n')
         : 'пока нет треков'
-      await sendMessage(token, chatId, [
+      const sent: any = await sendMessage(token, chatId, [
         '🎵 Музыкальный каталог — шпаргалка:',
         '• По названию: «Даша, скинь трек Варежка»',
         '• По слову: «Включи песню про Мишку»',
         '• Треки автора: /tracks @username или «Покажи все треки Юли»',
         '• Листать: «дальше», «остальные 5», «с 21 по 25»',
         '• Выбрать из списка: «5», «скинь 5», «№ 5»',
+        '• Выбрать автора: «1» или «Вадим» — сразу после списка авторов',
         '• Случайный трек: /random',
-        '• Топ авторов: /tracks',
+        '• Список авторов: /tracks',
         `В каталоге ${rows.length} трек(ов).`,
         '',
-        'Топ-5 авторов:',
+        'Авторы:',
         lines,
       ].join('\n'), isPrivate ? undefined : msg.message_id)
+      await saveMusicAuthorListState(db, chatId, {
+        authors: authors.map((a) => ({ name: a.name, userId: a.userId, count: a.count })),
+        saved_at: Date.now(),
+        message_id: Number(sent?.result?.message_id || 0),
+      })
       return
     }
-    const term = args
-    const ownerAlias = isOwnerMusicAlias(term, env)
-    const atIds = collectMusicAuthorUserIds(rows, term)
-    const atNames = collectMusicAuthorNames(rows, term)
-    const expandedRows = expandMusicAuthorRows(rows, term)
-    const participantIds = ownerAlias && env?.OWNER_USER_ID
-      ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
-      : [...atIds, ...matchingParticipantIds(participants, term)]
-    const ranked = includeMusicAuthorTracks(expandedRows, filterMusicAuthorTracks(rankMusicByAuthor(expandedRows, term, participantIds), term, participantIds, atNames), participantIds, atNames)
-    if (!ranked.length) {
-      await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, isPrivate ? undefined : msg.message_id)
-      return
-    }
-    const authorLabel = participants.find((p: any) => participantIds.includes(String(p.user_id)))?.display || term
-    const state: MusicListState = {
-      kind: 'list',
-      term,
-      author: authorLabel,
-      track_ids: ranked.map((t: any) => Number(t.id)).filter(Number.isFinite),
-      total: ranked.length,
-      next_index: 1,
-      message_id: 0,
-      saved_at: 0,
-    }
-    await sendMusicListPage(token, db, chatId, requestThread, state, rows, 1, 20, isPrivate ? undefined : msg.message_id)
+    await handleMusicAuthorTracks(token, db, chatId, requestThread, args, 'list', env, isPrivate ? undefined : msg.message_id)
     return
   }
 
@@ -2071,6 +2153,35 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }
     } else {
       const requestThread = Number(msg.message_thread_id ?? msg.reply_to_message?.message_thread_id) || undefined
+      // Выбор из последнего показанного списка авторов: по номеру или по имени/нику.
+      // Список живёт 10 минут и не гаснет после первого выбора — выбирать могут подряд.
+      const authorListState = await loadMusicAuthorListState(db, chatId)
+      const repliedToAuthorList = Boolean(msg?.reply_to_message) && (
+        Boolean(authorListState?.message_id) && Number(msg.reply_to_message?.message_id) === Number(authorListState?.message_id)
+        || /\n1\.[^\n]*—\s*\d+\s+трек/i.test(String(msg.reply_to_message?.text || ''))
+      )
+      const authorListFresh = Boolean(authorListState) && (
+        repliedToAuthorList || Date.now() - Number(authorListState?.saved_at || 0) < 10 * 60 * 1000
+      )
+      const authorNum = authorListFresh ? parseMusicAuthorListPick(command) : null
+      let authorPick: { name: string; userId: string; count: number } | null = null
+      if (authorListFresh && authorListState) {
+        if (authorNum !== null) authorPick = authorListState.authors[authorNum - 1] || null
+        else if (!isMusicRequest(command) && !/[?？]/.test(command)) authorPick = resolveAuthorFromAuthorList(command, authorListState.authors)
+      }
+      if (authorPick) {
+        // Новее — значит актуальнее: трековый список мог остаться от прошлого раза.
+        const trackList = await loadMusicListState(db, chatId)
+        const authorNewer = !trackList || Number(authorListState?.saved_at || 0) >= Number(trackList.saved_at || 0)
+        if (authorNewer || !authorNum) {
+          const wantsStats = /сколько|скока/i.test(command)
+          const wantsList = /список|покажи|показать|какие|что там|все|всех/i.test(command)
+          const kind = wantsStats ? 'stats' : wantsList ? 'list' : 'performer'
+          await handleMusicAuthorTracks(token, db, chatId, requestThread, authorPick.name, kind, env, isPrivate ? undefined : msg.message_id, authorPick.userId)
+          stopTyping()
+          return
+        }
+      }
       if (await handleMusicListFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
         stopTyping()
         return

@@ -1381,6 +1381,151 @@ console.log('\n── handleMessage: «Покажи треки Mamayka» ──'
   check('music Mamayka: без LLM', llmSystems.length === llmBefore)
 }
 
+console.log('\n── handleMessage: список авторов и выбор из него ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  const participant = (userId, username, display) => db.participants.set(`${musicChat}:${userId}`, {
+    chat_id: String(musicChat), user_id: String(userId), username, first_name: display, last_name: '',
+    display, updated_at: Date.now(),
+  })
+  participant('7002', 'LMamayka', 'Mamayka (@LMamayka)')
+  participant('7003', 'ixVadim', 'Вадим (@ixVadim)')
+  const addTrack = (id, audio, title, uid, sharedBy) => db.tracks.push({
+    id, chat_id: String(musicChat), thread_id: String(musicThread),
+    file_id: audio, file_unique_id: `uniq-${audio}`, title, performer: '', file_name: `${audio}.mp3`,
+    caption: '', shared_by: sharedBy, shared_by_user_id: String(uid), created_at: 3000 + id,
+  })
+  addTrack(1, 'audio-mamay-a', 'Мамайка раз', '7002', '[TG: Mamayka (@LMamayka)]')
+  addTrack(2, 'audio-mamay-b', 'Мамайка два', '7002', '[TG: Mamayka (@LMamayka)]')
+  addTrack(3, 'audio-mamay-c', 'Мамайка три', '7002', '[TG: Mamayka (@LMamayka)]')
+  addTrack(4, 'audio-vadim-a', 'Вадим раз', '7003', '[TG: Вадим (@ixVadim)]')
+  addTrack(5, 'audio-vadim-b', 'Вадим два', '7003', '[TG: Вадим (@ixVadim)]')
+  // Старая запись без shared_by_user_id — должна слиться с автором того же имени.
+  addTrack(6, 'audio-yulya-a', 'Юля раз', '', 'Юля')
+
+  const env2 = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  chatMemberStatuses.set('8601', 'member')
+  const groupMsg = (over) => ({
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: musicChat, type: 'supergroup', is_forum: true },
+    from: { id: 8601, is_bot: false, first_name: 'Тест' },
+    message_thread_id: 9000,
+    ...over,
+  })
+  const send = async (text, over = {}) => {
+    const before = sentMessages.length
+    await handleMessage(groupMsg({ text, ...over }), env2, ctx)
+    return sentMessages.slice(before).join('\n')
+  }
+  const stateKey = `music_authors:${musicChat}`
+  const savedState = () => {
+    const raw = db.settings.get(stateKey)
+    return raw ? JSON.parse(raw) : null
+  }
+  const llmBefore = llmSystems.length
+
+  const authors = await send('/tracks', { message_id: 7001 })
+  check('music authors: полный список с номерами и счётчиками',
+    /1\. Mamayka \(@LMamayka\) — 3 трека/.test(authors)
+      && /2\. Вадим \(@ixVadim\) — 2 трека/.test(authors)
+      && /3\. Юля — 1 трек/.test(authors))
+  check('music authors: служебная метка [TG: …] не попала в список', !/\[TG:/.test(authors))
+  check('music authors: список сохранён для выбора',
+    (savedState()?.authors || []).length === 3 && Boolean(savedState()?.message_id))
+
+  // Новый автор появляется в каталоге — список подхватывает его без правок кода.
+  participant('7005', 'korsow', 'Korsow (@korsow)')
+  addTrack(7, 'audio-korsow-a', 'Korsow раз', '7005', '[TG: Korsow (@korsow)]')
+  addTrack(8, 'audio-korsow-b', 'Korsow два', '7005', '[TG: Korsow (@korsow)]')
+  addTrack(9, 'audio-korsow-c', 'Korsow три', '7005', '[TG: Korsow (@korsow)]')
+  addTrack(10, 'audio-korsow-d', 'Korsow четыре', '7005', '[TG: Korsow (@korsow)]')
+  const authors2 = await send('/tracks', { message_id: 7002 })
+  check('music authors: новый автор появился в полном списке',
+    /1\. Korsow \(@korsow\) — 4 трека/.test(authors2)
+      && /2\. Mamayka \(@LMamayka\) — 3 трека/.test(authors2)
+      && /4\. Юля — 1 трек/.test(authors2))
+
+  const pickAudioBefore = sentAudio.length
+  await send('Даша, кинь 2', { message_id: 7003 })
+  const picked = sentAudio.slice(pickAudioBefore)
+  check('music authors: «кинь 2» — стандартная выдача треков второго автора',
+    picked.length > 0
+      && picked.every((p) => String(p.audio || '').startsWith('audio-mamay-'))
+      && picked.some((p) => /Мамайка/.test(String(p.caption || ''))))
+
+  const audioBefore = sentAudio.length
+  const pickList = await send('Даша, 1 дай список', { message_id: 7004 })
+  check('music authors: «1 дай список» — треки первого автора',
+    /Треки автора/.test(pickList)
+      && /Korsow раз/.test(pickList) && /Korsow четыре/.test(pickList)
+      && !/Мамайка раз/.test(pickList)
+      && sentAudio.length === audioBefore)
+
+  db.settings.delete(stateKey)
+  const byName = await send('Даша, список Вадима', { message_id: 7005 })
+  check('music authors: «список Вадима» без контекста — единый авторский поиск',
+    /Треки автора/.test(byName) && /Вадим раз/.test(byName) && !/Korsow/.test(byName))
+
+  const replyToList = () => ({
+    message_thread_id: 9000,
+    chat: { id: musicChat, type: 'supergroup' },
+    from: { id: BOT_ID, is_bot: true, first_name: 'Дария' },
+    text: '🎵 Авторы каталога — 4:\n1. Korsow (@korsow) — 4 трека',
+  })
+
+  await send('/tracks', { message_id: 7006 })
+  const shortNameAudio = sentAudio.length
+  await send('Вадим', { message_id: 7007, reply_to_message: { message_id: 500 + sentMessages.length, ...replyToList() } })
+  check('music authors: короткое имя в ответ на список — треки этого автора',
+    sentAudio.slice(shortNameAudio).some((p) => /^audio-vadim-/.test(String(p.audio))))
+
+  await send('/tracks', { message_id: 7008 })
+  const shortNickAudio = sentAudio.length
+  await send('@ixVadim', { message_id: 7009, reply_to_message: { message_id: 500 + sentMessages.length, ...replyToList() } })
+  check('music authors: короткий @ник в ответ на список — треки этого автора',
+    sentAudio.slice(shortNickAudio).some((p) => /^audio-vadim-/.test(String(p.audio))))
+
+  // Ответ реплаем на старое (больше 10 минут) сообщение со списком снова включает контекст.
+  await send('/tracks', { message_id: 7010 })
+  const staleState = savedState()
+  db.settings.set(stateKey, JSON.stringify({ ...staleState, saved_at: Date.now() - 11 * 60 * 1000 }))
+  const replyAudio = sentAudio.length
+  await handleMessage(groupMsg({
+    message_id: 7011,
+    text: 'Юля',
+    reply_to_message: {
+      message_id: staleState.message_id,
+      message_thread_id: 9000,
+      chat: { id: musicChat, type: 'supergroup' },
+      from: { id: BOT_ID, is_bot: true, first_name: 'Дария' },
+      text: '🎵 Авторы каталога — 4:\n1. Korsow (@korsow) — 4 трека',
+    },
+  }), env2, ctx)
+  check('music authors: реплай на список + имя — выбор автора',
+    sentAudio.slice(replyAudio).some((p) => p.audio === 'audio-yulya-a'))
+
+  // Без активного списка числа — обычная болтовня, а не выбор.
+  db.settings.delete(stateKey)
+  db.settings.delete(`music_list:${musicChat}`)
+  const chattyLlm = llmSystems.length
+  const chattyAudio = sentAudio.length
+  await send('Даша, 2', { message_id: 7012 })
+  await send('Даша, у меня 2 кота', { message_id: 7013 })
+  check('music authors: числа без контекста не выбирают автора',
+    sentAudio.length === chattyAudio && llmSystems.length >= chattyLlm + 1)
+
+  // В контексте списка фраза с числом внутри — тоже не выбор.
+  await send('/tracks', { message_id: 7014 })
+  const phraseAudio = sentAudio.length
+  const phraseLlm = llmSystems.length
+  await send('Даша, у меня 2 кота', { message_id: 7015 })
+  check('music authors: число внутри фразы не считается выбором',
+    sentAudio.length === phraseAudio && llmSystems.length >= phraseLlm + 1)
+  check('music authors: выбор из списка не ушёл в LLM', llmSystems.length > 0)
+}
+
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */
 function fakeMusicDb() {
   const settings = new Map()

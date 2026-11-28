@@ -4875,6 +4875,13 @@ export function parseMusicAuthorQuery(text) {
   // Короткие запросы автора без глагола/предлога: «треки Korsow», «песни Korsow», «треки @ник».
   m = s.match(/^(?:треки|треков|песни|песен|композиции|композиций)\s+(.+)$/i)
   if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // «список Вадима», «дай список Вадима», «покажи Korsow» — авторский поиск.
+  m = s.match(/^список\s+(?:песен|треков|композиций|музыки)?\s*(?:от|у)?\s*(.+)$/i)
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  m = s.match(/^(?:дай|скинь|кинь)\s+список\s+(?:песен|треков|композиций|музыки)?\s*(?:от|у)?\s*(.+)$/i)
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  m = s.match(/^(?:покажи|показать)\s+(.+)$/i)
+  if (m && !/трек|песн|музык|композиц|аудио/i.test(m[1])) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
   // Рекомендации из каталога: «порекомендуй/посоветуй песни [автор]»
   m = s.match(/(?:порекомендуй|посоветуй|рекомендуй)\s+(?:мне\s+)?(?:треки|треков|трек|песни|песен|песню|песня|музыку|композицию|аудио)\s*(.*)$/i)
   if (m) return { kind: 'recommend', term: cleanMusicAuthor(m[1] || '') }
@@ -5030,6 +5037,24 @@ export function parseMusicListAction(text) {
   m = s.match(/^(?:(?:покажи|показать|скинь|пришли|дай|выведи|включи)\s+)?(?:мне\s+)?(?:ещё|еще|остальные|остальных|следующие|следующая|следующее|следующих|дальше|далее|продолжи|продолжение)(?=\s|$)(?:\s+(\d{1,2}))?(?:\s+(?:трека|треков|треки|песни|песен|музыки|музыку))?(?:\s+.*)?$/i)
   if (m) return { kind: 'page', limit: m[1] ? Number(m[1]) : 20 }
   return null
+}
+
+/** Выбор автора из последнего списка: «1», «№1», «1 дай список», «список 2»,
+ *  «кинь 3», «покажи 1», «треки 2». В обычной фразе число не выдёргиваем. */
+export const MUSIC_AUTHOR_PICK_WORDS = /^(?:дай|дай-ка|скинь|кинь|покажи|показать|треки|треков|трека|трек|список|автор|автора|авторов|номер|мне|ещ[её]|всех|все|пожалуйста|плиз|плизз|№|#)$/
+
+export function parseMusicAuthorListPick(text) {
+  const s = stripMusicAddress(String(text || '')).replace(/\s+/g, ' ').trim()
+  if (!s || /[?!]/.test(s)) return null
+  const tokens = s.toLowerCase().replace(/[«»"'`()]/g, ' ').split(/\s+/).filter(Boolean)
+  const nums = []
+  for (const raw of tokens) {
+    const tok = raw.replace(/^[№#]/, '')
+    if (/^\d{1,3}$/.test(tok)) { nums.push(Number(tok)); continue }
+    if (MUSIC_AUTHOR_PICK_WORDS.test(raw)) continue
+    return null
+  }
+  return nums.length === 1 ? nums[0] : null
 }
 
 /** Номер трека из последнего списка: «5», «№ 5», «трек 5», «пятый трек». */
