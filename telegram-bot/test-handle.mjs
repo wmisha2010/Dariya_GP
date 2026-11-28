@@ -1864,13 +1864,31 @@ console.log('\n── handleMessage: точные счётчики авторо�
   check('/tracks: Vadim — ровно 3 (uid + legacy)', byName.get('Vadim (@ixVadim)') === 3)
   check('/tracks: NV — ровно 2 (uid + legacy)', byName.get('NV (@NV95Nata)') === 2)
   check('/tracks: Deleted Account — ровно 2 отдельные записи', byName.get('Deleted Account') === 2)
-  check('/tracks: Yulia - не получила чужую legacy-«Юлию»', byName.get('Yulia - (@yuliyasneg)') === 1)
-  check('/tracks: legacy-«Юлия» привязана к профилю Юлия (@YurievnaJulia)', byName.get('Юлия (@YurievnaJulia)') === 3)
-  check('/tracks: legacy-ник «YurievnaJulia» привязан к тому же профилю', !byName.has('YurievnaJulia'))
-  check('/tracks: отдельного автора «Юлия» больше нет', !byName.has('Юлия'))
+  const juliaMerged = parsed.find((a) => a.count === 4 && a.name.includes('@yuliyasneg') && a.name.includes('@YurievnaJulia'))
+  check('/tracks: аккаунты одной Юли склеены в одного автора — 4 трека',
+    Boolean(juliaMerged))
+  check('/tracks: отдельных строк «Юлия» и «Yulia -» больше нет',
+    !byName.has('Юлия') && !byName.has('Юлия (@YurievnaJulia)') && !byName.has('Yulia - (@yuliyasneg)'))
+  check('/tracks: legacy-ник «YurievnaJulia» привязан к профилю Юли', !byName.has('YurievnaJulia'))
   check('/tracks: August Septemberov — 1', byName.get('August Septemberov') === 1)
   check('/tracks: сумма счётчиков равна числу строк каталога',
     parsed.reduce((sum, a) => sum + a.count, 0) === db.tracks.length)
+
+  // Счётчик автора в выдаче по имени должен совпадать со списком: 4, а не
+  // только 1 трек одного из двух аккаунтов.
+  const askBefore = sentMessages.length
+  const botListId = 500 + sentMessages.length
+  await handleMessage({
+    ...msg(9102),
+    text: 'покажи треки Юли',
+    reply_to_message: { message_id: botListId, from: { id: BOT_ID, is_bot: true }, text: out },
+  }, env2, ctx)
+  const askReply = sentMessages.slice(askBefore).join('\n')
+  check('/tracks: «покажи треки Юли» — те же 4 трека по обоим аккаунтам',
+    /Треки автора/.test(askReply) && /\(4\)/.test(askReply)
+    && askReply.includes('@yuliyasneg') && askReply.includes('@YurievnaJulia'))
+  check('/tracks: выдача по имени не теряет трек второго аккаунта',
+    /Осень/.test(askReply) || /Трек 6/.test(askReply))
 }
 
 console.log('\n── handleMessage: /tracks не угадывает при неоднозначном имени ──')
@@ -1907,7 +1925,7 @@ console.log('\n── handleMessage: /tracks не угадывает при не
   const parsed = [...out.matchAll(/^\d+\.\s+(.+?)\s+—\s+(\d+)\s+трек(?:а|ов)?/gm)]
     .map((m) => ({ name: m[1].trim(), count: Number(m[2]) }))
   const byName = new Map(parsed.map((a) => [a.name, a.count]))
-  check('/tracks: при двух профилях «Юлия» никто не получил чужую запись',
+  check('/tracks: профиль без загрузок не появился отдельной строкой',
     byName.get('Юлия (@julia_a)') === 1 && byName.get('Юлия (@julia_b)') === undefined)
   check('/tracks: неоднозначная legacy-«Юлия» осталась отдельной', byName.get('Юлия') === 1)
   check('/tracks: сумма счётчиков равна числу строк каталога',

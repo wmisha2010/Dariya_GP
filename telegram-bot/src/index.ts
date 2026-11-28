@@ -166,7 +166,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.26 (brain v3.98)'
+const VERSION = 'v0.6.27 (brain v3.98)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1106,14 +1106,16 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
   // затем однозначный канонический профиль, затем uid-автор с ровно тем же
   // каноническим именем. Никаких substring-совпадений: «Юлия» не должна
   // прибавляться к «Yulia - (@yuliyasneg)» только из-за общей основы.
-  const exactUids = new Map<string, Set<string>>()
+  // null — форма совпадает с несколькими профилями, привязывать нельзя.
+  const exactProfile = new Map<string, any | null>()
   for (const p of Array.isArray(participants) ? participants : []) {
     const pid = String(p?.user_id ?? p?.userId ?? '').trim()
     if (!pid) continue
     for (const form of musicParticipantExactNames(p)) {
-      const ids = exactUids.get(form) || new Set<string>()
-      ids.add(pid)
-      exactUids.set(form, ids)
+      const known = exactProfile.get(form)
+      if (known === null) continue
+      const sameProfile = known && String(known.user_id ?? known.userId) === pid
+      exactProfile.set(form, sameProfile ? known : known ? null : p)
     }
   }
   const profileByKey = new Map<string, any>()
@@ -1139,9 +1141,8 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
     const key = musicUploaderKey(group.name)
     // 1. Точное совпадение имени/ника с единственным профилем — самый надёжный
     //    признак: канонические ключи «Юлия» и «Yulia» совпадают, а имя — нет.
-    const exact = exactUids.get(musicExactNameForm(group.name))
-    if (exact && exact.size === 1) {
-      const [exactUid] = [...exact]
+    const exactUid = String(exactProfile.get(musicExactNameForm(group.name))?.user_id ?? '').trim()
+    if (exactUid) {
       bindLegacy(exactUid, byId.get(exactUid), group)
       continue
     }
@@ -1158,7 +1159,28 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
     // 4. Иначе оставляем отдельным автором — лучше, чем приписать чужое.
     entries.push({ name: group.name, count: group.count, userId: '' })
   }
-  const sorted = entries.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
+  // Аккаунты одного человека (одинаковое каноническое имя, например «Юлия» и
+  // «Yulia» — это один автор): суммируем их треки в одну строку.
+  const grouped: Array<{ name: string; count: number; userId: string }> = []
+  const byPerson = new Map<string, Array<{ name: string; count: number; userId: string }>>()
+  for (const entry of entries) {
+    const key = entry.userId ? musicAuthorPersonKey(byId.get(entry.userId)) : ''
+    if (!key) { grouped.push(entry); continue }
+    const list = byPerson.get(key)
+    if (list) list.push(entry)
+    else byPerson.set(key, [entry])
+  }
+  for (const list of byPerson.values()) {
+    if (list.length === 1) { grouped.push(list[0]); continue }
+    const ranked = [...list].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
+    const names = [...new Set(ranked.map((e) => e.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'))
+    grouped.push({
+      name: names.join(' + '),
+      count: ranked.reduce((sum, e) => sum + e.count, 0),
+      userId: ranked[0].userId,
+    })
+  }
+  const sorted = grouped.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
   return limit > 0 ? sorted.slice(0, limit) : sorted
 }
 
@@ -1337,11 +1359,9 @@ function musicCanonicalNameToken(token: string): string {
 /** Ключ имени загрузчика: без служебной метки «[TG: …]», @, регистра,
  *  с транслитерацией и снятой падежной формой. */
 function musicUploaderKey(value: any): string {
-  const cleaned = musicAuthorDisplayName(String(value || '').replace(/^@/, ''))
-  const tokens = String(cleaned || '')
-    .toLowerCase()
+  const tokens = normalizeMusicSharedBy(musicAuthorDisplayName(String(value || '').replace(/^@/, '')))
     .replace(/ё/g, 'е')
-    .replace(/[^a-zа-я0-9]+/gi, ' ')
+    .replace(/[^a-zа-я0-9]+/g, ' ')
     .split(/\s+/)
     .filter(Boolean)
   return tokens.map((t) => musicCanonicalNameToken(t)).filter(Boolean).join(' ')
@@ -1361,11 +1381,7 @@ function musicUploaderNameMatches(raw: any, wanted: string[]): boolean {
 
 /** Точная форма имени для сравнения без транслита и снятия окончаний. */
 function musicExactNameForm(value: any): string {
-  return musicAuthorDisplayName(String(value || '').replace(/^@/, ''))
-    .toLowerCase()
-    .replace(/ё/g, 'е')
-    .replace(/\s+/g, ' ')
-    .trim()
+  return normalizeMusicSharedBy(musicAuthorDisplayName(String(value || '').replace(/^@/, ''))).replace(/ё/g, 'е')
 }
 
 /** Точные формы имени участника: display, ник, имя, имя+фамилия, подтверждённое имя. */
@@ -1422,6 +1438,51 @@ function musicTracksByUploader(rows: any[], term: string, ids: string[], partici
       return musicUploaderNameMatches(track?.shared_by, wanted)
     })
     .sort((a, b) => Number(b?.created_at || 0) - Number(a?.created_at || 0))
+}
+
+/** Каноническое имя человека по профилю — для склейки его аккаунтов. */
+function musicAuthorPersonKey(profile: any): string {
+  return musicUploaderKey(profile?.first_name || profile?.display || '')
+}
+
+/** Все аккаунты одного автора: профили с тем же каноническим именем. */
+function musicAuthorAccountIds(participants: any[], seedIds: string[]): string[] {
+  const list = Array.isArray(participants) ? participants : []
+  const seeds = new Set((seedIds || []).map((v) => String(v || '').trim()).filter(Boolean))
+  const keys = new Set<string>()
+  for (const p of list) {
+    if (!seeds.has(String(p?.user_id ?? p?.userId ?? ''))) continue
+    const key = musicAuthorPersonKey(p)
+    if (key) keys.add(key)
+  }
+  if (!keys.size) return [...seeds]
+  const ids = new Set(seeds)
+  for (const p of list) {
+    if (keys.has(musicAuthorPersonKey(p))) ids.add(String(p?.user_id ?? p?.userId ?? ''))
+  }
+  ids.delete('')
+  return [...ids]
+}
+
+/** Профили автора по убыванию числа его треков — для подписи и основного аккаунта. */
+function musicAuthorProfilesRanked(rows: any[], participants: any[], ids: string[]): any[] {
+  const set = new Set((ids || []).map((v) => String(v || '')))
+  const counts = new Map<string, number>()
+  for (const t of Array.isArray(rows) ? rows : []) {
+    const uid = String(t?.shared_by_user_id || '').trim()
+    if (uid) counts.set(uid, (counts.get(uid) || 0) + 1)
+  }
+  return (Array.isArray(participants) ? participants : [])
+    .filter((p: any) => set.has(String(p?.user_id ?? p?.userId ?? '')))
+    .sort((a: any, b: any) => (counts.get(String(b?.user_id ?? b?.userId)) || 0) - (counts.get(String(a?.user_id ?? a?.userId)) || 0))
+}
+
+/** Подпись автора со всеми его аккаунтами: «Yulia - (@yuliyasneg) + Юлия (@YurievnaJulia)». */
+function musicAuthorGroupLabel(rows: any[], participants: any[], ids: string[], fallback = ''): string {
+  const names = [...new Set(musicAuthorProfilesRanked(rows, participants, ids)
+    .map((p: any) => String(p?.display || '').trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'ru'))
+  return names.length ? names.join(' + ') : fallback
 }
 
 /** Имена участников, чьи треки выдаём, — чтобы подтянуть старые записи без id. */
@@ -1627,8 +1688,9 @@ async function handleMusicAuthorTracks(
   const catalogChats = await musicCatalogChatIds(db, chatId, env)
   const participants = await loadMusicParticipants(db, catalogChats)
   const ownerAlias = isOwnerMusicAlias(term, env)
-  const knownIds = [...matchingParticipantIds(participants, term)]
-  if (ownerAlias && env?.OWNER_USER_ID) knownIds.unshift(String(env.OWNER_USER_ID))
+  // Явно выбранный автор — только его аккаунты; иначе все, чьё имя подошло.
+  const knownIds = musicAuthorAccountIds(participants, authorUserId ? [authorUserId] : matchingParticipantIds(participants, term))
+  if (ownerAlias && env?.OWNER_USER_ID && !knownIds.includes(String(env.OWNER_USER_ID))) knownIds.unshift(String(env.OWNER_USER_ID))
   const uploaderIds = musicUploaderIds(rows, term, knownIds, authorUserId)
   const ranked = musicTracksByUploader(rows, term, uploaderIds, musicUploaderDisplayNames(participants, uploaderIds))
   if (!ranked.length) {
@@ -1636,10 +1698,10 @@ async function handleMusicAuthorTracks(
     return true
   }
   // Запоминаем автора для следующих запросов местоимением: «дай его треки».
-  const author = participants.find((p: any) => authorUserId && String(p.user_id) === String(authorUserId))
-    || participants.find((p: any) => uploaderIds.includes(String(p.user_id)))
-  const authorLabel = String(author?.display || '').trim() || musicAuthorDisplayName(term) || term
-  const authorId = String(authorUserId || author?.user_id || '')
+  const authorProfiles = musicAuthorProfilesRanked(rows, participants, uploaderIds)
+  const authorLabel = musicAuthorGroupLabel(rows, participants, uploaderIds)
+    || musicAuthorDisplayName(term) || term
+  const authorId = String(authorUserId || authorProfiles[0]?.user_id || '')
   if (kind === 'performer') {
     // Продолжение цепочки только для того же автора; новый запрос — с начала.
     const continued = continueFrom && musicSameLastAuthor(continueFrom, authorLabel, authorId, term)
@@ -1699,8 +1761,8 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const participants = await loadMusicParticipants(db, catalogChats)
     const term = ask.term
     const ownerAlias = isOwnerMusicAlias(term, env)
-    const knownIds = [...matchingParticipantIds(participants, term)]
-    if (ownerAlias && env?.OWNER_USER_ID) knownIds.unshift(String(env.OWNER_USER_ID))
+    const knownIds = musicAuthorAccountIds(participants, matchingParticipantIds(participants, term))
+    if (ownerAlias && env?.OWNER_USER_ID && !knownIds.includes(String(env.OWNER_USER_ID))) knownIds.unshift(String(env.OWNER_USER_ID))
     const uploaderIds = term ? musicUploaderIds(rows, term, knownIds) : []
     const candidates = term
       ? musicTracksByUploader(rows, term, uploaderIds, musicUploaderDisplayNames(participants, uploaderIds))
