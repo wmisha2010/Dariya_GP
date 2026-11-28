@@ -162,7 +162,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.11 (brain v3.91)'
+const VERSION = 'v0.6.12 (brain v3.92)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1068,6 +1068,46 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 10): Array<
     .slice(0, limit)
 }
 
+function musicAuthorDirectHit(track: any, term: string): boolean {
+  const needle = String(term || '').toLowerCase()
+  if (!needle) return false
+  return ['performer', 'title', 'file_name', 'caption', 'shared_by']
+    .some((field) => String(track?.[field] || '').toLowerCase().includes(needle))
+}
+
+function collectMusicAuthorUserIds(rows: any[], term: string): string[] {
+  const t = String(term || '').trim()
+  if (!t.startsWith('@')) return []
+  const ids = new Set<string>()
+  for (const track of Array.isArray(rows) ? rows : []) {
+    if (!musicAuthorDirectHit(track, t)) continue
+    const uid = String(track?.shared_by_user_id || '').trim()
+    const sharedBy = String(track?.shared_by || '').trim().toLowerCase()
+    if (!uid || sharedBy === 'deleted account' || uid.toLowerCase() === 'deleted account') continue
+    ids.add(uid)
+  }
+  return [...ids]
+}
+
+function expandMusicAuthorRows(rows: any[], term: string): any[] {
+  const t = String(term || '').trim()
+  if (!t.startsWith('@')) return Array.isArray(rows) ? rows : []
+  const direct = (Array.isArray(rows) ? rows : []).filter((track) => musicAuthorDirectHit(track, t))
+  const ids = new Set(collectMusicAuthorUserIds(rows, t))
+  const expanded = ids.size
+    ? (Array.isArray(rows) ? rows : []).filter((track) => ids.has(String(track?.shared_by_user_id || '').trim()))
+    : []
+  const seen = new Set()
+  const out: any[] = []
+  for (const track of [...direct, ...expanded]) {
+    const key = track?.id ?? track?.file_unique_id ?? track
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(track)
+  }
+  return out.length ? out : (Array.isArray(rows) ? rows : [])
+}
+
 async function sendMusicAudio(token: string, chatId: number, threadId: number | undefined, track: any, replyTo?: number): Promise<boolean> {
   const payload: Record<string, unknown> = { chat_id: chatId, audio: String(track?.file_id || '') }
   if (threadId) payload.message_thread_id = Number(threadId) || threadId
@@ -1248,10 +1288,12 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const participants = await loadMusicParticipants(db, catalogChats)
     const term = ask.term
     const ownerAlias = isOwnerMusicAlias(term, env)
+    const atIds = collectMusicAuthorUserIds(rows, term)
+    const expandedRows = expandMusicAuthorRows(rows, term)
     const participantIds = ownerAlias && env?.OWNER_USER_ID
-      ? [String(env.OWNER_USER_ID)]
-      : (term ? matchingParticipantIds(participants, term) : [])
-    const candidates = term ? rankMusicByAuthor(rows, term, participantIds) : rows
+      ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
+      : [...atIds, ...matchingParticipantIds(participants, term)]
+    const candidates = term ? rankMusicByAuthor(expandedRows, term, participantIds) : rows
     if (term && !candidates.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
       return true
@@ -1295,10 +1337,12 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
     const catalogChats = await musicCatalogChatIds(db, chatId, env)
     const participants = await loadMusicParticipants(db, catalogChats)
     const ownerAlias = isOwnerMusicAlias(term, env)
+    const atIds = collectMusicAuthorUserIds(rows, term)
+    const expandedRows = expandMusicAuthorRows(rows, term)
     const participantIds = ownerAlias && env?.OWNER_USER_ID
-      ? [String(env.OWNER_USER_ID), ...matchingParticipantIds(participants, term)]
-      : matchingParticipantIds(participants, term)
-    const ranked = rankMusicByAuthor(rows, term, participantIds)
+      ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
+      : [...atIds, ...matchingParticipantIds(participants, term)]
+    const ranked = rankMusicByAuthor(expandedRows, term, participantIds)
     if (!ranked.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, replyTo)
       return true
@@ -1732,10 +1776,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }
     const term = args
     const ownerAlias = isOwnerMusicAlias(term, env)
+    const atIds = collectMusicAuthorUserIds(rows, term)
+    const expandedRows = expandMusicAuthorRows(rows, term)
     const participantIds = ownerAlias && env?.OWNER_USER_ID
-      ? [String(env.OWNER_USER_ID), ...matchingParticipantIds(participants, term)]
-      : matchingParticipantIds(participants, term)
-    const ranked = rankMusicByAuthor(rows, term, participantIds)
+      ? [String(env.OWNER_USER_ID), ...atIds, ...matchingParticipantIds(participants, term)]
+      : [...atIds, ...matchingParticipantIds(participants, term)]
+    const ranked = rankMusicByAuthor(expandedRows, term, participantIds)
     if (!ranked.length) {
       await sendMessage(token, chatId, `У автора «${term}» в каталоге пока нет треков.`, isPrivate ? undefined : msg.message_id)
       return
