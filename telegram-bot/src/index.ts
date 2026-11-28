@@ -166,7 +166,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.23 (brain v3.98)'
+const VERSION = 'v0.6.24 (brain v3.98)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1437,6 +1437,18 @@ async function saveMusicListState(db: any, chatId: number | string, state: Music
   await setBotSetting(db, musicListStateKey(chatId), JSON.stringify({ ...state, saved_at: Date.now() }))
 }
 
+/** В группе без обращения авто-выбор из списка разрешён только 10 минут. */
+const GROUP_MUSIC_SELECTION_TTL_MS = 10 * 60 * 1000
+
+function isRecentGroupMusicSelection(state: any): boolean {
+  return Boolean(state) && Date.now() - Number(state?.saved_at || 0) <= GROUP_MUSIC_SELECTION_TTL_MS
+}
+
+/** Строгий выбор номера: «1», «№2», «1 дай список» — без произвольных фраз. */
+function isStrictMusicNumberPick(text: string): boolean {
+  return parseMusicListPick(text) !== null || parseMusicAuthorListPick(text) !== null
+}
+
 // «Такого трека нет» → короткое уточнение вроде «про Мишку» можно
 // отправить в каталог, не дожидаясь нового явного «скинь трек».
 const MUSIC_NO_RESULT_TTL_MS = 10 * 60 * 1000
@@ -2153,6 +2165,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   // Обращение: в личке — всегда; в группе — имя Дарии, @бот или ответ на её сообщение
   let command = ''
+  let groupMusicSelection = false
   if (isPrivate) {
     command = withoutMention.trim()
   } else {
@@ -2164,13 +2177,27 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     // без обращения («Красноярск»), принимаем это как ответ на pending-вопрос.
     const pendingAskEarly = weatherAskPending.get(`${chatId}:${userId}`)
     const pendingCityReply = !!pendingAskEarly && Date.now() - pendingAskEarly < 5 * 60 * 1000 && !!weatherCityReply(text)
-    let pendingMusicReply = false
-    if (!incomingPlan.addressed && !pendingCityReply && parseMusicClarification(text)) {
-      const pendingMusicAt = musicNoResultPending.get(String(chatId))
-      pendingMusicReply = (!!pendingMusicAt && Date.now() - pendingMusicAt < MUSIC_NO_RESULT_TTL_MS)
-        || await hasMusicNoResult(await ensureSchema(env), chatId, text)
+    // Без обращения и реплая боту музыкальный перехват в группе допустим
+    // только как строгий выбор из недавно показанного списка.
+    if (!incomingPlan.addressed && !pendingCityReply) {
+      const raw = withoutMention.trim()
+      const words = raw.split(/\s+/).filter(Boolean)
+      const numberPick = isStrictMusicNumberPick(raw)
+      const shortCandidate = words.length > 0 && words.length <= 4 && !/[?？]/.test(raw)
+      if (numberPick || shortCandidate) {
+        const [trackListState, authorListState] = await Promise.all([
+          loadMusicListState(catalogDb, chatId),
+          loadMusicAuthorListState(catalogDb, chatId),
+        ])
+        const recentTrackList = isRecentGroupMusicSelection(trackListState)
+        const recentAuthorList = isRecentGroupMusicSelection(authorListState)
+        const authorPick = recentAuthorList && authorListState
+          ? resolveAuthorFromAuthorList(raw, authorListState.authors)
+          : null
+        groupMusicSelection = (recentTrackList && numberPick) || (recentAuthorList && (numberPick || Boolean(authorPick)))
+      }
     }
-    if (!incomingPlan.addressed && !pendingCityReply && !pendingMusicReply) {
+    if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection) {
       // не к нам обращение — но в группе это фон разговора: запоминаем как свежий контекст
       recordGroupChatter(chatId, msg, chatterOn)
       return
@@ -2365,6 +2392,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         }
       }
       if (await handleMusicListFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {
+        stopTyping()
+        return
+      }
+      // В группе без обращения это был только выбор из списка; если он не сработал,
+      // не проваливаемся в поиск по названию/уточнение.
+      if (groupMusicSelection) {
         stopTyping()
         return
       }

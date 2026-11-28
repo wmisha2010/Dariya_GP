@@ -895,16 +895,45 @@ console.log('\n── handleMessage: музыкальный каталог ─�
     sentMessages.slice(msgBefore2).some((t) => /нет|не нашл/i.test(t)))
   check('music: без фоновых задач', bg.length === 0)
 
-  const groupClarifyAudio = sentAudio.length
-  const groupClarifyMsg = sentMessages.length
+  // Групповой флуд без обращения и без реплая боту не должен запускать каталог,
+  // даже если до этого бот честно ответил «такого трека нет».
+  const noiseLlm = llmSystems.length
+  const noiseAudio = sentAudio.length
+  const noiseMsg = sentMessages.length
   await handleMessage(groupMsg({
     message_id: 3031,
     message_thread_id: 9000,
-    text: 'про Мишку',
+    text: 'Это же юзер бота',
   }), musicEnv, ctx)
-  check('music search: в группе короткое уточнение без обращения после нет-трека',
-    sentAudio.length === groupClarifyAudio
-      && sentMessages.slice(groupClarifyMsg).some((t) => /Треки по запросу «Мишку» \(2\)/.test(t)))
+  check('music search: группа без обращения и реплая — «Это же юзер бота» полностью игнорируется',
+    sentMessages.length === noiseMsg && sentAudio.length === noiseAudio && llmSystems.length === noiseLlm)
+
+  // Реплай на сообщение бота — музыкальный перехват разрешён.
+  const replyBotAudio = sentAudio.length
+  await handleMessage(groupMsg({
+    message_id: 3032,
+    message_thread_id: 9000,
+    text: 'скинь трек Варежка',
+    reply_to_message: {
+      message_id: 500 + sentMessages.length,
+      message_thread_id: 9000,
+      chat: { id: musicChat, type: 'supergroup' },
+      from: { id: BOT_ID, is_bot: true, first_name: 'Дария' },
+      text: 'Что-нибудь ещё?',
+    },
+  }), musicEnv, ctx)
+  check('music search: реплай на сообщение бота — трек Варежка найден',
+    sentAudio.slice(replyBotAudio).some((p) => p.audio === 'audio-varezhka'))
+
+  // Явное обращение по имени — тоже разрешено.
+  const addressedAudio = sentAudio.length
+  await handleMessage(groupMsg({
+    message_id: 3033,
+    message_thread_id: 9000,
+    text: 'Даша, скинь трек Варежка',
+  }), musicEnv, ctx)
+  check('music search: обращение «Даша» — трек Варежка найден',
+    sentAudio.slice(addressedAudio).some((p) => p.audio === 'audio-varezhka'))
 }
 
 console.log('\n── handleMessage: доступ к музыкальному каталогу в личке ──')
