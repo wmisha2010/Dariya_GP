@@ -4818,6 +4818,9 @@ export function parseMusicAuthorQuery(text) {
   if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
   m = s.match(new RegExp(`^(?:это\\s+)?(?:все|всех)\\s+${MUSIC_PLURAL_NOUN_RE}\\s+(.+)$`, 'i'))
   if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // Короткие запросы автора без глагола/предлога: «треки Korsow», «песни Korsow», «треки @ник».
+  m = s.match(/^(?:треки|треков|песни|песен|композиции|композиций)\s+(.+)$/i)
+  if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
   // Рекомендации из каталога: «порекомендуй/посоветуй песни [автор]»
   m = s.match(/(?:порекомендуй|посоветуй|рекомендуй)\s+(?:мне\s+)?(?:треки|треков|трек|песни|песен|песню|песня|музыку|композицию|аудио)\s*(.*)$/i)
   if (m) return { kind: 'recommend', term: cleanMusicAuthor(m[1] || '') }
@@ -4873,6 +4876,10 @@ export function isMusicRequest(text) {
   if (new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+\\S`, 'i').test(s)) return true
   if (/(порекомендуй|посоветуй|рекомендуй).*(?:песн|трек|музык|композиц|аудио)/i.test(s)) return true
   if (/(кто\s+(?:больше|больше\s+всех|больше\s+всего).*(?:опубликовал|выложил|загрузил|добавил|скинул|залил)|(?:топ\s+(?:авторов|участников))|(?:рейтинг\s+по\s+(?:трекам|песням|музыке)))/i.test(s)) return true
+  // Короткие запросы без глагола: «трек/песня <название>» → поиск трека; «треки/песни <автор>» → список автора.
+  const shortStripped = stripMusicAddress(s)
+  if (/^(?:трек|песня|песню|композиция|аудио)\s+\S/i.test(shortStripped)) return true
+  if (/^(?:треки|треков|песни|песен|композиции|композиций)\s+\S/i.test(shortStripped)) return true
   return MUSIC_REQUEST_RE.test(s)
 }
 
