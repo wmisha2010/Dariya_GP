@@ -871,6 +871,11 @@ console.log('── Контекст поиска: честность ──')
   check('контекст: товар с ценой — ссылка в блоке', priceCtx.includes('https://www.ozon.ru/category/ochki'))
   check('контекст: товар с ценой — просим цену и ссылку',
     /ссылк/i.test(priceCtx) && !/не выводи ссылки/i.test(priceCtx))
+  const cityCtx = formatSearchContext([
+    { title: 'Очки на OZON', url: 'https://www.ozon.ru/category/ochki', snippet: 'Очки от 133 ₽' },
+  ], 'очки цена руб site:ozon.ru', { city: 'Ачинск' })
+  check('контекст: город дошёл до ответа', cityCtx.includes('Ачинск') && /достав/i.test(cityCtx))
+  check('контекст: без города лишней строки нет', !/Собеседник в городе/.test(priceCtx))
 }
 
 console.log('── Погода: ответ городом и короткое подтверждение ──')
@@ -2370,10 +2375,12 @@ console.log('\n── Реплай-уточнение: «посмотри тар
     buildSearchQuery(threadSearchSeed('посмотри тарифы', { quotedText: botAnswer }), { noCurrencyMarker: true }) === 'Riverflow 2.6 Pro тарифы цена')
   check('reply: цены товара по умолчанию всё ещё с «руб»', /руб/.test(buildSearchQuery('где купить чайник')))
   check('цена: «подешевле» — ценовой запрос', isPriceQuery('найди очки подешевле'))
-  check('цена: RU-товар ищется на площадке с ценой',
-    /site:ozon\.ru/.test(buildSearchQuery('найди очки подешевле')))
-  check('цена: названный Wildberries — ищем на нём',
-    /site:wildberries\.ru/.test(buildSearchQuery('найди очки на вайлдберриз подешевле')))
+  check('цена: RU-товар ищется сразу на Ozon и Wildberries',
+    /site:ozon\.ru OR site:wildberries\.ru/.test(buildSearchQuery('найди очки подешевле')))
+  check('цена: названный Wildberries — ищем только на нём',
+    buildSearchQuery('найди очки на вайлдберриз подешевле') === 'очки цена руб купить site:wildberries.ru')
+  check('цена: город не ломает запрос к маркетплейсу',
+    !/Ачинск/i.test(buildSearchQuery('найди очки в Ачинске до 2000 рублей')))
   check('цена: подписка остаётся без маркетплейсов',
     !/Wildberries/.test(buildSearchQuery('сколько стоит подписка на ChatGPT', { noCurrencyMarker: true })))
 }
@@ -2613,6 +2620,14 @@ console.log('\n── Кэш, картинки, релевантность ─�
     { title: 'Чайник Polaris', snippet: 'отзывы', url: 'https://c' },
   ]
   check('rank: мусор отсеян при 2 совпадениях', rankSearchResults(mixed, 'чайник цена').length === 2)
+  check('rank: в цене магазин важнее статей', rankSearchResults([
+    { title: 'Bing', url: 'https://www.seroundtable.com/x', snippet: 'Bing testing related searches' },
+    { title: 'Очки', url: 'https://www.ozon.ru/category/ochki', snippet: 'Очки 107 ₽' },
+  ], 'очки цена').length === 1)
+  check('rank: зеркало маркетплейса в чужой валюте отброшено', rankSearchResults([
+    { title: 'Очки', url: 'https://global.wildberries.ru/catalog/x', snippet: '1 470 ₸' },
+    { title: 'Очки', url: 'https://www.ozon.ru/category/ochki', snippet: '107 ₽' },
+  ], 'очки цена').every((r) => !/global\.wildberries/.test(r.url)))
   check('rank: антибот-заглушка маркетплейса отброшена', rankSearchResults([
     { title: 'Ozon', url: 'https://www.ozon.ru/category/x', snippet: 'Похоже, нет соединения' },
     { title: 'Очки', url: 'https://www.ozon.ru/category/ochki', snippet: 'Очки 133 ₽' },

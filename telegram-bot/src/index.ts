@@ -166,7 +166,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.28 (brain v3.99)'
+const VERSION = 'v0.6.29 (brain v4.00)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2957,7 +2957,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         .filter((r: any) => r && /^https?:\/\//i.test(String(r.url || '')))
         .slice(0, 4)
         .map((r: any) => ({ title: String(r.title || ''), url: String(r.url) }))
-      webContext = formatSearchContext(results, searchQuery || seed, { detail: detailMode, item: detailItemText })
+      webContext = formatSearchContext(results, searchQuery || seed, {
+        detail: detailMode,
+        item: detailItemText,
+        // Город — в ответ, а не в запрос: в запросе к маркетплейсу он превращает
+        // карточки с ценами в случайные страницы Ozon
+        city: isPriceQuery(seed) ? (extractWeatherCity(seed) || storedCity || '') : '',
+      })
       // Запасной вариант картинки — пул поисковика: страницы читаются ниже
       searchImages = searchImageUrls(results)
       // Точная погода open-meteo — готовая карточка: отправляем её как есть
