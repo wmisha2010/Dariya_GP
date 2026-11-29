@@ -3433,7 +3433,8 @@ async function handleStatus(env: Env): Promise<Response> {
       const info = await tgCall(token, 'getWebhookInfo')
       webhookInfo = info?.ok
         ? `<p>Webhook: <code>${info.result.url || 'не установлен'}</code></p>` +
-          `<p>Ожидают доставки: ${info.result.pending_update_count ?? 0}</p>`
+          `<p>Ожидают доставки: ${info.result.pending_update_count ?? 0}</p>` +
+          `<p>Типы апдейтов: <code>${(info.result.allowed_updates || []).join(', ') || 'все'}</code></p>`
         : '<p>getWebhookInfo: ошибка (проверьте токен)</p>'
     } catch {
       webhookInfo = '<p>getWebhookInfo: недоступен</p>'
