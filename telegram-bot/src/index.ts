@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.65 (brain v4.31) — инлайн-кнопки сводки'
+const VERSION = 'v0.6.66 (brain v4.31) — кнопки сводки: callback_query в подписке'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1907,7 +1907,7 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
   return true
 }
 
-async function sendMessage(token: string, chatId: number, text: string, replyTo?: number) {
+async function sendMessage(token: string, chatId: number, text: string, replyTo?: number, replyMarkup?: unknown) {
   // v0.3.21: Telegram берёт максимум 4096 символов на сообщение и отклоняет
   // длинный текст ЦЕЛИКОМ — режем на части и отправляем по порядку
   // Режем с оглядкой на HTML: жирный удлиняет текст, сырые 4000 нужно ужать
@@ -1923,6 +1923,8 @@ async function sendMessage(token: string, chatId: number, text: string, replyTo?
       disable_web_page_preview: false,
     }
     if (replyTo && i === 0) payload.reply_to_message_id = replyTo
+    // Клавиатура — на последнем куске: сводка может не влезть в один месседж
+    if (replyMarkup && i === chunks.length - 1) payload.reply_markup = replyMarkup
     last = await tgCall(token, 'sendMessage', payload)
     // Разметка не разобралась — повторяем простым текстом, ответ не теряем
     if ((last as any)?.ok === false) {
@@ -1932,10 +1934,21 @@ async function sendMessage(token: string, chatId: number, text: string, replyTo?
         disable_web_page_preview: false,
       }
       if (replyTo && i === 0) plain.reply_to_message_id = replyTo
+      if (replyMarkup && i === chunks.length - 1) plain.reply_markup = replyMarkup
       last = await tgCall(token, 'sendMessage', plain)
     }
   }
   return last
+}
+
+/** Клавиатура «1..N» под новостной сводкой. В callback_data только номер
+ *  пункта: id сводки Telegram сам приложит к клику в cq.message. */
+function newsDigestKeyboard(digest: any): unknown {
+  const items = Array.isArray(digest?.items) ? digest.items : []
+  if (!items.length) return undefined
+  return {
+    inline_keyboard: [items.map((_: unknown, i: number) => ({ text: String(i + 1), callback_data: `nd:${i + 1}` }))],
+  }
 }
 
 /** Индикатор «печатает…» (v0.3.34): Telegram показывает статус ~5с после каждого
@@ -2405,7 +2418,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   void chatActionLoop(token, chatId, action, () => typingOn)
   // любая отправка ответа гасит индикатор — не надо помнить про каждый return
   const stopTyping = () => { typingOn = false }
-  const sendMessageStopped: typeof sendMessage = async (t, c, body, replyTo) => { stopTyping(); return sendMessage(t, c, body, replyTo) }
+  const sendMessageStopped: typeof sendMessage = async (t, c, body, replyTo, markup) => { stopTyping(); return sendMessage(t, c, body, replyTo, markup) }
   const sendPhotoReplyStopped = async (t: string, c: number, body: string, url: string, replyTo?: number) => { stopTyping(); return sendPhotoReply(t, c, body, url, replyTo) }
   const sendPhotoStopped: typeof sendPhoto = async (t, c, b64, mime, cap, replyTo) => { stopTyping(); return sendPhoto(t, c, b64, mime, cap, replyTo) }
 
@@ -3315,7 +3328,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }
     }
     if (!withPhoto) {
-      const sent = await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+      const sent = await sendMessageStopped(
+        token, chatId, reply, isPrivate ? undefined : msg.message_id, newsDigestKeyboard(newsDigest),
+      )
       sentTelegramId = Number((sent as any)?.result?.message_id) || 0
     }
   }
@@ -3329,64 +3344,47 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       text: newsDigest.text,
       items: newsDigest.items,
     }, env)
-    // Инлайн-кнопки 1..N под сводкой: клик = «N подробнее» по этому пункту.
-    // Клавиатура вешается на последнее сообщение сводки (оно же несёт message_id
-    // снимка). Ошибка редактирования не фатальна — текстовая команда остаётся.
-    const items = Array.isArray(newsDigest.items) ? newsDigest.items : []
-    if (sentTelegramId && items.length) {
-      const keyboard = [items.map((it: any, i: number) => ({
-        text: String(i + 1),
-        callback_data: `nd:${sentTelegramId}:${i + 1}`,
-      }))]
-      await tgCall(token, 'editMessageReplyMarkup', {
-        chat_id: chatId,
-        message_id: sentTelegramId,
-        reply_markup: { inline_keyboard: keyboard },
-      }).catch(() => null)
-    }
   }
 }
 
 // ── Callback-кнопки новостной сводки (инлайн 1..N) ──────────────────────
-async function handleCallbackQuery(cq: any, env: Env, ctx: ExecutionContext): Promise<void> {
+/** Клик по кнопке «N» под сводкой. Данные кнопки — только номер: id самой
+ *  сводки берём из cq.message, на которой висит клавиатура. Дальше собираем
+ *  обычный запрос «N подробнее» реплаем на сводку — вся логика разбора
+ *  статьи остаётся в handleMessage, дублировать её не нужно. */
+export async function handleCallbackQuery(cq: any, env: Env, ctx: ExecutionContext): Promise<void> {
   const token = env.TELEGRAM_BOT_TOKEN || ''
-  if (!token) return
-  const chatId: number = cq?.message?.chat?.id
-  const fromId: number = Number(cq?.from?.id ?? chatId)
-  const cqId: string = String(cq?.id || '')
-  // Убираем «часики» сразу, чтобы клик ощущался отзывчиво.
-  void tgCall(token, 'answerCallbackQuery', { callback_query_id: cqId, text: 'Загружаю…' }).catch(() => null)
-  if (!chatId) return
-  const data = String(cq?.data || '')
-  const m = data.match(/^nd:(\d+):(\d+)$/) // nd:<messageId>:<номер пункта>
-  if (!m) {
-    void tgCall(token, 'answerCallbackQuery', { callback_query_id: cqId, text: 'Не поняла кнопку', show_alert: false }).catch(() => null)
+  const cqId = String(cq?.id || '')
+  const chat = cq?.message?.chat
+  const digestMessageId = Number(cq?.message?.message_id) || 0
+  const idx = Number(String(cq?.data || '').match(/^nd:(\d+)$/)?.[1]) || 0
+  const answer = (text: string) => {
+    if (token && cqId) void tgCall(token, 'answerCallbackQuery', { callback_query_id: cqId, text }).catch(() => null)
+  }
+  if (!token || !chat?.id || !digestMessageId || idx < 1) {
+    answer('Не поняла кнопку')
     return
   }
-  const digestMessageId = Number(m[1])
-  const idx = Number(m[2])
-  if (!Number.isFinite(idx) || idx < 1) return
-  const botId = await getBotId(token)
-  // Синтетическое сообщение: «N подробнее» как реплай на сводку — переиспользуем
-  // всю логику пересказа статьи, не дублируя её.
-  const syntheticMsg: any = {
-    message_id: 0,
-    chat: cq.message.chat,
-    from: cq.from,
-    date: Math.floor(Date.now() / 1000),
-    text: `${idx} подробнее`,
-    reply_to_message: {
-      message_id: digestMessageId,
-      from: { id: botId, is_bot: true, first_name: 'Дария' },
-      text: String(cq?.message?.text || ''),
-    },
-  }
+  // Гасим «часики» до похода за статьёй: чтение страницы занимает секунды.
+  answer('Загружаю…')
+  const botId = cachedBotId || await getBotId(token)
   try {
-    await handleMessage(syntheticMsg, env, ctx)
+    await handleMessage({
+      message_id: 0,
+      chat,
+      from: cq.from,
+      date: Math.floor(Date.now() / 1000),
+      text: `${idx} подробнее`,
+      reply_to_message: {
+        message_id: digestMessageId,
+        from: { id: botId, is_bot: true, first_name: 'Дария' },
+        text: String(cq?.message?.text || ''),
+      },
+    }, env, ctx)
   } catch (e) {
     console.error('callback handle failed', e)
     await tgCall(token, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: chat.id,
       text: 'Что-то у меня сломалось на этом пункте 🙈 Повтори, пожалуйста.',
     }).catch(() => null)
   }
@@ -3507,7 +3505,7 @@ async function handleSetup(url: URL, env: Env): Promise<Response> {
   const result = await tgCall(token, 'setWebhook', {
     url: webhookUrl,
     secret_token: secretToken,
-    allowed_updates: ['message'],
+    allowed_updates: ['message', 'callback_query'],
   })
 
   if (!result?.ok) {
@@ -4180,7 +4178,38 @@ async function handleLlmTest(url: URL, env: Env): Promise<Response> {
   return json(out)
 }
 
-async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+/** Старый /setup подписывался только на `message`, поэтому Telegram вообще
+ *  не доставлял клики по кнопкам. Перерегистрируем вебхук сами — один раз
+ *  на изолят, отметка в Cache API на 6 часов, чтобы не дёргать Bot API
+ *  на каждом холодном старте. */
+let callbackUpdatesReady: Promise<void> | null = null
+function ensureCallbackUpdates(token: string, origin: string): Promise<void> {
+  if (callbackUpdatesReady) return callbackUpdatesReady
+  callbackUpdatesReady = (async () => {
+    try {
+      const cache = typeof caches !== 'undefined' ? caches.default : null
+      const key = new Request('https://daria-bot.internal/webhook-callback-updates')
+      if (cache && await cache.match(key)) return
+      const res = await tgCall(token, 'setWebhook', {
+        url: `${origin}/telegram-webhook`,
+        secret_token: await sha256Hex(`${token}:daria-webhook`),
+        allowed_updates: ['message', 'callback_query'],
+      })
+      if (res?.ok) {
+        await cache?.put(key, new Response('1', { headers: { 'cache-control': 'max-age=21600' } }))
+      } else {
+        callbackUpdatesReady = null // не вышло — попробуем на следующем апдейте
+        console.error('setWebhook (callback_query) failed', JSON.stringify(res))
+      }
+    } catch (e) {
+      callbackUpdatesReady = null
+      console.error('ensureCallbackUpdates failed', e)
+    }
+  })()
+  return callbackUpdatesReady
+}
+
+export async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const token = env.TELEGRAM_BOT_TOKEN || ''
   if (!token) return new Response('no token', { status: 500 })
 
@@ -4214,6 +4243,7 @@ async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext):
   ctx.waitUntil(
     (async () => {
       try {
+        await ensureCallbackUpdates(token, new URL(request.url).origin)
         if (update.message) {
           if (!cachedBotId) await getBotId(token)
           await handleMessage(update.message, env, ctx)

@@ -9,6 +9,7 @@
 // отдельно (test-brain.mjs) и живыми прогонами на проде.
 
 import { build } from 'esbuild'
+import crypto from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -31,7 +32,7 @@ await build({
   target: 'es2022',
   logLevel: 'silent',
 })
-const { handleMessage } = await import(pathToFileURL(outfile).href)
+const { handleMessage, handleCallbackQuery, handleWebhook } = await import(pathToFileURL(outfile).href)
 
 const BOT_ID = 777
 const BOT_ANSWER = [
@@ -42,6 +43,9 @@ const BOT_ANSWER = [
 ].join('\n')
 
 const sentMessages = []
+const sentMarkups = []
+const callbackAnswers = []
+const webhookCalls = []
 const sentAudio = []
 const reactions = []
 const llmSystems = []
@@ -72,13 +76,31 @@ globalThis.fetch = async (url, init = {}) => {
     }
     if (u.includes('/sendMessage')) {
       let text = ''
+      let markup = null
       if (typeof init.body === 'string') {
-        try { text = JSON.parse(init.body).text || '' } catch { text = '' }
+        try {
+          const payload = JSON.parse(init.body)
+          text = payload.text || ''
+          markup = payload.reply_markup || null
+        } catch { text = '' }
       } else if (init.body instanceof FormData) {
         text = String(init.body.get('text') || '')
       }
       sentMessages.push(text)
+      sentMarkups.push(markup)
       return json({ ok: true, result: { message_id: 500 + sentMessages.length, chat: { id: 1 }, date: 0 } })
+    }
+    if (u.includes('/answerCallbackQuery')) {
+      let payload = {}
+      try { payload = JSON.parse(String(init.body || '{}')) } catch { payload = {} }
+      callbackAnswers.push(String(payload.text || ''))
+      return json({ ok: true, result: true })
+    }
+    if (u.includes('/setWebhook')) {
+      let payload = {}
+      try { payload = JSON.parse(String(init.body || '{}')) } catch { payload = {} }
+      webhookCalls.push(payload)
+      return json({ ok: true, result: true, description: 'Webhook was set' })
     }
     if (u.includes('/sendAudio')) {
       let payload = {}
@@ -1997,6 +2019,8 @@ console.log('\n── handleMessage: новостная сводка собир�
   check('сводка: три пункта с кликабельным источником', digest.includes('1. В Красноярске открыли новый мост через Енисей — 29 ноября, 10:00 — <a href="https://ngs24.ru/news/1">НГС24</a>') && digest.includes('2. Снег парализовал дороги края — 29 ноября, 09:30 — <a href="https://lenta.ru/news/2">Лента.ру</a>') && digest.includes('3. На Театральной площади открыли каток — 29 ноября, 09:00 — <a href="https://tass.ru/news/3">ТАСС</a>'))
   check('сводка: сырых адресов в тексте нет', !digest.includes(' — https://'))
   check('сводка: модель для сводки не вызывалась', llmSystems.slice(llmBefore).every((s) => !s))
+  const digestButtons = sentMarkups[before]?.inline_keyboard?.[0] || []
+  check('сводка: под ней кнопки 1..3 с номером пункта', digestButtons.length === 3 && digestButtons[0]?.text === '1' && digestButtons[0]?.callback_data === 'nd:1' && digestButtons[2]?.callback_data === 'nd:3')
   const digestText = sentMessages[before] || ''
   const digestMessageId = 500 + before + 1
 
@@ -2051,6 +2075,19 @@ console.log('\n── handleMessage: новостная сводка собир�
   const thinSystem = llmSystems[llmSystems.length - 1] || ''
   check('куцая статья: короткий текст страницы тоже в контексте', /Город получил новый мост/.test(thinSystem))
   check('куцая статья: ответ отправлен', sentMessages.slice(before4).join('\n').trim().length > 0)
+
+  // Клик по инлайн-кнопке: номер приходит callback'ом, id сводки — из сообщения
+  const beforeCb = sentMessages.length
+  const answersBefore = callbackAnswers.length
+  await handleCallbackQuery({
+    id: 'cb-2',
+    from: { id: newsChat, is_bot: false, first_name: 'Даниил' },
+    message: { message_id: digestMessageId, chat: { id: newsChat, type: 'private' }, text: digestText },
+    data: 'nd:2',
+  }, env, ctx)
+  check('кнопка: Telegram получил ответ на клик', callbackAnswers.length > answersBefore && callbackAnswers[callbackAnswers.length - 1] === 'Загружаю…')
+  check('кнопка: модель получила именно второй пункт', /Снег парализовал/.test(llmSystems[llmSystems.length - 1] || ''))
+  check('кнопка: разбор пункта отправлен сообщением', sentMessages.slice(beforeCb).join('\n').trim().length > 0)
 }
 
 console.log('\n── handleMessage: текст статьи по ссылке пункта не дублируется в контексте ──')
@@ -2083,6 +2120,34 @@ console.log('\n── handleMessage: текст статьи по ссылке �
   check('дедуп: поиск прочитал ту же статью', /Город получил новый мост/.test(system))
   check('дедуп: текст статьи в контексте один раз', (system.match(/Город получил новый мост/g) || []).length === 1)
   check('дедуп: ответ отправлен', sentMessages.length > sentBefore)
+}
+
+console.log('\n── webhook: подписка сама включает callback_query (иначе клики не доходят) ──')
+{
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  const res = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'X-Telegram-Bot-Api-Secret-Token': secret,
+    },
+    body: JSON.stringify({
+      update_id: 990001,
+      message: {
+        message_id: 14001,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: 55, type: 'private' },
+        from: { id: 55, is_bot: false, first_name: 'Даниил' },
+        text: '/start',
+      },
+    }),
+  }), env, ctx)
+  check('webhook: ответ Telegram отдан сразу', res.status === 200)
+  await Promise.all(bg.splice(0))
+  const sync = webhookCalls.find((c) => Array.isArray(c.allowed_updates))
+  check('webhook: подписка включает callback_query', Boolean(sync?.allowed_updates?.includes('callback_query')))
+  check('webhook: подписка сохраняет message', Boolean(sync?.allowed_updates?.includes('message')))
+  check('webhook: адрес и секрет на месте', sync?.url === 'https://daria-bot.example/telegram-webhook' && sync?.secret_token === secret)
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
