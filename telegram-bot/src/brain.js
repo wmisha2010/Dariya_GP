@@ -1357,9 +1357,74 @@ export function formatNewsStamp(now = Date.now(), timeZone = 'Europe/Moscow') {
   }
 }
 
+/** Слова, общие для любых новостей: по ним нельзя понять, один это сюжет.
+ *  Точные корни — короткие и неоднозначные; префиксы — глаголы-связки,
+ *  чтобы «открыли мост» и «открыли парк» не считались одним сюжетом. */
+const NEWS_STORY_STOP = new Set([
+  'новост', 'росси', 'город', 'област', 'стран', 'регион', 'год', 'день', 'врем',
+  'мест', 'человек', 'жител', 'власт', 'компан', 'компани', 'эксперт', 'истори',
+  'случа', 'работ', 'может', 'будет', 'более', 'через', 'после', 'также', 'котор',
+  'свои', 'этот', 'самы', 'главн', 'последн', 'перв', 'нов', 'российск',
+])
+const NEWS_STORY_STOP_PREFIX = [
+  'откры', 'закры', 'постро', 'созда', 'решил', 'принял', 'получ', 'пострада',
+  'погиб', 'умер', 'спас', 'нашли', 'найде', 'обнаруж', 'задерж', 'подозрев',
+  'арест', 'осуд', 'назнач', 'увол', 'выбра', 'избра', 'подпис', 'запуст',
+  'представ', 'провел', 'провод', 'обсуд', 'расска', 'заявл', 'сообщ', 'назва',
+  'стал', 'стано',
+]
+
+function newsStemStopped(stem) {
+  return NEWS_STORY_STOP.has(stem) || NEWS_STORY_STOP_PREFIX.some((p) => stem.startsWith(p))
+}
+
+/** Грубый корень русского слова: срезаем падежные окончания, чтобы
+ *  «дебошира»/«авиадебошира» и «посадили»/«посадки» считались одним словом. */
+function newsStem(word) {
+  return String(word || '').toLowerCase().replace(/ё/g, 'е')
+    .replace(/(иями|ями|ами|ов|ев|ий|ый|ой|ая|ое|ые|ие|ую|юю|ах|ях|ом|ем|ам|ям|[ыиаяоеуюь])$/, '')
+}
+
+/** Значимые корни заголовка: без служебных слов и коротких обрывков */
+function newsTitleStems(title) {
+  const stems = new Set()
+  for (const w of String(title || '').toLowerCase().replace(/ё/g, 'е').split(/[^a-zа-я0-9]+/)) {
+    if (w.length < 4) continue
+    const s = newsStem(w)
+    if (s.length < 4 || newsStemStopped(s)) continue
+    stems.add(s)
+  }
+  return stems
+}
+
+/** Один корень: равны, один входит в другой («дебошир» ⊂ «авиадебошир») или
+ *  совпадают первые 5 букв — так склеиваются падежные формы. */
+function sameNewsStem(a, b) {
+  if (a === b) return true
+  if (a.length >= 5 && b.length >= 5 && a.slice(0, 5) === b.slice(0, 5)) return true
+  return (a.length >= 4 && b.includes(a)) || (b.length >= 4 && a.includes(b))
+}
+
+/** Тот же сюжет: два общих значимых корня в заголовках («самолёт» + «дебошир»,
+ *  «рейс» + «Москва») — четыре перепева одного ЧП сливаются в один пункт. */
+export function sameNewsStory(a, b) {
+  const A = typeof a === 'string' ? newsTitleStems(a) : a
+  const B = typeof b === 'string' ? newsTitleStems(b) : b
+  let shared = 0
+  for (const x of A) {
+    for (const y of B) {
+      if (sameNewsStem(x, y)) { shared++; break }
+    }
+    if (shared >= 2) return true
+  }
+  return false
+}
+
 /** Пункты сводки из выдачи RSS: только новостные движки, без дублей по
- *  заголовку и без ссылок не на http(s). */
-export function newsItemsFromResults(results, max = 6) {
+ *  заголовку и ссылкам не на http(s). Одинаковые сюжеты разных изданий
+ *  сливаются в один пункт, а пункты старше недели выбрасываются, если есть
+ *  свежие (при жалобе 2026-11-29 сводка давала 5 перепевов одного ЧП). */
+export function newsItemsFromResults(results, max = 6, opts = {}) {
   const out = []
   const seen = new Set()
   for (const r of Array.isArray(results) ? results : []) {
@@ -1376,13 +1441,43 @@ export function newsItemsFromResults(results, max = 6) {
       url: newsLinkUrl(String(r.url)),
       when: String(r.when || '').trim(),
       ts: Number(r.ts) || 0,
+      stems: newsTitleStems(title),
     })
-    if (out.length >= max) break
+    // Запас на склейку сюжетов: из 15 лент после слияния должно хватить на 6
+    if (out.length >= max * 3) break
   }
   // Свежие — первыми: RSS-агрегаторы часто перемешивают даты (Bing отдавал
   // 22–29 ноября вперемешку), а номер пункта в сводке — это порядок выдачи.
   out.sort((a, b) => b.ts - a.ts)
-  return out.slice(0, max).map((it, i) => ({ n: i + 1, ...it }))
+  // Пункт старше недели — только если совсем нет свежих: вчерашний ЧП важнее
+  // позавчерашнего, а недельный архив в «последних новостях» — брак.
+  const now = Number(opts.now) || Date.now()
+  const week = 7 * 24 * 60 * 60 * 1000
+  const fresh = out.filter((it) => !it.ts || it.ts >= now - week)
+  const pool = fresh.length ? fresh : out
+  // Группы сюжетов: склейка транзитивная — если 1 похож на 2, а 3 на 2,
+  // это один сюжет, даже когда заголовки 1 и 3 напрямую не совпали
+  const groups = []
+  for (const it of pool) {
+    const hits = []
+    for (let i = groups.length - 1; i >= 0; i--) {
+      if (groups[i].some((x) => sameNewsStory(x.stems, it.stems))) hits.push(i)
+    }
+    if (!hits.length) {
+      groups.push([it])
+      continue
+    }
+    const keep = groups[hits[0]]
+    keep.push(it)
+    for (const idx of hits.slice(1)) {
+      keep.push(...groups[idx])
+      groups.splice(idx, 1)
+    }
+  }
+  // От группы — самый свежий пункт; группы — по свежести представителя
+  const best = groups.map((g) => g.reduce((a, b) => (b.ts > a.ts ? b : a)))
+  best.sort((a, b) => b.ts - a.ts)
+  return best.slice(0, max).map(({ stems, ...it }, i) => ({ n: i + 1, ...it }))
 }
 
 /** Сводка новостей целиком: { heading, topic, items, text, detailText }.
@@ -1390,7 +1485,7 @@ export function newsItemsFromResults(results, max = 6) {
  *  detailText — то же без ссылок, база для «2 подробнее» (URL не должен
  *  попадать в ключевые слова поиска по пункту). null — новостей нет. */
 export function buildNewsDigest(results, opts = {}) {
-  const items = newsItemsFromResults(results, opts.max || 6)
+  const items = newsItemsFromResults(results, opts.max || 6, { now: opts.now })
   if (!items.length) return null
   const topic = newsDigestTopic(opts.query)
   const stamp = formatNewsStamp(opts.now, opts.timeZone || 'Europe/Moscow')
@@ -2484,7 +2579,9 @@ export async function webSearch(query, opts = {}) {
       // («Ачинск»): поисковики новостей плохо находят падежные формы.
       const subject = newsSubject(q)
       const topic = (subject ? normalizeCityAlias(subject) : '') || subject || q
-      const news = await newsSearch(topic, max)
+      // Запас ленты: сводка склеивает одинаковые сюжеты и выбрасывает старьё,
+      // поэтому из 15 пунктов должно остаться на max разных событий
+      const news = await newsSearch(topic, Math.max(max * 3, 15))
       opts.debug?.push?.({ news: 'result', topic, count: news?.length || 0 })
       if (news && news.length) return await rememberResults(q, news, opts)
     } catch (e) {

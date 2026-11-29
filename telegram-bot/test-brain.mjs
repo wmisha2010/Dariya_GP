@@ -189,6 +189,7 @@ import {
   creatorDirective,
   detailBaseText,
   buildNewsDigest,
+  sameNewsStory,
   newsDigestTopic,
   newsSnapshotDetailText,
   pickNewsSnapshotItem,
@@ -3516,9 +3517,33 @@ console.log('\n── Детерминированная новостная св
     { title: 'Свежая новость', url: 'https://a.ru/new', engine: 'bing-news', ts: Date.parse('2026-11-29T09:00:00+03:00'), when: '29 ноября в 09:00' },
     { title: 'Без даты', url: 'https://a.ru/none', engine: 'bing-news' },
   ], { query: 'новости', now: Date.parse('2026-11-29T11:05:00+03:00') })
-  check('digest: свежая новость первой, без даты — последней',
-    byDate.items.map((it) => it.title).join('|') === 'Свежая новость|Старая новость|Без даты'
+  check('digest: пункт старше недели выброшен, новая первой',
+    byDate.items.map((it) => it.title).join('|') === 'Свежая новость|Без даты'
     && byDate.text.includes('1. Свежая новость'))
+  // Свежих нет — старьё лучше пустой сводки
+  const onlyOld = buildNewsDigest([
+    { title: 'Старая новость', url: 'https://a.ru/old', engine: 'bing-news', ts: Date.parse('2026-11-21T10:00:00+03:00') },
+    { title: 'Ещё старая новость', url: 'https://a.ru/old2', engine: 'lenta', ts: Date.parse('2026-11-20T10:00:00+03:00') },
+  ], { query: 'новости', now: Date.parse('2026-11-29T11:05:00+03:00') })
+  check('digest: без свежих старые пункты остаются', onlyOld.items.length === 2)
+  // Один сюжет в изложении разных СМИ — один пункт
+  const sameStory = [
+    { title: 'Агрессивный пассажир сорвал рейс Красноярск – Москва', url: 'https://a.ru/1', engine: 'bing-news', ts: Date.parse('2026-11-29T08:20:00+03:00') },
+    { title: 'Самолет Красноярск — Москва экстренно сел из-за дебошира', url: 'https://b.ru/2', engine: 'bing-news', ts: Date.parse('2026-11-29T09:03:00+03:00') },
+    { title: 'Самолет в Москву экстренно посадили в Новосибирске из-за дебошира', url: 'https://c.ru/3', engine: 'bing-news', ts: Date.parse('2026-11-29T10:03:00+03:00') },
+    { title: 'Хотел открыть дверь в полёте: Авиадебошира задержали после посадки', url: 'https://d.ru/4', engine: 'bing-news', ts: Date.parse('2026-11-29T07:03:00+03:00') },
+    { title: 'В Челнах трое подростков пострадали при пожаре', url: 'https://e.ru/5', engine: 'bing-news', ts: Date.parse('2026-11-29T06:03:00+03:00') },
+  ]
+  const storyDigest = buildNewsDigest(sameStory, { query: 'новости Красноярск', now: Date.parse('2026-11-29T11:05:00+03:00') })
+  check('digest: 4 перепева одного ЧП склеены, разные события остались',
+    storyDigest.items.length === 2
+    && storyDigest.items.some((it) => it.title.includes('дебошира') || it.title.includes('пассажир'))
+    && storyDigest.items.some((it) => it.title.includes('пожаре')))
+  // Разные события одного города не сливаются
+  check('sameNewsStory: мост и парк — разные сюжеты',
+    sameNewsStory('В Красноярске открыли новый мост', 'В Красноярске открыли новый парк') === false)
+  check('sameNewsStory: падежные формы и приставка дебошир/авиадебошир',
+    sameNewsStory('Самолет посадили из-за дебошира', 'Авиадебошира задержали после посадки') === true)
 }
 
 console.log('\n── Чтение страниц: прямые адреса изданий важнее Google-редиректов ──')
