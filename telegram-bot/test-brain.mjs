@@ -192,6 +192,7 @@ import {
   newsDigestTopic,
   newsSnapshotDetailText,
   pickNewsSnapshotItem,
+  newsLinkUrl,
 } from './src/brain.js'
 
 let passed = 0
@@ -3482,8 +3483,14 @@ console.log('\n── Детерминированная новостная св
   const digest = buildNewsDigest(results, { query: 'новости в Красноярске последние', now: Date.parse('2026-11-29T11:05:00+03:00') })
   check('digest: заголовок с темой и датой', /^📰 Новости: Красноярск — 29 ноября 2026, \d{2}:\d{2}$/.test(digest.heading))
   check('digest: дубль заголовка слит, поисковик не взят', digest.items.length === 2)
-  check('digest: пункт с источником, временем и ссылкой', digest.text.includes('1. В Красноярске открыли новый мост — НГС24, 29 ноября, 10:00 — https://ngs24.ru/a1'))
-  check('digest: у ленты без <source> — название СМИ', digest.text.includes('2. Снег парализовал дороги края — Лента.ру, 29 ноября, 09:30 — https://lenta.ru/b2'))
+  check('digest: пункт с временем и кликабельным источником', digest.text.includes('1. В Красноярске открыли новый мост — 29 ноября, 10:00 — [НГС24](https://ngs24.ru/a1)'))
+  check('digest: у ленты без <source> — название СМИ', digest.text.includes('2. Снег парализовал дороги края — 29 ноября, 09:30 — [Лента.ру](https://lenta.ru/b2)'))
+  check('digest: сырого адреса в тексте нет', !/https?:\/\/[^\s)]+\s*$/.test(digest.text) && !digest.text.includes(' — https://'))
+  const bingUrl = 'http://www.bing.com/news/apiclick.aspx?ref=FexRss&url=https%3a%2f%2fwww.rbc.ru%2frbcfreenews%2f1&mkt=ru-ru'
+  check('digest: Bing-редирект развёрнут в адрес издания', newsLinkUrl(bingUrl) === 'https://www.rbc.ru/rbcfreenews/1')
+  const bingDigest = buildNewsDigest([{ title: 'Самолёт экстренно сел', url: bingUrl, engine: 'bing-news' }], { query: 'новости в Красноярске', now: Date.parse('2026-11-29T11:05:00+03:00') })
+  check('digest: ссылка подписана доменом вместо «Bing News»', bingDigest.text.includes('— [rbc.ru](https://www.rbc.ru/rbcfreenews/1)'))
+  check('telegram: markdown-ссылка стала <a href>', toTelegramHtml('1. Новость — [rbc.ru](https://www.rbc.ru/news/1)') === '1. Новость — <a href="https://www.rbc.ru/news/1">rbc.ru</a>')
   check('digest: пункты нумерованы подряд и распознаются', assistantListItems(digest.text).length === 2)
   check('digest: detailText без ссылок', !/https?:/.test(digest.detailText) && digest.detailText.includes('2. Снег парализовал дороги края — Лента.ру'))
   check('digest: «2 подробнее» берёт второй пункт из detailText', pickDetailItem('2 подробнее', digest.detailText) === 'Снег парализовал дороги края — Лента.ру')

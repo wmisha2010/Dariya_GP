@@ -1292,6 +1292,32 @@ function newsSourceLabel(engine) {
   return NEWS_SOURCE_LABELS[String(engine || '')] || 'Новости'
 }
 
+/** Разворачиваем ссылку-редирект Bing News до адреса издания: иначе в ответе
+ *  видна бесконечная apiclick.aspx?... вместо нормального источника. */
+export function newsLinkUrl(url) {
+  const u = String(url || '')
+  try {
+    const m = u.match(/^https?:\/\/www\.bing\.com\/news\/apiclick\.aspx\?(.*)$/i)
+    if (m) {
+      const dest = new URLSearchParams(m[1]).get('url') || ''
+      if (/^https?:\/\//i.test(dest)) return dest
+    }
+  } catch { /* кривая ссылка — оставляем как есть */ }
+  return u
+}
+
+/** Название источника для ссылки: «Bing News» без имени издания заменяем
+ *  доменом статьи — собеседник видит, куда ведёт ссылка. */
+function newsLinkLabel(source, url) {
+  const s = String(source || '').trim()
+  if (s && !/^(?:Bing News|Google News|Новости)$/i.test(s)) return s
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return s || 'Источник'
+  }
+}
+
 /** Тема сводки из запроса: «новости в Красноярске последние» → «Красноярск» */
 const NEWS_TOPIC_NOISE_RE = /(?<![а-яё])(?:новост[а-яё]*|последн[а-яё]*|свеж[а-яё]*|главн[а-яё]*|сегодняшн[а-яё]*|сегодня|сейчас|срочн[а-яё]*|топ|что\s+(?:нового|происходит|творится|слышно)|за\s+(?:неделю|день|сутки|час|месяц)|в\s+(?:мире|россии|стране)|по\s+(?:россии|стране)|обстановк[а-яё]*|сводк[а-яё]*)(?![а-яё])/gi
 
@@ -1332,7 +1358,7 @@ export function newsItemsFromResults(results, max = 6) {
       n: out.length + 1,
       title,
       source: String(r.source || newsSourceLabel(r.engine)).replace(/\s+/g, ' ').trim(),
-      url: String(r.url),
+      url: newsLinkUrl(String(r.url)),
       when: String(r.when || '').trim(),
     })
     if (out.length >= max) break
@@ -1350,10 +1376,11 @@ export function buildNewsDigest(results, opts = {}) {
   const topic = newsDigestTopic(opts.query)
   const stamp = formatNewsStamp(opts.now, opts.timeZone || 'Europe/Moscow')
   const heading = `📰 Новости${topic ? ': ' + topic : ''}${stamp ? ' — ' + stamp : ''}`
+  // Ссылка — кликабельным названием источника, а не сырым адресом
   const text = [
     heading,
     '',
-    ...items.map((it) => `${it.n}. ${it.title} — ${it.source}${it.when ? ', ' + it.when : ''} — ${it.url}`),
+    ...items.map((it) => `${it.n}. ${it.title}${it.when ? ' — ' + it.when : ''} — [${newsLinkLabel(it.source, it.url)}](${it.url})`),
   ].join('\n')
   const detailText = [
     heading,
@@ -3216,14 +3243,32 @@ export function toTelegramHtml(text) {
   // Цитату тоже экранируем (иначе < и & сломают parse_mode), но ** в ней не трогаем
   return mapOutsideQuotes(
     text,
-    (s) => boldifyTelegramHtml(escapeTelegramHtml(s)),
+    (s) => boldifyTelegramHtml(telegramLinksToHtml(s)),
     escapeTelegramHtml,
   )
 }
 
+/** Markdown-ссылка [название](https://…) → кликабельный <a href> для Telegram.
+ *  Остальной текст экранируется как обычно, чтобы < и & не ломали parse_mode. */
+function telegramLinksToHtml(s) {
+  const raw = String(s || '')
+  const re = /\[([^\]\n]{1,80})\]\((https?:\/\/[^\s)]+)\)/g
+  let out = ''
+  let last = 0
+  for (const m of raw.matchAll(re)) {
+    out += escapeTelegramHtml(raw.slice(last, m.index))
+    out += `<a href="${escapeTelegramHtml(m[2])}">${escapeTelegramHtml(m[1])}</a>`
+    last = m.index + m[0].length
+  }
+  return out + escapeTelegramHtml(raw.slice(last))
+}
+
 /** Текст без разметки для fallback-отправки: ** убираем только вне цитат */
 export function stripBoldMarkers(text) {
-  return mapOutsideQuotes(text, (s) => String(s).replace(/\*\*/g, ''))
+  return mapOutsideQuotes(text, (s) => String(s)
+    .replace(/\*\*/g, '')
+    // Telegram не принял HTML — показываем ссылку парой «название (адрес)»
+    .replace(/\[([^\]\n]{1,80})\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)'))
 }
 
 /** Длинный ответ → несколько сообщений: режем по концу абзаца → переносу

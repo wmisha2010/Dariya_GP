@@ -1984,7 +1984,8 @@ console.log('\n── handleMessage: новостная сводка собир�
   }, env, ctx, { search: digestSearch })
   const digest = sentMessages.slice(before).join('\n')
   check('сводка: заголовок с темой и датой', digest.split('\n')[0].startsWith('📰 Новости: Красноярск — ') && /\d{2}:\d{2}$/.test(digest.split('\n')[0]))
-  check('сводка: три пункта с источником и ссылкой', digest.includes('1. В Красноярске открыли новый мост через Енисей — НГС24') && digest.includes('2. Снег парализовал дороги края — Лента.ру') && digest.includes('3. На Театральной площади открыли каток — ТАСС') && digest.includes('https://tass.ru/news/3'))
+  check('сводка: три пункта с кликабельным источником', digest.includes('1. В Красноярске открыли новый мост через Енисей — 29 ноября, 10:00 — <a href="https://ngs24.ru/news/1">НГС24</a>') && digest.includes('2. Снег парализовал дороги края — 29 ноября, 09:30 — <a href="https://lenta.ru/news/2">Лента.ру</a>') && digest.includes('3. На Театральной площади открыли каток — 29 ноября, 09:00 — <a href="https://tass.ru/news/3">ТАСС</a>'))
+  check('сводка: сырых адресов в тексте нет', !digest.includes(' — https://'))
   check('сводка: модель для сводки не вызывалась', llmSystems.slice(llmBefore).every((s) => !s))
   const digestText = sentMessages[before] || ''
   const digestMessageId = 500 + before + 1
