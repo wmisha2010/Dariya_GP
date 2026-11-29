@@ -2299,11 +2299,20 @@ export async function webSearch(query, opts = {}) {
   // ленты; тема/регион («Польша», «Донецк») — обычный поиск со свежестью
   // (Tavily topic: news), в общих лентах таких материалов нет.
   const newsish = isNewsQuery(q)
-  if (newsish && !newsSubject(q)) {
+  if (newsish) {
     try {
-      const news = await newsSearch(q, max)
-      return await rememberResults(q, news, opts)
-    } catch { /* лента не ответила — обычный поиск */ }
+      // Для новостей используем RSS-ленты (Google News/Bing News): они
+      // возвращают свежие новостные сообщения, а обычный поиск (Tavily/
+      // Firecrawl) для российских городов часто отдаёт справочные страницы.
+      // Падежную форму города («Ачинске») приводим к именительному
+      // («Ачинск»): поисковики новостей плохо находят падежные формы.
+      const subject = newsSubject(q)
+      const topic = (subject ? normalizeCityAlias(subject) : '') || subject || q
+      const news = await newsSearch(topic, max)
+      if (news && news.length) return await rememberResults(q, news, opts)
+    } catch {
+      /* лента не ответила — обычный поиск */
+    }
   }
   // Погода — приоритет: точные данные open-meteo, если в запросе есть город
   if (WEATHER_RE.test(q) && extractWeatherCity(q)) {
