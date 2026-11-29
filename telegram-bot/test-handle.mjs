@@ -2053,5 +2053,37 @@ console.log('\n── handleMessage: новостная сводка собир�
   check('куцая статья: ответ отправлен', sentMessages.slice(before4).join('\n').trim().length > 0)
 }
 
+console.log('\n── handleMessage: текст статьи по ссылке пункта не дублируется в контексте ──')
+{
+  const chat = 44
+  const artUrl = 'https://ngs24.ru/news/1'
+  const news = [{ title: 'В Красноярске открыли новый мост', url: artUrl, engine: 'google-news', source: 'НГС24', when: '29 ноября, 10:00' }]
+  const search = async () => news
+  const before = sentMessages.length
+  await handleMessage({
+    message_id: 13001,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: chat, type: 'private' },
+    from: { id: chat, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: 'новости в Красноярске',
+  }, env, ctx, { search })
+  const digest = sentMessages[before] || ''
+  const msgId = 500 + before + 1
+  const llmBefore = llmSystems.length
+  const sentBefore = sentMessages.length
+  await handleMessage({
+    message_id: 13002,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: chat, type: 'private' },
+    from: { id: chat, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: '1 подробнее',
+    reply_to_message: { message_id: msgId, from: { id: BOT_ID, is_bot: true }, text: digest },
+  }, env, ctx, { search })
+  const system = llmSystems.slice(llmBefore).filter(Boolean).pop() || ''
+  check('дедуп: поиск прочитал ту же статью', /Город получил новый мост/.test(system))
+  check('дедуп: текст статьи в контексте один раз', (system.match(/Город получил новый мост/g) || []).length === 1)
+  check('дедуп: ответ отправлен', sentMessages.length > sentBefore)
+}
+
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
 process.exit(failed === 0 ? 0 : 1)

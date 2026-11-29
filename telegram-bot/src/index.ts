@@ -75,6 +75,7 @@ import {
   personNameInQuery,
   matchesPerson,
   searchImageUrls,
+  isImageUrl,
   hasConcreteSearchTopic,
   topicFromContext,
   toTelegramHtml,
@@ -171,7 +172,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.58 (brain v4.26)'
+const VERSION = 'v0.6.59 (brain v4.26)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -3035,7 +3036,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         : null
       const snapshotPageText = String(snapshotPage?.text || '').trim()
       const pageIsFull = snapshotPageText.length >= SNAPSHOT_PAGE_MIN_CHARS
-      if (snapshotPage?.image) pageImages.push(snapshotPage.image)
+      if (isImageUrl(snapshotPage?.image)) pageImages.push(String(snapshotPage!.image).trim())
       if (snapshotItem && pageIsFull) {
         searchQueryUsed = snapshotItem.title
         searchSources = [{ title: snapshotItem.title, url: snapshotItem.url }]
@@ -3123,8 +3124,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       // Поиск не дал полноценного разбора, но текст по ссылке пункта есть —
       // отдаём модели хотя бы его, а не пустоту.
       if (thinPageText) {
-        const pageBlock = `[Текст по ссылке пункта сводки: ${snapshotItem?.title || ''}]\n${thinPageText.slice(0, 4000)}`
-        webContext = webContext ? `${webContext}\n\n${pageBlock}` : pageBlock
+        // Если поиск уже прочитал эту же статью, второй раз её не вставляем
+        const norm = (s: string) => String(s || '').replace(/\s+/g, ' ').trim()
+        const probe = norm(thinPageText).slice(0, 120)
+        if (!probe || !norm(webContext).includes(probe)) {
+          const pageBlock = `[Текст по ссылке пункта сводки: ${snapshotItem?.title || ''}]\n${thinPageText.slice(0, 4000)}`
+          webContext = webContext ? `${webContext}\n\n${pageBlock}` : pageBlock
+        }
       }
       }
     } catch { /* без поиска — ответим из знаний */ }
