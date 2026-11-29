@@ -1195,9 +1195,14 @@ export function parseNewsRss(xml, max = 6, engine = 'google-news') {
     }
     const rawTitle = pick('title')
     if (!rawTitle) continue
-    // У агрегаторов источник в конце заголовка: «Заголовок - Источник»
+    // У агрегаторов источник в конце заголовка: «Заголовок - Источник».
+    // Хвост после « - » — источник только если он короткий и без знаков
+    // предложения: иначе «Тулуза - Ренн. Анонс и прогноз матча» теряло заголовок,
+    // а в подпись ссылки попадал весь хвост вместо издания.
     const dash = rawTitle.lastIndexOf(' - ')
-    const title = dash > 0 ? rawTitle.slice(0, dash) : rawTitle
+    const tail = dash > 0 ? rawTitle.slice(dash + 3).trim() : ''
+    const dashIsSource = !!tail && tail.length <= 40 && !/[.!?](\s|$)/.test(tail)
+    const title = dashIsSource ? rawTitle.slice(0, dash) : rawTitle
     // Bing News отдаёт ссылки-редиректы apiclick.aspx: дальше (чтение страниц,
     // источники, картинки) нужен адрес издания, а не bing-обёртка.
     const url = newsLinkUrl(pick('link'))
@@ -1206,7 +1211,7 @@ export function parseNewsRss(xml, max = 6, engine = 'google-news') {
     const pub = new Date(pick('pubDate'))
     const ts = Number.isNaN(pub.getTime()) ? 0 : pub.getTime()
     const when = ts ? dateFmt.format(pub) : ''
-    const source = pick('source') || (dash > 0 ? rawTitle.slice(dash + 3) : '')
+    const source = pick('source') || (dashIsSource ? tail : '')
     // <description> лент Lenta/РИА/ТАСС/Bing — 1-2 предложения сути новости: без
     // них модель отвечает по одним заголовкам (жалоба владельца 2026-11-21).
     // У google-news description — повтор заголовка ссылками: пропускаем.
@@ -1243,8 +1248,6 @@ async function fetchNewsFeed(name, url, max) {
   return items
 }
 
-/** Тематический поиск новостей через Bing News RSS (v0.3.40): формат=RSS,
- *  описания с сутью новости, жив из датацентра Cloudflare. */
 /** Тематическая лента Google News со свежестью: без when:7d в топ-5 попадают
  *  статьи двухнедельной и даже 130-дневной давности (проверено 2026-11-29 по
  *  «Красноярску мосту» и «Ачинску»). Редкая тема с пустым результатом —
@@ -1259,6 +1262,8 @@ async function googleNewsTopic(q, max) {
   }
 }
 
+/** Тематический поиск новостей через Bing News RSS (v0.3.40): формат=RSS,
+ *  описания с сутью новости, жив из датацентра Cloudflare. */
 async function bingNewsTopic(q, max) {
   const base = 'https://www.bing.com/news/search?q=' + encodeURIComponent(q) + '&format=RSS&setmkt=ru-RU'
   // Без фильтра свежести Bing News отдаёт и позавчерашние, и многолетние
@@ -1362,9 +1367,12 @@ export function formatNewsStamp(now = Date.now(), timeZone = 'Europe/Moscow') {
  *  чтобы «открыли мост» и «открыли парк» не считались одним сюжетом. */
 const NEWS_STORY_STOP = new Set([
   'новост', 'росси', 'город', 'област', 'стран', 'регион', 'год', 'день', 'врем',
-  'мест', 'человек', 'жител', 'власт', 'компан', 'компани', 'эксперт', 'истори',
-  'случа', 'работ', 'может', 'будет', 'более', 'через', 'после', 'также', 'котор',
-  'свои', 'этот', 'самы', 'главн', 'последн', 'перв', 'нов', 'российск',
+  'мест', 'человек', 'жител', 'власт', 'компани', 'эксперт', 'истори', 'случа',
+  'работ', 'может', 'будет', 'более', 'через', 'после', 'также', 'котор', 'свои',
+  'этот', 'самы', 'главн', 'последн', 'перв', 'нов', 'российск', 'глав', 'втор',
+  // месяцы: «29 ноября» есть в любой хронике и не делает её одним сюжетом
+  'январ', 'феврал', 'март', 'апрел', 'май', 'июн', 'июл', 'август', 'сентябр',
+  'октябр', 'ноябр', 'декабр',
 ])
 const NEWS_STORY_STOP_PREFIX = [
   'откры', 'закры', 'постро', 'созда', 'решил', 'принял', 'получ', 'пострада',
@@ -1372,6 +1380,11 @@ const NEWS_STORY_STOP_PREFIX = [
   'арест', 'осуд', 'назнач', 'увол', 'выбра', 'избра', 'подпис', 'запуст',
   'представ', 'провел', 'провод', 'обсуд', 'расска', 'заявл', 'сообщ', 'назва',
   'стал', 'стано',
+  // жанровые слова прогнозов и сводок: разные матчи/города — разные сюжеты
+  'прогноз', 'погод', 'синоптик', 'ожида', 'температур', 'градус', 'мороз',
+  'выбор', 'голосован', 'избират', 'трансляц', 'коэфф', 'ставк', 'анонс', 'состав',
+  // отраслевые слова тематических запросов: есть у всех, сюжет не задают
+  'экономик', 'министр',
 ]
 
 function newsStemStopped(stem) {
@@ -1402,22 +1415,25 @@ function newsTitleStems(title) {
 function sameNewsStem(a, b) {
   if (a === b) return true
   if (a.length >= 5 && b.length >= 5 && a.slice(0, 5) === b.slice(0, 5)) return true
-  return (a.length >= 4 && b.includes(a)) || (b.length >= 4 && a.includes(b))
+  // Вхождение — только для длинных корней: «рейс» ⊆ «авиарейс» — ещё не сюжет
+  return (a.length >= 5 && b.includes(a)) || (b.length >= 5 && a.includes(b))
 }
 
-/** Тот же сюжет: два общих значимых корня в заголовках («самолёт» + «дебошир»,
- *  «рейс» + «Москва») — четыре перепева одного ЧП сливаются в один пункт. */
-export function sameNewsStory(a, b) {
-  const A = typeof a === 'string' ? newsTitleStems(a) : a
-  const B = typeof b === 'string' ? newsTitleStems(b) : b
+/** Тот же сюжет: два общих значимых корня («самолёт» + «дебошир»), а не один
+ *  город и не месяц. */
+function storiesOverlap(a, b) {
   let shared = 0
-  for (const x of A) {
-    for (const y of B) {
+  for (const x of a) {
+    for (const y of b) {
       if (sameNewsStem(x, y)) { shared++; break }
     }
     if (shared >= 2) return true
   }
   return false
+}
+
+export function sameNewsStory(a, b) {
+  return storiesOverlap(newsTitleStems(a), newsTitleStems(b))
 }
 
 /** Пункты сводки из выдачи RSS: только новостные движки, без дублей по
@@ -1443,7 +1459,7 @@ export function newsItemsFromResults(results, max = 6, opts = {}) {
       ts: Number(r.ts) || 0,
       stems: newsTitleStems(title),
     })
-    // Запас на склейку сюжетов: из 15 лент после слияния должно хватить на 6
+    // Запас на склейку сюжетов: после слияния должно хватить разных событий
     if (out.length >= max * 3) break
   }
   // Свежие — первыми: RSS-агрегаторы часто перемешивают даты (Bing отдавал
@@ -1459,20 +1475,14 @@ export function newsItemsFromResults(results, max = 6, opts = {}) {
   // это один сюжет, даже когда заголовки 1 и 3 напрямую не совпали
   const groups = []
   for (const it of pool) {
-    const hits = []
-    for (let i = groups.length - 1; i >= 0; i--) {
-      if (groups[i].some((x) => sameNewsStory(x.stems, it.stems))) hits.push(i)
-    }
-    if (!hits.length) {
+    const joined = groups.filter((g) => g.some((x) => storiesOverlap(x.stems, it.stems)))
+    if (!joined.length) {
       groups.push([it])
       continue
     }
-    const keep = groups[hits[0]]
-    keep.push(it)
-    for (const idx of hits.slice(1)) {
-      keep.push(...groups[idx])
-      groups.splice(idx, 1)
-    }
+    const [keep, ...rest] = joined
+    keep.push(it, ...rest.flat())
+    for (const g of rest) groups.splice(groups.indexOf(g), 1)
   }
   // От группы — самый свежий пункт; группы — по свежести представителя
   const best = groups.map((g) => g.reduce((a, b) => (b.ts > a.ts ? b : a)))

@@ -3508,6 +3508,10 @@ console.log('\n── Детерминированная новостная св
   check('snapshot item: «2 подробнее» — второй пункт со ссылкой', pickNewsSnapshotItem('2 подробнее', snapshot)?.url === 'https://lenta.ru/b2')
   check('snapshot item: по названию — тот же пункт', pickNewsSnapshotItem('подробнее про снег', snapshot)?.n === 2)
   check('snapshot item: номер вне списка — null', pickNewsSnapshotItem('9 подробнее', snapshot) === null)
+  // Длинный хвост после « - » — не издание: заголовок сохраняется целиком
+  const longTail = parseNewsRss('<?xml version="1.0"?><rss><item><title>Тулуза - Ренн. Анонс и прогноз матча 12-го тура</title><link>https://sport.ru/a</link><pubDate>Sun, 29 Nov 2026 08:15:00 +0300</pubDate></item></rss>', 1, 'bing-news')[0]
+  check('parseNewsRss: длинный хвост не считается источником',
+    longTail.title === 'Тулуза - Ренн. Анонс и прогноз матча 12-го тура' && longTail.source === '')
   const rssItem = parseNewsRss('<?xml version="1.0"?><rss><item><title>Заголовок новости - НГС</title><link>https://ngs.ru/a</link><pubDate>Sun, 29 Nov 2026 10:00:00 +0300</pubDate></item></rss>', 1)[0]
   check('parseNewsRss: структурный источник и время', rssItem.source === 'НГС' && /\d{1,2}:\d{2}/.test(rssItem.when))
   check('parseNewsRss: дата числом для сортировки по свежести', rssItem.ts === Date.parse('Sun, 29 Nov 2026 10:00:00 +0300'))
@@ -3539,11 +3543,35 @@ console.log('\n── Детерминированная новостная св
     storyDigest.items.length === 2
     && storyDigest.items.some((it) => it.title.includes('дебошира') || it.title.includes('пассажир'))
     && storyDigest.items.some((it) => it.title.includes('пожаре')))
+  // Тема запроса (город, отрасль) — не признак сюжета (ложные склейки 2026-11-29)
+  const moscowFlights = buildNewsDigest([
+    { title: 'Из-за метели на Чукотке пришлось на сутки задержать авиарейс Анадырь — Москва', url: 'https://a.ru/f1', engine: 'bing-news', ts: Date.parse('2026-11-29T09:00:00+03:00') },
+    { title: 'Агрессивный пассажир сорвал рейс Красноярск – Москва', url: 'https://a.ru/f2', engine: 'bing-news', ts: Date.parse('2026-11-29T08:00:00+03:00') },
+  ], { query: 'новости Москвы', now: Date.parse('2026-11-29T11:05:00+03:00') })
+  check('digest: два разных авиапроисшествия в Москву не склеены', moscowFlights.items.length === 2)
+  const economy = buildNewsDigest([
+    { title: 'Чудеса от Решетникова: Греф создает на Алтае курорт-сказку, министр экономики против', url: 'https://a.ru/e1', engine: 'bing-news', ts: Date.parse('2026-11-29T09:00:00+03:00') },
+    { title: 'Бывший украинский министр заявил о парализации экономики страны', url: 'https://a.ru/e2', engine: 'bing-news', ts: Date.parse('2026-11-29T08:00:00+03:00') },
+  ], { query: 'новости экономики', now: Date.parse('2026-11-29T11:05:00+03:00') })
+  check('digest: разные экономические новости не склеены', economy.items.length === 2)
   // Разные события одного города не сливаются
   check('sameNewsStory: мост и парк — разные сюжеты',
     sameNewsStory('В Красноярске открыли новый мост', 'В Красноярске открыли новый парк') === false)
   check('sameNewsStory: падежные формы и приставка дебошир/авиадебошир',
     sameNewsStory('Самолет посадили из-за дебошира', 'Авиадебошира задержали после посадки') === true)
+  // Ложные склейки из живых лент (2026-11-29): "ноября" и жанровые слова — не сюжет
+  check('sameNewsStory: прогнозы погоды по разным городам — разные',
+    sameNewsStory('Прогноз погоды на 30 ноября: в Казахстане ожидаются морозы и метели',
+      'В Рязанской области в ночь на 30 ноября ожидается до −12 градусов мороза') === false)
+  check('sameNewsStory: разные матчи — разные сюжеты',
+    sameNewsStory('Текстильщик — Енисей: прогноз на матч 20-го тура Первой лиги, ставка за 2.72',
+      'Кальяри — Милан: прогноз и трансляция матча 30 ноября 2026 года, коэффициенты') === false)
+  check('sameNewsStory: выборы в Гагаузии и в Испании — разные',
+    sameNewsStory('В Гагаузии проходит второй тур внеочередных выборов главы региона',
+      'В Испании объяснили важность досрочных всеобщих выборов') === false)
+  check('sameNewsStory: футбол в Москве не склеивается с атакой БПЛА',
+    sameNewsStory('Москва подверглась ночной атаке БПЛА 29 ноября',
+      'Крылья Советов — Динамо Москва: стартовые составы команд на матч 16-го тура') === false)
 }
 
 console.log('\n── Чтение страниц: прямые адреса изданий важнее Google-редиректов ──')
