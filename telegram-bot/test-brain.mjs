@@ -1145,6 +1145,8 @@ console.log('── Новости: Google News RSS вместо статей В
     check('newsSearch: тема → гонка Google News ↔ Bing News topic',
       urls.some((u) => u.startsWith('https://news.google.com/rss/search?q=') && u.includes('%D1%84'))
       && urls.some((u) => u.startsWith('https://www.bing.com/news/search?q=')))
+    check('newsSearch: Bing topic ограничен последней неделей',
+      urls.some((u) => u.startsWith('https://www.bing.com/news/search?q=') && u.includes('qft=interval%3d%227%22')))
     check('newsSearch: тема вернула результат', themed.length === 1)
     const viaWeb = await webSearch('свежие новости в мире ' + Date.now())
     check('webSearch: новостной запрос идёт в Google News, не в Википедию',
@@ -3505,6 +3507,16 @@ console.log('\n── Детерминированная новостная св
   check('snapshot item: номер вне списка — null', pickNewsSnapshotItem('9 подробнее', snapshot) === null)
   const rssItem = parseNewsRss('<?xml version="1.0"?><rss><item><title>Заголовок новости - НГС</title><link>https://ngs.ru/a</link><pubDate>Sun, 29 Nov 2026 10:00:00 +0300</pubDate></item></rss>', 1)[0]
   check('parseNewsRss: структурный источник и время', rssItem.source === 'НГС' && /\d{1,2}:\d{2}/.test(rssItem.when))
+  check('parseNewsRss: дата числом для сортировки по свежести', rssItem.ts === Date.parse('Sun, 29 Nov 2026 10:00:00 +0300'))
+  // Сводка: свежие пункты идут первыми, старые — ниже (Bing мешает даты)
+  const byDate = buildNewsDigest([
+    { title: 'Старая новость', url: 'https://a.ru/old', engine: 'bing-news', ts: Date.parse('2026-11-21T10:00:00+03:00'), when: '21 ноября в 10:00' },
+    { title: 'Свежая новость', url: 'https://a.ru/new', engine: 'bing-news', ts: Date.parse('2026-11-29T09:00:00+03:00'), when: '29 ноября в 09:00' },
+    { title: 'Без даты', url: 'https://a.ru/none', engine: 'bing-news' },
+  ], { query: 'новости', now: Date.parse('2026-11-29T11:05:00+03:00') })
+  check('digest: свежая новость первой, без даты — последней',
+    byDate.items.map((it) => it.title).join('|') === 'Свежая новость|Старая новость|Без даты'
+    && byDate.text.includes('1. Свежая новость'))
 }
 
 console.log('\n── Чтение страниц: прямые адреса изданий важнее Google-редиректов ──')

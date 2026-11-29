@@ -1202,10 +1202,10 @@ export function parseNewsRss(xml, max = 6, engine = 'google-news') {
     // источники, картинки) нужен адрес издания, а не bing-обёртка.
     const url = newsLinkUrl(pick('link'))
     if (!/^https?:\/\//.test(url)) continue
-    const when = (() => {
-      const d = new Date(pick('pubDate'))
-      return Number.isNaN(d.getTime()) ? '' : dateFmt.format(d)
-    })()
+    // ts — та же дата числом: по ней сводка ставит свежие пункты первыми
+    const pub = new Date(pick('pubDate'))
+    const ts = Number.isNaN(pub.getTime()) ? 0 : pub.getTime()
+    const when = ts ? dateFmt.format(pub) : ''
     const source = pick('source') || (dash > 0 ? rawTitle.slice(dash + 3) : '')
     // <description> лент Lenta/РИА/ТАСС/Bing — 1-2 предложения сути новости: без
     // них модель отвечает по одним заголовкам (жалоба владельца 2026-11-21).
@@ -1215,7 +1215,7 @@ export function parseNewsRss(xml, max = 6, engine = 'google-news') {
       const desc = stripTags(pick('description')).slice(0, 180)
       if (desc) snippet = snippet ? `${snippet} — ${desc}` : desc
     }
-    out.push({ title, url, snippet, engine, source, when })
+    out.push({ title, url, snippet, engine, source, when, ts })
   }
   return out
 }
@@ -1245,12 +1245,16 @@ async function fetchNewsFeed(name, url, max) {
 
 /** Тематический поиск новостей через Bing News RSS (v0.3.40): формат=RSS,
  *  описания с сутью новости, жив из датацентра Cloudflare. */
-function bingNewsTopic(q, max) {
-  return fetchNewsFeed(
-    'bing-news',
-    'https://www.bing.com/news/search?q=' + encodeURIComponent(q) + '&format=RSS&setmkt=ru-RU',
-    max,
-  )
+async function bingNewsTopic(q, max) {
+  const base = 'https://www.bing.com/news/search?q=' + encodeURIComponent(q) + '&format=RSS&setmkt=ru-RU'
+  // Без фильтра свежести Bing News отдаёт и позавчерашние, и многолетние
+  // материалы (проверено 2026-11-29: 113 и 3021 день). interval=7 — последняя
+  // неделя; для редкой темы с пустым результатом повторяем без фильтра.
+  try {
+    return await fetchNewsFeed('bing-news', base + '&qft=interval%3d%227%22', max)
+  } catch {
+    return fetchNewsFeed('bing-news', base, max)
+  }
 }
 
 /** Живые новости: общий запрос («последние новости», «новости сегодня», «что
@@ -1357,15 +1361,18 @@ export function newsItemsFromResults(results, max = 6) {
     if (!key || seen.has(key)) continue
     seen.add(key)
     out.push({
-      n: out.length + 1,
       title,
       source: String(r.source || newsSourceLabel(r.engine)).replace(/\s+/g, ' ').trim(),
       url: newsLinkUrl(String(r.url)),
       when: String(r.when || '').trim(),
+      ts: Number(r.ts) || 0,
     })
     if (out.length >= max) break
   }
-  return out
+  // Свежие — первыми: RSS-агрегаторы часто перемешивают даты (Bing отдавал
+  // 22–29 ноября вперемешку), а номер пункта в сводке — это порядок выдачи.
+  out.sort((a, b) => b.ts - a.ts)
+  return out.slice(0, max).map((it, i) => ({ n: i + 1, ...it }))
 }
 
 /** Сводка новостей целиком: { heading, topic, items, text, detailText }.
@@ -2458,6 +2465,7 @@ export async function webSearch(query, opts = {}) {
   // (Tavily topic: news), в общих лентах таких материалов нет.
   const newsish = isNewsQuery(q)
   if (newsish) {
+    opts.debug?.push?.({ news: 'query', q })
     try {
       // Для новостей используем RSS-ленты (Google News/Bing News): они
       // возвращают свежие новостные сообщения, а обычный поиск (Tavily/
@@ -2467,9 +2475,16 @@ export async function webSearch(query, opts = {}) {
       const subject = newsSubject(q)
       const topic = (subject ? normalizeCityAlias(subject) : '') || subject || q
       const news = await newsSearch(topic, max)
+      opts.debug?.push?.({ news: 'result', topic, count: news?.length || 0 })
       if (news && news.length) return await rememberResults(q, news, opts)
-    } catch {
-      /* лента не ответила — обычный поиск */
+    } catch (e) {
+      // Ленты не ответили: без причины в логе диагноз «новости пришли из
+      // Википедии» невозможен — пишем, кто именно упал.
+      console.error('newsSearch failed', e && (e.stack || e.message || e))
+      opts.debug?.push?.({
+        news: 'fail',
+        error: String(e?.errors?.map((x) => x?.message || x).join('; ') || e?.message || e),
+      })
     }
   }
   // Погода — приоритет: точные данные open-meteo, если в запросе есть город

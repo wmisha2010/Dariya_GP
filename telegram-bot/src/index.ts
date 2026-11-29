@@ -97,6 +97,7 @@ import {
   planIncomingMedia,
   detailBaseText,
   buildNewsDigest,
+  NEWS_ENGINES,
   newsSnapshotDetailText,
   pickNewsSnapshotItem,
   trackHintForMessage,
@@ -172,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.60 (brain v4.27)'
+const VERSION = 'v0.6.61 (brain v4.28)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -3061,7 +3062,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       let results = await runSearch(searchQuery, searchOpts)
       // Страховка: если в выдаче нет латинского названия (или она пустая) —
       // повтор запроса латиницей без модели; берём его, если помогает.
-      if (needsTranslitRetry(results, searchQuery) && !(results || []).some((r: any) => r?.engine === 'open-meteo' || r?.engine === 'geo-tz' || r?.engine === 'цб-рф' || r?.engine === 'google-news' || r?.engine === 'bing-news')) {
+      if (needsTranslitRetry(results, searchQuery) && !(results || []).some((r: any) => r?.engine === 'open-meteo' || r?.engine === 'geo-tz' || r?.engine === 'цб-рф' || NEWS_ENGINES.has(String(r?.engine || '')))) {
         const alt = translitFallbackQuery(searchQuery)
         if (alt) {
           const retry = await runSearch(alt, { ...searchOpts, noCache: true, fallbackQuery: '', brandQuery: '' })
@@ -3540,7 +3541,7 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
     let results = await webSearch(sentQuery, searchOpts)
     // Как в чате: нет латинского названия в выдаче → повтор латиницей без модели
     let translitRetry = ''
-    if (needsTranslitRetry(results, sentQuery) && !(results || []).some((r: any) => r?.engine === 'open-meteo' || r?.engine === 'geo-tz' || r?.engine === 'цб-рф' || r?.engine === 'google-news' || r?.engine === 'bing-news')) {
+    if (needsTranslitRetry(results, sentQuery) && !(results || []).some((r: any) => r?.engine === 'open-meteo' || r?.engine === 'geo-tz' || r?.engine === 'цб-рф' || NEWS_ENGINES.has(String(r?.engine || '')))) {
       const alt = translitFallbackQuery(sentQuery)
       if (alt) {
         const retry = await webSearch(alt, { ...searchOpts, noCache: true, brandQuery: '' })
