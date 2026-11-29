@@ -94,6 +94,7 @@ import {
   confirmedNameFromText,
   formatSenderContext,
   planIncomingMedia,
+  detailBaseText,
   trackHintForMessage,
   resolveTrackMeta,
   audioFileFromMessage,
@@ -167,7 +168,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.53 (brain v4.24)'
+const VERSION = 'v0.6.54 (brain v4.24)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2630,7 +2631,11 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const prevUserTexts = history.filter((h) => h.role === 'user').map((h) => h.content).slice(-4)
   // Прошлый ответ бота — база для уточнений «поподробней / подробнее про 2»
   // и для понимания, что бот только что спрашивал город для погоды.
-  const prevAssistantText = history.filter((h) => h.role === 'assistant').map((h) => h.content).slice(-1)[0] || ''
+  // Если пользователь процитировал именно ответ бота, разбираем цитату, а не
+  // последний ответ в истории: иначе «2 подробнее» по старой сводке уходит
+  // в сводку, которую бот присылал после неё.
+  const historyAssistantText = history.filter((h) => h.role === 'assistant').map((h) => h.content).slice(-1)[0] || ''
+  const prevAssistantText = detailBaseText(incomingPlan.replyToBot, incomingPlan.quotedContextText, historyAssistantText)
   // «Что там с погодой?» → «Ачинск» → «посмотри»: город и короткое
   // подтверждение сразу превращаем в погодный запрос, без кругов и веб-справки.
   let weatherRequested = false

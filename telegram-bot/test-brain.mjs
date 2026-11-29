@@ -187,6 +187,7 @@ import {
   CREATOR_NAME,
   isCreatorQuestion,
   creatorDirective,
+  detailBaseText,
 } from './src/brain.js'
 
 let passed = 0
@@ -2306,6 +2307,14 @@ const newsPrev = ['📰 Новости: Донецкая область', '', '1
   check('detail query: без темы → пусто', buildDetailQuery('поподробнее', {}) === '')
   check('detail fallback: пункт без даты', buildDetailFallbackQuery('про 2', { prevAssistant: newsPrev, prevUser: 'новости Донецкой области' }).startsWith('новости'))
   check('detail fallback: без пункта → пусто', buildDetailFallbackQuery('поподробнее', { prevAssistant: newsPrev }) === '')
+  // Цитата ответа бота важнее последнего ответа в истории: иначе «2 подробнее»
+  // по старой сводке разбирало бы сводку, присланную после неё.
+  const quotedPrev = '📰 Новости: Красноярск\n1. Первая новость\n2. Вторая новость'
+  const laterPrev = '📰 Новости: Ачинск\n1. Единственная новость'
+  check('detail base: цитата бота — база для пункта', detailBaseText(true, quotedPrev, laterPrev) === quotedPrev)
+  check('detail base: «2 подробнее» берёт пункт из цитаты', pickDetailItem('про 2', detailBaseText(true, quotedPrev, laterPrev)) === 'Вторая новость')
+  check('detail base: цитата другого человека не подменяет ответ бота', detailBaseText(false, quotedPrev, laterPrev) === laterPrev)
+  check('detail base: пустая цитата — откат к истории', detailBaseText(true, '  ', laterPrev) === laterPrev)
 }
 
 console.log('\n── Реплай-уточнение: «посмотри тарифы» после ответа о Riverflow ──')

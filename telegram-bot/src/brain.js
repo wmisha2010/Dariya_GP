@@ -444,6 +444,14 @@ export const DETAIL_RE = new RegExp([
   '^[ ]*(?:пункт|номер|вариант)?[ ]*(?:перв|втор|трет|четверт|пят|шест|седьм|восьм|девят|десят)[а-яё]*[ ]*[.!?]?[ ]*$',
 ].join('|'), 'i')
 
+/** База для уточнений «подробнее про 2»: если пользователь процитировал ответ
+ *  бота, разбираем именно цитату, а не последний ответ из истории (иначе пункт
+ *  ищется в сводке, которую бот прислал после процитированной). */
+export function detailBaseText(quotedFromBot, quotedContextText, historyAssistantText) {
+  const quoted = quotedFromBot ? String(quotedContextText || '').trim() : ''
+  return quoted || String(historyAssistantText || '').trim()
+}
+
 /** Просят подробностей именно по пункту предыдущего ответа? */
 export function isDetailRequest(text) {
   const t = String(text || '').trim()
