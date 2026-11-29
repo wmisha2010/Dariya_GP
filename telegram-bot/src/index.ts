@@ -2946,7 +2946,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       let results = await runSearch(searchQuery, searchOpts)
       // Страховка: если в выдаче нет латинского названия (или она пустая) —
       // повтор запроса латиницей без модели; берём его, если помогает.
-      if (needsTranslitRetry(results, searchQuery)) {
+      if (needsTranslitRetry(results, searchQuery) && !(results || []).some((r: any) => r?.engine === 'open-meteo' || r?.engine === 'geo-tz' || r?.engine === 'цб-рф')) {
         const alt = translitFallbackQuery(searchQuery)
         if (alt) {
           const retry = await runSearch(alt, { ...searchOpts, noCache: true, fallbackQuery: '', brandQuery: '' })
@@ -3373,7 +3373,7 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
     let results = await webSearch(sentQuery, searchOpts)
     // Как в чате: нет латинского названия в выдаче → повтор латиницей без модели
     let translitRetry = ''
-    if (needsTranslitRetry(results, sentQuery)) {
+    if (needsTranslitRetry(results, sentQuery) && !(results || []).some((r: any) => r?.engine === 'open-meteo' || r?.engine === 'geo-tz' || r?.engine === 'цб-рф')) {
       const alt = translitFallbackQuery(sentQuery)
       if (alt) {
         const retry = await webSearch(alt, { ...searchOpts, noCache: true, brandQuery: '' })

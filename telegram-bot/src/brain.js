@@ -2310,7 +2310,11 @@ export async function webSearch(query, opts = {}) {
     try {
       const w = await weatherLookup(q)
       return await rememberResults(q, [w], opts)
-    } catch { /* метеослужба не ответила — обычный поиск */ }
+    } catch (e) {
+      console.error('weatherLookup failed', e && (e.stack || e.message || e))
+      opts.debug?.push?.({ weather: 'fail', error: String(e?.message || e) })
+      /* метеослужба не ответила — обычный поиск */
+    }
   }
   // Время в городе — приоритет: часовой пояс из геокодера, а не поисковые сниппеты
   if (TIME_QUERY_RE.test(q) && extractWeatherCity(q)) {
