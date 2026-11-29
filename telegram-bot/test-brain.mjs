@@ -188,6 +188,9 @@ import {
   isCreatorQuestion,
   creatorDirective,
   detailBaseText,
+  buildNewsDigest,
+  newsDigestTopic,
+  newsSnapshotDetailText,
 } from './src/brain.js'
 
 let passed = 0
@@ -3465,6 +3468,32 @@ function fakeTranscriptDb() {
       }
     },
   }
+}
+
+console.log('\n── Детерминированная новостная сводка ──')
+{
+  const results = [
+    { title: 'В Красноярске открыли новый мост', url: 'https://ngs24.ru/a1', engine: 'google-news', source: 'НГС24', when: '29 ноября, 10:00' },
+    { title: 'В Красноярске открыли новый мост', url: 'https://tass.ru/dup', engine: 'tass', source: 'ТАСС', when: '29 ноября, 10:05' },
+    { title: 'Снег парализовал дороги края', url: 'https://lenta.ru/b2', engine: 'lenta', when: '29 ноября, 09:30' },
+    { title: 'Посторонняя статья поисковика', url: 'https://example.com/x', engine: 'tavily' },
+  ]
+  const digest = buildNewsDigest(results, { query: 'новости в Красноярске последние', now: Date.parse('2026-11-29T11:05:00+03:00') })
+  check('digest: заголовок с темой и датой', /^📰 Новости: Красноярск — 29 ноября 2026, \d{2}:\d{2}$/.test(digest.heading))
+  check('digest: дубль заголовка слит, поисковик не взят', digest.items.length === 2)
+  check('digest: пункт с источником, временем и ссылкой', digest.text.includes('1. В Красноярске открыли новый мост — НГС24, 29 ноября, 10:00 — https://ngs24.ru/a1'))
+  check('digest: у ленты без <source> — название СМИ', digest.text.includes('2. Снег парализовал дороги края — Лента.ру, 29 ноября, 09:30 — https://lenta.ru/b2'))
+  check('digest: пункты нумерованы подряд и распознаются', assistantListItems(digest.text).length === 2)
+  check('digest: detailText без ссылок', !/https?:/.test(digest.detailText) && digest.detailText.includes('2. Снег парализовал дороги края — Лента.ру'))
+  check('digest: «2 подробнее» берёт второй пункт из detailText', pickDetailItem('2 подробнее', digest.detailText) === 'Снег парализовал дороги края — Лента.ру')
+  check('digest: не-новостная выдача → null', buildNewsDigest([{ title: 'x', url: 'https://e.com', engine: 'tavily' }], { query: 'новости' }) === null)
+  check('digest: тема без служебных слов', newsDigestTopic('последние новости в Красноярске') === 'Красноярск' && newsDigestTopic('главные новости') === '')
+  const snapshot = { heading: digest.heading, text: digest.text, items: digest.items }
+  const snapshotText = newsSnapshotDetailText(snapshot)
+  check('snapshot detail: заголовок и пункты из снимка, без ссылок', snapshotText.startsWith(digest.heading) && !/https?:/.test(snapshotText))
+  check('snapshot detail: «про 1» находит первый пункт', String(pickDetailItem('про 1', snapshotText) || '').startsWith('В Красноярске открыли новый мост'))
+  const rssItem = parseNewsRss('<?xml version="1.0"?><rss><item><title>Заголовок новости - НГС</title><link>https://ngs.ru/a</link><pubDate>Sun, 29 Nov 2026 10:00:00 +0300</pubDate></item></rss>', 1)[0]
+  check('parseNewsRss: структурный источник и время', rssItem.source === 'НГС' && /\d{1,2}:\d{2}/.test(rssItem.when))
 }
 
 console.log(`\nИтого: ${passed} прошло, ${failed} упало`)

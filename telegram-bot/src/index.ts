@@ -95,6 +95,8 @@ import {
   formatSenderContext,
   planIncomingMedia,
   detailBaseText,
+  buildNewsDigest,
+  newsSnapshotDetailText,
   trackHintForMessage,
   resolveTrackMeta,
   audioFileFromMessage,
@@ -168,7 +170,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.54 (brain v4.24)'
+const VERSION = 'v0.6.55 (brain v4.25)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -202,7 +204,8 @@ CREATE INDEX IF NOT EXISTS music_tracks_chat_idx ON music_tracks(chat_id);
 CREATE TABLE IF NOT EXISTS bot_settings ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL, "updated_at" INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS forum_topics ("chat_id" TEXT NOT NULL, "thread_id" TEXT NOT NULL, "name" TEXT NOT NULL, "updated_at" INTEGER NOT NULL, PRIMARY KEY(chat_id, thread_id));
 CREATE TABLE IF NOT EXISTS chat_participants ("chat_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "username" TEXT NOT NULL DEFAULT '', "first_name" TEXT NOT NULL DEFAULT '', "last_name" TEXT NOT NULL DEFAULT '', "display" TEXT NOT NULL DEFAULT '', "updated_at" INTEGER NOT NULL, PRIMARY KEY(chat_id, user_id));
-CREATE INDEX IF NOT EXISTS chat_participants_chat_idx ON chat_participants(chat_id);`
+CREATE INDEX IF NOT EXISTS chat_participants_chat_idx ON chat_participants(chat_id);
+CREATE TABLE IF NOT EXISTS news_snapshots ("chat_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "message_id" INTEGER NOT NULL, "created_at" INTEGER NOT NULL, "content" TEXT NOT NULL, PRIMARY KEY(chat_id, user_id, message_id));`
 
 async function migrateSchema(db: any): Promise<void> {
   for (const sql of [
@@ -380,6 +383,65 @@ async function clearLastSearchState(chatId: number, userId: number, env: Env): P
   try {
     await db.prepare("DELETE FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'search_state'").bind(String(chatId), String(userId)).run()
   } catch (e) { console.error('clearLastSearchState error', e) }
+}
+
+// ── Снимки новостных сводок (v0.6.55) ──────────────────────────────────
+// Пункты сводки храним по message_id отправленного сообщения: «2 подробнее»
+// по реплаю берёт пункт из снимка, а не из разбора текста истории.
+type NewsSnapshotItem = { n: number; title: string; source: string; url: string; when: string }
+type NewsSnapshot = { topic: string; heading: string; at: number; text: string; items: NewsSnapshotItem[] }
+
+const newsSnapshotRecent = new Map<string, Array<{ messageId: number; snapshot: NewsSnapshot }>>()
+const NEWS_SNAPSHOT_KEEP = 10
+
+async function saveNewsSnapshot(chatId: number, userId: number, messageId: number, snapshot: NewsSnapshot, env: Env): Promise<void> {
+  const scope = `${chatId}:${userId}`
+  const id = Number(messageId) || 0
+  const fresh = (newsSnapshotRecent.get(scope) || []).filter((e) => !(id && e.messageId === id))
+  newsSnapshotRecent.set(scope, [{ messageId: id, snapshot }, ...fresh].slice(0, NEWS_SNAPSHOT_KEEP))
+  const db = await ensureSchema(env)
+  if (!db) return
+  try {
+    await db.prepare('INSERT OR REPLACE INTO news_snapshots (chat_id, user_id, message_id, created_at, content) VALUES (?,?,?,?,?)')
+      .bind(String(chatId), String(userId), id, Date.now(), JSON.stringify(snapshot)).run()
+    await db.prepare('DELETE FROM news_snapshots WHERE chat_id = ? AND user_id = ? AND message_id NOT IN (SELECT message_id FROM news_snapshots WHERE chat_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?)')
+      .bind(String(chatId), String(userId), String(chatId), String(userId), NEWS_SNAPSHOT_KEEP).run()
+  } catch (e) { console.error('saveNewsSnapshot error', e) }
+}
+
+/** Снимок по реплаю: сначала точный message_id, затем совпадение текста цитаты
+ *  с сохранённой сводкой (голосовой ответ и старые записи без id). */
+async function loadNewsSnapshot(chatId: number, userId: number, messageId: number, quotedText: string, env: Env): Promise<NewsSnapshot | null> {
+  const scope = `${chatId}:${userId}`
+  let recent = newsSnapshotRecent.get(scope)
+  if (!recent) {
+    recent = []
+    const db = await ensureSchema(env)
+    if (db) {
+      try {
+        const res = await db.prepare('SELECT message_id, content FROM news_snapshots WHERE chat_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?')
+          .bind(String(chatId), String(userId), NEWS_SNAPSHOT_KEEP).all()
+        for (const row of res?.results ?? []) {
+          try {
+            const snapshot = JSON.parse(String(row?.content || ''))
+            if (snapshot && Array.isArray(snapshot.items)) recent.push({ messageId: Number(row?.message_id) || 0, snapshot })
+          } catch { /* битая запись — пропускаем */ }
+        }
+      } catch (e) { console.error('loadNewsSnapshot error', e) }
+    }
+    newsSnapshotRecent.set(scope, recent)
+  }
+  const id = Number(messageId) || 0
+  const byId = id ? recent.find((e) => e.messageId === id) : null
+  if (byId) return byId.snapshot
+  const norm = (s: unknown) => String(s || '').replace(/\s+/g, ' ').trim()
+  const quoted = norm(quotedText).slice(0, 200)
+  if (!quoted) return null
+  const byText = recent.find((e) => {
+    const text = norm(e.snapshot?.text)
+    return Boolean(text) && (text.startsWith(quoted) || quoted.startsWith(norm(e.snapshot?.heading)))
+  })
+  return byText ? byText.snapshot : null
 }
 
 async function appendMessage(chatId: number, userId: number | null, role: 'user' | 'assistant', content: string, env: Env): Promise<number | null> {
@@ -2635,7 +2697,15 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // последний ответ в истории: иначе «2 подробнее» по старой сводке уходит
   // в сводку, которую бот присылал после неё.
   const historyAssistantText = history.filter((h) => h.role === 'assistant').map((h) => h.content).slice(-1)[0] || ''
-  const prevAssistantText = detailBaseText(incomingPlan.replyToBot, incomingPlan.quotedContextText, historyAssistantText)
+  // Реплай на новостную сводку: пункты берём из снимка (номера и текст — ровно
+  // те, что отправили), а не из разбора текста. Без снимка — цитата, затем история.
+  const quotedSnapshot = incomingPlan.replyToBot && !isMedia
+    ? await loadNewsSnapshot(chatId, userId, Number(incomingPlan.replyToMessage?.message_id) || 0, incomingPlan.quotedContextText || '', env)
+    : null
+  const quotedAssistantText = quotedSnapshot
+    ? newsSnapshotDetailText(quotedSnapshot)
+    : String(incomingPlan.quotedContextText || '').trim()
+  const prevAssistantText = detailBaseText(incomingPlan.replyToBot, quotedAssistantText, historyAssistantText)
   // «Что там с погодой?» → «Ачинск» → «посмотри»: город и короткое
   // подтверждение сразу превращаем в погодный запрос, без кругов и веб-справки.
   let weatherRequested = false
@@ -2898,6 +2968,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const pageImageMap: Array<{ url: string; title: string; image: string }> = []
   let searchImages: string[] = []
   let personImages: string[] = []
+  // Последняя выдача — для детерминированной новостной сводки
+  let searchResults: Array<Record<string, any>> = []
   let searchQueryUsed = ''
   let searchDone = false
   let searchAttempted = false
@@ -2962,6 +3034,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
           }
         }
       }
+      searchResults = results
       searchDone = true
       searchSources = results
         .filter((r: any) => r && /^https?:\/\//i.test(String(r.url || '')))
@@ -3060,6 +3133,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     return
   }
 
+  // Новостная сводка: заголовок и нумерованные пункты собираем в коде, а не
+  // отдаём модели — номера и источники должны совпадать со снимком, по
+  // которому потом разбирается «2 подробнее» (v0.6.55).
+  const newsDigest = !detailMode && !personMode && !weatherCard && !isPriceQuery(seed)
+    ? buildNewsDigest(searchResults, { query: seed || searchQueryUsed, timeZone: tz })
+    : null
+
   // Картинка — только для целевого разбора (detailMode) предметной темы: события,
   // новости, города или товара (v0.3.53). На общие вопросы и «о чём мы говорили»
   // фото из выдачи случайное — реальный баг с ВИА «Синяя птица».
@@ -3091,7 +3171,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   ].filter(Boolean).join('\n\n')
   // Реальные причины отказа провайдеров — в лог, а не в общую «кончились лимиты»
   const llmDebug: Array<Record<string, any>> = []
-  const llmText = await askLLM(history, {
+  // Сводка собрана в коде — модель не нужна и не может переврать пункты.
+  const llmText = newsDigest ? '' : await askLLM(history, {
     debug: llmDebug,
     coarenaKey: env.COARENA_API_KEY || '',
     coarenaModel: env.COARENA_MODEL || '',
@@ -3119,7 +3200,23 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   })
 
   let reply: string
-  if (llmText) {
+  if (newsDigest) {
+    reply = newsDigest.text
+    history.push({ role: 'assistant', content: reply })
+    const replyMessageId = await appendMessage(chatId, userId, 'assistant', reply, env)
+    if (!replyMessageId) await clearLastSearchState(chatId, userId, env)
+    // Ссылки последней сводки — для «кинь ссылку»/«откуда взяла»
+    if (searchDone && replyMessageId) {
+      await saveLastSearchState(chatId, userId, {
+        messageId: replyMessageId,
+        topic: searchQueryUsed,
+        name: '',
+        person: false,
+        at: Date.now(),
+        sources: searchSources,
+      }, env)
+    }
+  } else if (llmText) {
     // Поиск не было — ложное «погуглила» заменяем честным «вспомнила»
         reply = webContext ? llmText : fixFalseGoogled(llmText)
     history.push({ role: 'assistant', content: reply })
@@ -3155,6 +3252,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // голосовое вошло — голосовое выйдет; TTS не удался → обычный текст.
   // Есть картинка из выдачи — фото первым (подпись или текст следом), а любой
   // отказ Telegram (не тот формат, размер, битый URL) → обычный sendMessage.
+  let sentTelegramId = 0
   if (!(await maybeVoiceReply(reply))) {
     // Первая картинка бывает не картинкой (og:image с URL страницы) — пробуем
     // до трёх кандидатов, пока Telegram не примет фото; иначе обычный текст
@@ -3165,7 +3263,21 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         break
       }
     }
-    if (!withPhoto) await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+    if (!withPhoto) {
+      const sent = await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+      sentTelegramId = Number((sent as any)?.result?.message_id) || 0
+    }
+  }
+  // Снимок сводки — после отправки: ключ — telegram message_id сообщения,
+  // на которое собеседник будет отвечать реплаем.
+  if (newsDigest) {
+    await saveNewsSnapshot(chatId, userId, sentTelegramId, {
+      topic: newsDigest.topic,
+      heading: newsDigest.heading,
+      at: Date.now(),
+      text: newsDigest.text,
+      items: newsDigest.items,
+    }, env)
   }
 }
 

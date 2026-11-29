@@ -1957,5 +1957,53 @@ console.log('\n── handleMessage: LLM молчит, но поиск нашё�
   llmSilent = false
 }
 
+console.log('\n── handleMessage: новостная сводка собирается в коде, «2 подробнее» берёт пункт из снимка ──')
+{
+  const newsChat = 43
+  const newsResults = [
+    { title: 'В Красноярске открыли новый мост через Енисей', url: 'https://ngs24.ru/news/1', snippet: 'НГС24, 29 ноября, 10:00', engine: 'google-news', source: 'НГС24', when: '29 ноября, 10:00' },
+    { title: 'Снег парализовал дороги края', url: 'https://lenta.ru/news/2', snippet: 'Лента.ру, 29 ноября, 09:30', engine: 'lenta', when: '29 ноября, 09:30' },
+    { title: 'На Театральной площади открыли каток', url: 'https://tass.ru/news/3', snippet: 'ТАСС, 29 ноября, 09:00', engine: 'tass', when: '29 ноября, 09:00' },
+  ]
+  const digestSearch = async () => newsResults
+  const llmBefore = llmSystems.length
+  const before = sentMessages.length
+  await handleMessage({
+    message_id: 12001,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: newsChat, type: 'private' },
+    from: { id: newsChat, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: 'новости в Красноярске',
+  }, env, ctx, { search: digestSearch })
+  const digest = sentMessages.slice(before).join('\n')
+  check('сводка: заголовок с темой и датой', digest.split('\n')[0].startsWith('📰 Новости: Красноярск — ') && /\d{2}:\d{2}$/.test(digest.split('\n')[0]))
+  check('сводка: три пункта с источником и ссылкой', digest.includes('1. В Красноярске открыли новый мост через Енисей — НГС24') && digest.includes('2. Снег парализовал дороги края — Лента.ру') && digest.includes('3. На Театральной площади открыли каток — ТАСС') && digest.includes('https://tass.ru/news/3'))
+  check('сводка: модель для сводки не вызывалась', llmSystems.slice(llmBefore).every((s) => !s))
+  const digestText = sentMessages[before] || ''
+  const digestMessageId = 500 + before + 1
+
+  const detailCalls = []
+  const detailSearch = async (q) => {
+    detailCalls.push(String(q))
+    return [{ title: 'Снег парализовал дороги края: подробности', url: 'https://lenta.ru/news/2', snippet: 'Снегопад идёт вторые сутки, трассы закрыты.', engine: 'stub' }]
+  }
+  const before2 = sentMessages.length
+  await handleMessage({
+    message_id: 12002,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: newsChat, type: 'private' },
+    from: { id: newsChat, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: '2 подробнее',
+    reply_to_message: { message_id: digestMessageId, from: { id: BOT_ID, is_bot: true }, text: digestText },
+  }, env, ctx, { search: detailSearch })
+  check('снимок: уточнение нашло поиск', detailCalls.length >= 1)
+  check('снимок: запрос собран по второму пункту сводки', /Снег/.test(detailCalls[0] || '') && !/каток/i.test(detailCalls[0] || ''))
+  check('снимок: ссылки из сводки в запрос не попали', !/https?:/i.test(detailCalls[0] || ''))
+  const detailSystem = llmSystems[llmSystems.length - 1] || ''
+  check('снимок: модель получила второй пункт', /Снег парализовал дороги края/.test(detailSystem))
+  check('снимок: модель не получила третий пункт', !/каток/i.test(detailSystem))
+  check('снимок: ответ на уточнение отправлен', sentMessages.slice(before2).join('\n').trim().length > 0)
+}
+
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
 process.exit(failed === 0 ? 0 : 1)

@@ -465,7 +465,9 @@ export function detailItemNumber(text) {
   // «пункт 3», «3 пункт», «3-й пункт», «про 3», «3.» — всё это номер пункта
   const m = t.match(/(?:пункт[а-яё]*|номер[а-яё]*|№|#)\s*([0-9]{1,2})/) ||
     t.match(/([0-9]{1,2})\s*(?:-?[а-яё]{1,3})?\s*(?:пункт|номер)/) ||
-    t.match(/(?:^|\s)([0-9]{1,2})\s*[.)]?\s*$/) || t.match(/^\s*([0-9]{1,2})\s*[.)]?\s*$/)
+    t.match(/(?:^|\s)([0-9]{1,2})\s*[.)]?\s*$/) || t.match(/^\s*([0-9]{1,2})\s*[.)]?\s*$/) ||
+    // «2 подробнее», «подробнее 2» — номер в любом месте просьбы
+    t.match(/(?:^|\s)([0-9]{1,2})(?:[.)]?(?:\s|$))/)
   if (m) return Number(m[1])
   const ord = t.match(ORDINAL_ITEM_RE)
   if (!ord) return 0
@@ -1211,7 +1213,7 @@ export function parseNewsRss(xml, max = 6, engine = 'google-news') {
       const desc = stripTags(pick('description')).slice(0, 180)
       if (desc) snippet = snippet ? `${snippet} — ${desc}` : desc
     }
-    out.push({ title, url, snippet, engine })
+    out.push({ title, url, snippet, engine, source, when })
   }
   return out
 }
@@ -1267,6 +1269,112 @@ export async function newsSearch(query, max = 6) {
     ),
     bingNewsTopic(t, max),
   ])
+}
+
+// ── Детерминированная новостная сводка (v0.6.55) ────────────────────────
+// Заголовок и нумерованные пункты собирает код, а не модель: номера пунктов и
+// источники должны совпадать со снимком, по которому потом разбирается
+// «2 подробнее». Модель в этом режиме не участвует.
+
+/** Движки, чьи результаты — пункты живой новостной ленты */
+export const NEWS_ENGINES = new Set(['google-news', 'bing-news', 'lenta', 'ria', 'tass'])
+
+/** Название СМИ для пункта, у которого в ленте нет <source> */
+const NEWS_SOURCE_LABELS = {
+  'google-news': 'Google News',
+  'bing-news': 'Bing News',
+  lenta: 'Лента.ру',
+  ria: 'РИА Новости',
+  tass: 'ТАСС',
+}
+
+function newsSourceLabel(engine) {
+  return NEWS_SOURCE_LABELS[String(engine || '')] || 'Новости'
+}
+
+/** Тема сводки из запроса: «новости в Красноярске последние» → «Красноярск» */
+const NEWS_TOPIC_NOISE_RE = /(?<![а-яё])(?:новост[а-яё]*|последн[а-яё]*|свеж[а-яё]*|главн[а-яё]*|сегодняшн[а-яё]*|сегодня|сейчас|срочн[а-яё]*|топ|что\s+(?:нового|происходит|творится|слышно)|за\s+(?:неделю|день|сутки|час|месяц)|в\s+(?:мире|россии|стране)|по\s+(?:россии|стране)|обстановк[а-яё]*|сводк[а-яё]*)(?![а-яё])/gi
+
+export function newsDigestTopic(query) {
+  const stripped = String(query || '')
+    .replace(NEWS_TOPIC_NOISE_RE, ' ')
+    .replace(/^\s*(?:в|во|на|по|о|об|про|из|от|до|с|со)\s+/i, ' ')
+  // Падежную форму города приводим к именительному: «Красноярске» → «Красноярск»
+  const topic = shortTopic(tidyQuery(stripped)).split(' ').map((w) => normalizeCityAlias(w)).join(' ')
+  return topic
+}
+
+/** Дата и время сводки: «29 ноября 2026, 14:05» */
+export function formatNewsStamp(now = Date.now(), timeZone = 'Europe/Moscow') {
+  try {
+    return new Intl.DateTimeFormat('ru-RU', {
+      day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone,
+    }).format(new Date(now)).replace(/\s*г\./g, '').replace(/\s+в\s+/g, ', ').trim()
+  } catch {
+    return ''
+  }
+}
+
+/** Пункты сводки из выдачи RSS: только новостные движки, без дублей по
+ *  заголовку и без ссылок не на http(s). */
+export function newsItemsFromResults(results, max = 6) {
+  const out = []
+  const seen = new Set()
+  for (const r of Array.isArray(results) ? results : []) {
+    if (!r || !NEWS_ENGINES.has(String(r.engine || ''))) continue
+    if (!/^https?:\/\//i.test(String(r.url || ''))) continue
+    const title = sanitizeSearchSnippet(r.title, 180)
+    if (!title) continue
+    const key = title.toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim().split(' ').slice(0, 8).join(' ')
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      n: out.length + 1,
+      title,
+      source: String(r.source || newsSourceLabel(r.engine)).replace(/\s+/g, ' ').trim(),
+      url: String(r.url),
+      when: String(r.when || '').trim(),
+    })
+    if (out.length >= max) break
+  }
+  return out
+}
+
+/** Сводка новостей целиком: { heading, topic, items, text, detailText }.
+ *  text — то, что уходит собеседнику (пункт + источник + ссылка);
+ *  detailText — то же без ссылок, база для «2 подробнее» (URL не должен
+ *  попадать в ключевые слова поиска по пункту). null — новостей нет. */
+export function buildNewsDigest(results, opts = {}) {
+  const items = newsItemsFromResults(results, opts.max || 6)
+  if (!items.length) return null
+  const topic = newsDigestTopic(opts.query)
+  const stamp = formatNewsStamp(opts.now, opts.timeZone || 'Europe/Moscow')
+  const heading = `📰 Новости${topic ? ': ' + topic : ''}${stamp ? ' — ' + stamp : ''}`
+  const text = [
+    heading,
+    '',
+    ...items.map((it) => `${it.n}. ${it.title} — ${it.source}${it.when ? ', ' + it.when : ''} — ${it.url}`),
+  ].join('\n')
+  const detailText = [
+    heading,
+    '',
+    ...items.map((it) => `${it.n}. ${it.title} — ${it.source}`),
+  ].join('\n')
+  return { heading, topic, items, text, detailText }
+}
+
+/** Снимок сводки → текст для разбора уточнений: заголовок и пункты без ссылок.
+ *  Номера берём из снимка, поэтому «2 подробнее» всегда попадает в тот пункт,
+ *  который собеседник видел в сообщении. */
+export function newsSnapshotDetailText(snapshot) {
+  const items = Array.isArray(snapshot?.items) ? snapshot.items : []
+  if (!items.length) return String(snapshot?.text || '').trim()
+  const heading = String(snapshot?.heading || '').trim()
+  return [
+    heading,
+    '',
+    ...items.map((it, i) => `${Number(it?.n) || i + 1}. ${String(it?.title || '').trim()}${it?.source ? ' — ' + String(it.source).trim() : ''}`),
+  ].join('\n').trim()
 }
 
 /** Запросы про курс валют — отвечаем точными данными ЦБ РФ вместо сниппетов (сниппеты врут датой) */
