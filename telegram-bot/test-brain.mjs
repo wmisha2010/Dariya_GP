@@ -3507,5 +3507,24 @@ console.log('\n── Детерминированная новостная св
   check('parseNewsRss: структурный источник и время', rssItem.source === 'НГС' && /\d{1,2}:\d{2}/.test(rssItem.when))
 }
 
+console.log('\n── Чтение страниц: прямые адреса изданий важнее Google-редиректов ──')
+{
+  const orig = globalThis.fetch
+  const calls = []
+  const article = '<html><head><title>Прямая статья</title></head><body><article><p>' + 'Подробный текст статьи о событии. '.repeat(20) + '</p></article></body></html>'
+  globalThis.fetch = async (u) => {
+    calls.push(String(u))
+    return new Response(article, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+  }
+  const ctx = await readPagesContext([
+    { title: 'Google News', url: 'https://news.google.com/rss/articles/abc?oc=5' },
+    { title: 'Прямая статья', url: 'https://ngs24.ru/news/1' },
+  ], { limit: 1 })
+  globalThis.fetch = orig
+  check('readPages: сначала прямой адрес издания', calls[0] === 'https://ngs24.ru/news/1')
+  check('readPages: Google-редирект не читается при живом прямом', !calls.includes('https://news.google.com/rss/articles/abc?oc=5'))
+  check('readPages: текст прямой статьи в контексте', /Подробный текст статьи/.test(ctx))
+}
+
 console.log(`\nИтого: ${passed} прошло, ${failed} упало`)
 process.exit(failed ? 1 : 0)

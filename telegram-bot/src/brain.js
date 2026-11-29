@@ -1198,7 +1198,9 @@ export function parseNewsRss(xml, max = 6, engine = 'google-news') {
     // У агрегаторов источник в конце заголовка: «Заголовок - Источник»
     const dash = rawTitle.lastIndexOf(' - ')
     const title = dash > 0 ? rawTitle.slice(0, dash) : rawTitle
-    const url = pick('link')
+    // Bing News отдаёт ссылки-редиректы apiclick.aspx: дальше (чтение страниц,
+    // источники, картинки) нужен адрес издания, а не bing-обёртка.
+    const url = newsLinkUrl(pick('link'))
     if (!/^https?:\/\//.test(url)) continue
     const when = (() => {
       const d = new Date(pick('pubDate'))
@@ -3153,9 +3155,11 @@ export async function readPage(url, opts = {}) {
 
 /** Топ-N страниц выдачи параллельно → единый блок для промпта ('' если ни одна не читается). */
 export async function readPagesContext(results, opts = {}) {
-  const candidates = (results || [])
-    .filter((r) => /^https?:\/\//i.test(r.url || ''))
-    .slice(0, opts.limit || 2)
+  const openable = (results || []).filter((r) => /^https?:\/\//i.test(r.url || ''))
+  // Ссылки-редиректы Google News воркер открыть не может (503), а в выдаче
+  // они рядом с прямыми адресами изданий: читаем сначала последние.
+  const direct = openable.filter((r) => !/^https?:\/\/news\.google\.com\/rss\/articles/i.test(String(r.url || '')))
+  const candidates = (direct.length ? direct : openable).slice(0, opts.limit || 2)
   if (!candidates.length) return ''
   const done = await Promise.all(
     candidates.map((r) =>
