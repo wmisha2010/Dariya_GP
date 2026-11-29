@@ -96,7 +96,17 @@ globalThis.fetch = async (url, init = {}) => {
   }
   // Страницы статей для разбора пункта сводки: одна открывается, другая — 404
   if (u.includes('lenta.ru/news/2')) {
-    return new Response('<html><head><title>Снег в Красноярском крае</title></head><body><article><h1>Снег парализовал дороги края</h1><p>Снегопад идёт вторые сутки. Трассы закрыты, междугородние автобусы отменены, коммунальные службы расчищают дороги и мосты.</p><p>Синоптики обещают потепление к выходным.</p></article></body></html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+    const body = [
+      '<h1>Снег парализовал дороги края</h1>',
+      '<p>Снегопад идёт вторые сутки. Трассы закрыты, междугородние автобусы отменены, коммунальные службы расчищают дороги и мосты.</p>',
+      '<p>По данным дорожной службы, ограничено движение на трёх федеральных трассах, работает тяжёлая техника.</p>',
+      '<p>Синоптики обещают потепление к выходным, но до пятницы снег продолжится, возможны пробки и задержки рейсов.</p>',
+      '<p>Школы в нескольких районах перевели на дистанционный формат, аварийные бригады дежурят круглосуточно.</p>',
+    ].join('')
+    return new Response(`<html><head><title>Снег в Красноярском крае</title></head><body><article>${body}</article></body></html>`, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+  }
+  if (u.includes('ngs24.ru/news/1')) {
+    return new Response('<html><head><title>Мост открыли</title></head><body><article><h1>В Красноярске открыли новый мост</h1><p>Город получил новый мост через Енисей: движение уже открыто, но работы на развязках и подъездах продолжатся до конца года.</p></article></body></html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
   }
   if (u.includes('tass.ru/news/3')) {
     return new Response('not found', { status: 404 })
@@ -2023,6 +2033,24 @@ console.log('\n── handleMessage: новостная сводка собир�
   check('ссылка упала: запущен новый поиск', detailCalls.length >= 1)
   check('ссылка упала: поиск собран по третьему пункту', /каток/i.test(detailCalls[0] || ''))
   check('ссылка упала: ответ отправлен', sentMessages.slice(before3).join('\n').trim().length > 0)
+
+  // По ссылке открылась только короткая заметка — тоже повод искать подробности,
+  // а текст страницы всё равно уходит в контекст.
+  const before4 = sentMessages.length
+  const callsBeforeThin = detailCalls.length
+  await handleMessage({
+    message_id: 12004,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: newsChat, type: 'private' },
+    from: { id: newsChat, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: '1 подробнее',
+    reply_to_message: { message_id: digestMessageId, from: { id: BOT_ID, is_bot: true }, text: digestText },
+  }, env, ctx, { search: detailSearch })
+  check('куцая статья: запущен поиск подробностей', detailCalls.length > callsBeforeThin)
+  check('куцая статья: поиск по первому пункту', detailCalls.slice(callsBeforeThin).some((q) => /мост/i.test(q)))
+  const thinSystem = llmSystems[llmSystems.length - 1] || ''
+  check('куцая статья: короткий текст страницы тоже в контексте', /Город получил новый мост/.test(thinSystem))
+  check('куцая статья: ответ отправлен', sentMessages.slice(before4).join('\n').trim().length > 0)
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)

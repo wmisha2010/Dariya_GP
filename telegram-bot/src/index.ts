@@ -171,7 +171,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.57 (brain v4.26)'
+const VERSION = 'v0.6.58 (brain v4.26)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -3024,16 +3024,19 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         fallbackQuery,
         brandQuery,
       }
-      // Ссылка пункта уже есть в снимке: читаем саму статью и запускаем поиск
-      // только если страница не открылась.
+      // Ссылка пункта уже есть в снимке: читаем саму статью.
+      // Если статья не открылась или в ней только заголовок — запускаем поиск
+      // подробностей (v0.6.58): собеседник ждёт материал, где всё написано,
+      // а не «других подробностей нет».
+      const SNAPSHOT_PAGE_MIN_CHARS = 400
       const snapshotItem = quotedDetailItem
       const snapshotPage = snapshotItem?.url
-        ? await readPagesContext(
-            [{ title: snapshotItem.title, url: snapshotItem.url }],
-            { limit: 1, maxChars: 7000, images: pageImages, imageMap: pageImageMap },
-          ).catch(() => '')
-        : ''
-      if (snapshotItem && snapshotPage) {
+        ? await readPage(snapshotItem.url, { timeoutMs: 6000, maxChars: 7000 }).catch(() => null)
+        : null
+      const snapshotPageText = String(snapshotPage?.text || '').trim()
+      const pageIsFull = snapshotPageText.length >= SNAPSHOT_PAGE_MIN_CHARS
+      if (snapshotPage?.image) pageImages.push(snapshotPage.image)
+      if (snapshotItem && pageIsFull) {
         searchQueryUsed = snapshotItem.title
         searchSources = [{ title: snapshotItem.title, url: snapshotItem.url }]
         searchDone = true
@@ -3043,10 +3046,17 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
             searchQueryUsed,
             { detail: true, item: detailItemText },
           ),
-          snapshotPage,
+          [
+            `── Страница 1: ${snapshotPage?.title || snapshotItem.title}`,
+            snapshotPage?.date ? `Дата материала: ${snapshotPage.date}` : '',
+            snapshotPageText,
+          ].filter(Boolean).join('\n'),
         ].filter(Boolean).join('\n\n')
       }
-      if (!snapshotPage) {
+      if (!pageIsFull) {
+      // Куцый текст по ссылке не выбрасываем: он понадобится, если поиск тоже
+      // не найдёт подробностей.
+      const thinPageText = snapshotPageText
       let results = await runSearch(searchQuery, searchOpts)
       // Страховка: если в выдаче нет латинского названия (или она пустая) —
       // повтор запроса латиницей без модели; берём его, если помогает.
@@ -3109,6 +3119,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
           ]
           if (matched.length) console.log(`фото: совпадений по человеку ${matched.length}`)
         }
+      }
+      // Поиск не дал полноценного разбора, но текст по ссылке пункта есть —
+      // отдаём модели хотя бы его, а не пустоту.
+      if (thinPageText) {
+        const pageBlock = `[Текст по ссылке пункта сводки: ${snapshotItem?.title || ''}]\n${thinPageText.slice(0, 4000)}`
+        webContext = webContext ? `${webContext}\n\n${pageBlock}` : pageBlock
       }
       }
     } catch { /* без поиска — ответим из знаний */ }
