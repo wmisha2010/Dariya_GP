@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.64 (brain v4.31)'
+const VERSION = 'v0.6.65 (brain v4.31) — инлайн-кнопки сводки'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -3329,6 +3329,66 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       text: newsDigest.text,
       items: newsDigest.items,
     }, env)
+    // Инлайн-кнопки 1..N под сводкой: клик = «N подробнее» по этому пункту.
+    // Клавиатура вешается на последнее сообщение сводки (оно же несёт message_id
+    // снимка). Ошибка редактирования не фатальна — текстовая команда остаётся.
+    const items = Array.isArray(newsDigest.items) ? newsDigest.items : []
+    if (sentTelegramId && items.length) {
+      const keyboard = [items.map((it: any, i: number) => ({
+        text: String(i + 1),
+        callback_data: `nd:${sentTelegramId}:${i + 1}`,
+      }))]
+      await tgCall(token, 'editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: sentTelegramId,
+        reply_markup: { inline_keyboard: keyboard },
+      }).catch(() => null)
+    }
+  }
+}
+
+// ── Callback-кнопки новостной сводки (инлайн 1..N) ──────────────────────
+async function handleCallbackQuery(cq: any, env: Env, ctx: ExecutionContext): Promise<void> {
+  const token = env.TELEGRAM_BOT_TOKEN || ''
+  if (!token) return
+  const chatId: number = cq?.message?.chat?.id
+  const fromId: number = Number(cq?.from?.id ?? chatId)
+  const cqId: string = String(cq?.id || '')
+  // Убираем «часики» сразу, чтобы клик ощущался отзывчиво.
+  void tgCall(token, 'answerCallbackQuery', { callback_query_id: cqId, text: 'Загружаю…' }).catch(() => null)
+  if (!chatId) return
+  const data = String(cq?.data || '')
+  const m = data.match(/^nd:(\d+):(\d+)$/) // nd:<messageId>:<номер пункта>
+  if (!m) {
+    void tgCall(token, 'answerCallbackQuery', { callback_query_id: cqId, text: 'Не поняла кнопку', show_alert: false }).catch(() => null)
+    return
+  }
+  const digestMessageId = Number(m[1])
+  const idx = Number(m[2])
+  if (!Number.isFinite(idx) || idx < 1) return
+  const botId = await getBotId(token)
+  // Синтетическое сообщение: «N подробнее» как реплай на сводку — переиспользуем
+  // всю логику пересказа статьи, не дублируя её.
+  const syntheticMsg: any = {
+    message_id: 0,
+    chat: cq.message.chat,
+    from: cq.from,
+    date: Math.floor(Date.now() / 1000),
+    text: `${idx} подробнее`,
+    reply_to_message: {
+      message_id: digestMessageId,
+      from: { id: botId, is_bot: true, first_name: 'Дария' },
+      text: String(cq?.message?.text || ''),
+    },
+  }
+  try {
+    await handleMessage(syntheticMsg, env, ctx)
+  } catch (e) {
+    console.error('callback handle failed', e)
+    await tgCall(token, 'sendMessage', {
+      chat_id: chatId,
+      text: 'Что-то у меня сломалось на этом пункте 🙈 Повтори, пожалуйста.',
+    }).catch(() => null)
   }
 }
 
@@ -4129,7 +4189,7 @@ async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext):
     return new Response('forbidden', { status: 403 })
   }
 
-  let update: { message?: any; update_id?: number }
+  let update: { message?: any; callback_query?: any; update_id?: number }
   try {
     update = await request.json() as any
   } catch {
@@ -4157,6 +4217,9 @@ async function handleWebhook(request: Request, env: Env, ctx: ExecutionContext):
         if (update.message) {
           if (!cachedBotId) await getBotId(token)
           await handleMessage(update.message, env, ctx)
+        } else if (update.callback_query) {
+          if (!cachedBotId) await getBotId(token)
+          await handleCallbackQuery(update.callback_query, env, ctx)
         }
       } catch (e) {
         console.error('update failed', e)
