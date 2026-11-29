@@ -94,6 +94,13 @@ globalThis.fetch = async (url, init = {}) => {
     }
     return json({ ok: true, result: true })
   }
+  // Страницы статей для разбора пункта сводки: одна открывается, другая — 404
+  if (u.includes('lenta.ru/news/2')) {
+    return new Response('<html><head><title>Снег в Красноярском крае</title></head><body><article><h1>Снег парализовал дороги края</h1><p>Снегопад идёт вторые сутки. Трассы закрыты, междугородние автобусы отменены, коммунальные службы расчищают дороги и мосты.</p><p>Синоптики обещают потепление к выходным.</p></article></body></html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+  }
+  if (u.includes('tass.ru/news/3')) {
+    return new Response('not found', { status: 404 })
+  }
   // LLM: отвечаем по контексту выдачи — если в system есть планы, они и попадут
   // в ответ. Так проверяется именно то, что обработчик отдал модели.
   let system = ''
@@ -1996,13 +2003,25 @@ console.log('\n── handleMessage: новостная сводка собир�
     text: '2 подробнее',
     reply_to_message: { message_id: digestMessageId, from: { id: BOT_ID, is_bot: true }, text: digestText },
   }, env, ctx, { search: detailSearch })
-  check('снимок: уточнение нашло поиск', detailCalls.length >= 1)
-  check('снимок: запрос собран по второму пункту сводки', /Снег/.test(detailCalls[0] || '') && !/каток/i.test(detailCalls[0] || ''))
-  check('снимок: ссылки из сводки в запрос не попали', !/https?:/i.test(detailCalls[0] || ''))
+  check('снимок: статья по ссылке пункта открыта без нового поиска', detailCalls.length === 0)
   const detailSystem = llmSystems[llmSystems.length - 1] || ''
-  check('снимок: модель получила второй пункт', /Снег парализовал дороги края/.test(detailSystem))
+  check('снимок: модель получила текст статьи второго пункта', /Снег парализовал дороги края/.test(detailSystem) && /Трассы закрыты/.test(detailSystem))
   check('снимок: модель не получила третий пункт', !/каток/i.test(detailSystem))
   check('снимок: ответ на уточнение отправлен', sentMessages.slice(before2).join('\n').trim().length > 0)
+
+  // Ссылка не открылась (404) — только тогда запускается новый поиск по пункту.
+  const before3 = sentMessages.length
+  await handleMessage({
+    message_id: 12003,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: newsChat, type: 'private' },
+    from: { id: newsChat, is_bot: false, first_name: 'Даниил', username: 'owner' },
+    text: '3 подробнее',
+    reply_to_message: { message_id: digestMessageId, from: { id: BOT_ID, is_bot: true }, text: digestText },
+  }, env, ctx, { search: detailSearch })
+  check('ссылка упала: запущен новый поиск', detailCalls.length >= 1)
+  check('ссылка упала: поиск собран по третьему пункту', /каток/i.test(detailCalls[0] || ''))
+  check('ссылка упала: ответ отправлен', sentMessages.slice(before3).join('\n').trim().length > 0)
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)

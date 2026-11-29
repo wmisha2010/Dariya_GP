@@ -97,6 +97,7 @@ import {
   detailBaseText,
   buildNewsDigest,
   newsSnapshotDetailText,
+  pickNewsSnapshotItem,
   trackHintForMessage,
   resolveTrackMeta,
   audioFileFromMessage,
@@ -170,7 +171,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.55 (brain v4.25)'
+const VERSION = 'v0.6.56 (brain v4.25)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2832,6 +2833,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Пункт прошлого ответа, который разбираем: уйдёт в промпт, чтобы модель
   // отвечала именно про него (v0.3.54)
   const detailItemText = detailMode ? pickDetailItem(command, prevAssistantText) : ''
+  // Пункт цитируемой сводки: его ссылка уже известна — открываем статью,
+  // а не ищем заново (v0.6.56).
+  const quotedDetailItem = detailMode && quotedSnapshot ? pickNewsSnapshotItem(command, quotedSnapshot) : null
   const contextTexts = [...prevUserTexts, quotedContext].filter(Boolean)
   // «Погугли заново / поищи ещё раз / обнови данные»: тему берём из прошлого
   // ответа бота, а не из слов команды («заново» в запрос не попадает)
@@ -3020,6 +3024,29 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         fallbackQuery,
         brandQuery,
       }
+      // Ссылка пункта уже есть в снимке: читаем саму статью и запускаем поиск
+      // только если страница не открылась.
+      const snapshotItem = quotedDetailItem
+      const snapshotPage = snapshotItem?.url
+        ? await readPagesContext(
+            [{ title: snapshotItem.title, url: snapshotItem.url }],
+            { limit: 1, maxChars: 7000, images: pageImages, imageMap: pageImageMap },
+          ).catch(() => '')
+        : ''
+      if (snapshotItem && snapshotPage) {
+        searchQueryUsed = snapshotItem.title
+        searchSources = [{ title: snapshotItem.title, url: snapshotItem.url }]
+        searchDone = true
+        webContext = [
+          formatSearchContext(
+            [{ title: snapshotItem.title, url: snapshotItem.url, snippet: '', engine: 'article' }],
+            searchQueryUsed,
+            { detail: true, item: detailItemText },
+          ),
+          snapshotPage,
+        ].filter(Boolean).join('\n\n')
+      }
+      if (!snapshotPage) {
       let results = await runSearch(searchQuery, searchOpts)
       // Страховка: если в выдаче нет латинского названия (или она пустая) —
       // повтор запроса латиницей без модели; берём его, если помогает.
@@ -3082,6 +3109,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
           ]
           if (matched.length) console.log(`фото: совпадений по человеку ${matched.length}`)
         }
+      }
       }
     } catch { /* без поиска — ответим из знаний */ }
   }

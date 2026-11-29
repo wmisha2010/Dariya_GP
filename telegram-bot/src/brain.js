@@ -1377,6 +1377,19 @@ export function newsSnapshotDetailText(snapshot) {
   ].join('\n').trim()
 }
 
+/** Пункт снимка, на который ссылается просьба: по номеру или по названию.
+ *  Нужен, чтобы «2 подробнее» открывало ссылку самого пункта, а не искало заново. */
+export function pickNewsSnapshotItem(text, snapshot) {
+  const items = Array.isArray(snapshot?.items) ? snapshot.items : []
+  if (!items.length) return null
+  const n = detailItemNumber(text)
+  if (n >= 1 && n <= items.length) return items[n - 1]
+  const words = String(detailSubject(text) || '').toLowerCase()
+    .split(/[^a-zа-яё0-9]+/).filter((w) => w.length >= 4)
+  if (!words.length) return null
+  return items.find((it) => words.every((w) => `${it?.title || ''} ${it?.source || ''}`.toLowerCase().includes(w))) || null
+}
+
 /** Запросы про курс валют — отвечаем точными данными ЦБ РФ вместо сниппетов (сниппеты врут датой) */
 const CURRENCY_RE =
   /курс[а-яё]*\s+(доллара|евро|юаня|фунта|тенге|иены|лиры|франка|крон|вон)|курс\s+валют|доллара?\s+к\s+рубл|евро\s+к\s+рубл|сколько\s+(сейчас\s+)?стоит\s+(доллар|евро|юань)/i

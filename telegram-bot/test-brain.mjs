@@ -191,6 +191,7 @@ import {
   buildNewsDigest,
   newsDigestTopic,
   newsSnapshotDetailText,
+  pickNewsSnapshotItem,
 } from './src/brain.js'
 
 let passed = 0
@@ -3492,6 +3493,9 @@ console.log('\n── Детерминированная новостная св
   const snapshotText = newsSnapshotDetailText(snapshot)
   check('snapshot detail: заголовок и пункты из снимка, без ссылок', snapshotText.startsWith(digest.heading) && !/https?:/.test(snapshotText))
   check('snapshot detail: «про 1» находит первый пункт', String(pickDetailItem('про 1', snapshotText) || '').startsWith('В Красноярске открыли новый мост'))
+  check('snapshot item: «2 подробнее» — второй пункт со ссылкой', pickNewsSnapshotItem('2 подробнее', snapshot)?.url === 'https://lenta.ru/b2')
+  check('snapshot item: по названию — тот же пункт', pickNewsSnapshotItem('подробнее про снег', snapshot)?.n === 2)
+  check('snapshot item: номер вне списка — null', pickNewsSnapshotItem('9 подробнее', snapshot) === null)
   const rssItem = parseNewsRss('<?xml version="1.0"?><rss><item><title>Заголовок новости - НГС</title><link>https://ngs.ru/a</link><pubDate>Sun, 29 Nov 2026 10:00:00 +0300</pubDate></item></rss>', 1)[0]
   check('parseNewsRss: структурный источник и время', rssItem.source === 'НГС' && /\d{1,2}:\d{2}/.test(rssItem.when))
 }
