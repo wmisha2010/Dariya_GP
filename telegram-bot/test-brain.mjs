@@ -1147,6 +1147,8 @@ console.log('── Новости: Google News RSS вместо статей В
       && urls.some((u) => u.startsWith('https://www.bing.com/news/search?q=')))
     check('newsSearch: Bing topic ограничен последней неделей',
       urls.some((u) => u.startsWith('https://www.bing.com/news/search?q=') && u.includes('qft=interval%3d%227%22')))
+    check('newsSearch: Google topic ограничен последней неделей',
+      urls.some((u) => u.startsWith('https://news.google.com/rss/search?q=') && u.includes('when%3A7d')))
     check('newsSearch: тема вернула результат', themed.length === 1)
     const viaWeb = await webSearch('свежие новости в мире ' + Date.now())
     check('webSearch: новостной запрос идёт в Google News, не в Википедию',

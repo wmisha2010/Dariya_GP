@@ -1245,6 +1245,20 @@ async function fetchNewsFeed(name, url, max) {
 
 /** Тематический поиск новостей через Bing News RSS (v0.3.40): формат=RSS,
  *  описания с сутью новости, жив из датацентра Cloudflare. */
+/** Тематическая лента Google News со свежестью: без when:7d в топ-5 попадают
+ *  статьи двухнедельной и даже 130-дневной давности (проверено 2026-11-29 по
+ *  «Красноярску мосту» и «Ачинску»). Редкая тема с пустым результатом —
+ *  повтор без ограничения, чтобы вовсе не остаться без новостей. */
+async function googleNewsTopic(q, max) {
+  const base = 'https://news.google.com/rss/search?q=' + encodeURIComponent(q)
+  const tail = '&hl=ru&gl=RU&ceid=RU:ru'
+  try {
+    return await fetchNewsFeed('google-news', base + '%20when%3A7d' + tail, max)
+  } catch {
+    return fetchNewsFeed('google-news', base + tail, max)
+  }
+}
+
 async function bingNewsTopic(q, max) {
   const base = 'https://www.bing.com/news/search?q=' + encodeURIComponent(q) + '&format=RSS&setmkt=ru-RU'
   // Без фильтра свежести Bing News отдаёт и позавчерашние, и многолетние
@@ -1268,11 +1282,7 @@ export async function newsSearch(query, max = 6) {
     return Promise.any(NEWS_FEEDS.map(([name, feed]) => fetchNewsFeed(name, feed(), max)))
   }
   return Promise.any([
-    fetchNewsFeed(
-      'google-news',
-      'https://news.google.com/rss/search?q=' + encodeURIComponent(t) + '&hl=ru&gl=RU&ceid=RU:ru',
-      max,
-    ),
+    googleNewsTopic(t, max),
     bingNewsTopic(t, max),
   ])
 }
