@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.66 (brain v4.31) — кнопки сводки: callback_query в подписке'
+const VERSION = 'v0.6.67 (brain v4.31) — кнопки под списком треков: номер, случайный, ещё'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1662,6 +1662,17 @@ function musicCountWord(n: number): string {
   return mod10 === 1 && mod100 !== 11 ? 'трек' : (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20) ? 'трека' : 'треков')
 }
 
+/** Кнопки под страницей списка треков. Нумерация остаётся текстом —
+ *  кнопки только помогают выбрать трек, поэтому их всего три. */
+function musicListKeyboard(hasMore: boolean): unknown {
+  const row: Array<Record<string, string>> = [
+    { text: '🎧 Слушать по номеру', callback_data: 'ml:ask' },
+    { text: '🎲 Случайный', callback_data: 'ml:rand' },
+  ]
+  if (hasMore) row.push({ text: '➡️ Ещё', callback_data: 'ml:more' })
+  return { inline_keyboard: [row] }
+}
+
 /** Страница сохранённого списка: нумерация продолжается с 21, 22… */
 async function sendMusicListPage(
   token: string, db: any, chatId: number, threadId: number | undefined,
@@ -1694,7 +1705,7 @@ async function sendMusicListPage(
           : `Треки автора «${author}» (${total}):`)
     : `Продолжаю список «${author}» (${total}):`
   const tail = total > to ? `\n…и ещё ${total - to}.` : ''
-  const sent: any = await sendMessage(token, chatId, `${head}\n${lines.join('\n')}${tail}`, replyTo)
+  const sent: any = await sendMessage(token, chatId, `${head}\n${lines.join('\n')}${tail}`, replyTo, musicListKeyboard(total > to))
   const messageId = Number(sent?.result?.message_id || 0)
   await saveMusicListState(db, chatId, {
     ...state,
@@ -1735,6 +1746,54 @@ async function handleMusicListFollowUp(
   if (sent) await rememberTrackAuthor(db, chatId, track)
   if (!sent) await sendMessage(token, chatId, 'Не смогла отправить трек — Telegram не принял файл. Попробуй другой номер.', replyTo)
   return true
+}
+
+/** Клик по кнопкам под списком треков. Номер выбирается из сохранённого
+ *  списка, поэтому в callback_data хватает короткого действия. */
+async function handleMusicListCallback(action: string, cq: any, env: Env, token: string): Promise<void> {
+  const message = cq?.message || {}
+  const chatId = Number(message.chat?.id) || 0
+  const messageId = Number(message.message_id) || 0
+  const threadId = Number(message.message_thread_id) || undefined
+  const replyTo = messageId || undefined
+  const db = await ensureSchema(env)
+  const state = db ? await loadMusicListState(db, chatId) : null
+  if (!state) {
+    await sendMessage(token, chatId, 'Список уже неактуален — запроси треки заново.', replyTo)
+    return
+  }
+  const rows = await loadMusicTracks(db, chatId, env)
+  const byId = new Map(rows.map((t: any) => [Number(t.id), t]))
+  const ordered = state.track_ids.map((id) => byId.get(Number(id))).filter(Boolean)
+  if (!ordered.length) {
+    await sendMessage(token, chatId, 'Список треков больше недоступен — запроси его заново.', replyTo)
+    return
+  }
+  if (action === 'ask') {
+    // force_reply подсвечивает поле ввода: номер печатается ответом на список.
+    await sendMessage(token, chatId, `Напиши номер трека (1–${ordered.length}) — пришлю его 🎧`, replyTo, {
+      force_reply: true,
+      input_field_placeholder: 'Номер трека',
+      selective: true,
+    })
+    return
+  }
+  if (action === 'rand') {
+    const track = ordered[Math.floor(Math.random() * ordered.length)]
+    const sent = await sendMusicAudio(token, chatId, threadId, track, replyTo)
+    if (sent) await rememberTrackAuthor(db, chatId, track)
+    else await sendMessage(token, chatId, 'Не смогла отправить трек — Telegram не принял файл. Попробуй ещё раз.', replyTo)
+    return
+  }
+  if (action === 'more') {
+    // Со старой страницы «Ещё» снимаем: следующая придёт новым сообщением.
+    void tgCall(token, 'editMessageReplyMarkup', {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: musicListKeyboard(false),
+    }).catch(() => null)
+    await sendMusicListPage(token, db, chatId, threadId, state, rows, state.next_index || 1, 20, replyTo)
+  }
 }
 
 const MUSIC_LIVE_PHRASES = [
@@ -3356,12 +3415,23 @@ export async function handleCallbackQuery(cq: any, env: Env, ctx: ExecutionConte
   const token = env.TELEGRAM_BOT_TOKEN || ''
   const cqId = String(cq?.id || '')
   const chat = cq?.message?.chat
-  const digestMessageId = Number(cq?.message?.message_id) || 0
-  const idx = Number(String(cq?.data || '').match(/^nd:(\d+)$/)?.[1]) || 0
+  const data = String(cq?.data || '')
   const answer = (text: string) => {
     if (token && cqId) void tgCall(token, 'answerCallbackQuery', { callback_query_id: cqId, text }).catch(() => null)
   }
-  if (!token || !chat?.id || !digestMessageId || idx < 1) {
+  if (!token || !chat?.id) {
+    answer('Не поняла кнопку')
+    return
+  }
+  // Кнопки под списком треков — без LLM и без снимка сводки.
+  if (data.startsWith('ml:')) {
+    answer('Секунду…')
+    await handleMusicListCallback(data.slice(3), cq, env, token)
+    return
+  }
+  const digestMessageId = Number(cq?.message?.message_id) || 0
+  const idx = Number(data.match(/^nd:(\d+)$/)?.[1]) || 0
+  if (!digestMessageId || idx < 1) {
     answer('Не поняла кнопку')
     return
   }

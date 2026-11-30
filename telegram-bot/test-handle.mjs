@@ -2122,6 +2122,107 @@ console.log('\n── handleMessage: текст статьи по ссылке �
   check('дедуп: ответ отправлен', sentMessages.length > sentBefore)
 }
 
+console.log('\n── список треков: три кнопки, «Ещё», случайный и номер ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  const musicEnv = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  for (let i = 1; i <= 25; i++) {
+    db.tracks.push({
+      id: i,
+      chat_id: String(musicChat),
+      thread_id: String(musicThread),
+      file_id: `audio-beach-${i}`,
+      file_unique_id: `uniq-beach-${i}`,
+      title: `Пляж ${i}`,
+      performer: 'Тест',
+      file_name: `beach-${i}.mp3`,
+      caption: '',
+      shared_by: 'Тест',
+      shared_by_user_id: '',
+      created_at: 10000 - i,
+    })
+  }
+  const before = sentMessages.length
+  await handleMessage({
+    message_id: 4001,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: 'Дарья, скинь трек пляж',
+  }, musicEnv, ctx)
+  const listText = sentMessages[before] || ''
+  const buttons = sentMarkups[before]?.inline_keyboard?.[0] || []
+  check('список: первая страница и хвост «…и ещё 5»',
+    /Треки по запросу «пляж» \(25\)/.test(listText) && /…и ещё 5/.test(listText))
+  check('список: три кнопки в одном ряду',
+    buttons.length === 3
+      && buttons[0]?.text === '🎧 Слушать по номеру' && buttons[0]?.callback_data === 'ml:ask'
+      && buttons[1]?.text === '🎲 Случайный' && buttons[1]?.callback_data === 'ml:rand'
+      && buttons[2]?.text === '➡️ Ещё' && buttons[2]?.callback_data === 'ml:more')
+  check('список: сетки номеров под списком нет',
+    !buttons.some((b) => /^\d+$/.test(String(b?.text || ''))))
+  const listMessageId = 500 + before + 1
+
+  const moreBefore = sentMessages.length
+  const answersBefore = callbackAnswers.length
+  await handleCallbackQuery({
+    id: 'cb-more',
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    message: { message_id: listMessageId, chat: { id: 42, type: 'private' }, text: listText },
+    data: 'ml:more',
+  }, musicEnv, ctx)
+  const page2 = sentMessages[moreBefore] || ''
+  check('кнопка «Ещё»: Telegram получил ответ на клик',
+    callbackAnswers.length > answersBefore && callbackAnswers[callbackAnswers.length - 1] === 'Секунду…')
+  check('кнопка «Ещё»: вторая страница с нумерацией с 21',
+    /Продолжаю список «пляж» \(25\)/.test(page2)
+      && page2.split('\n').some((l) => /^21\. /.test(l))
+      && page2.split('\n').some((l) => /^25\. /.test(l))
+      && !/…и ещё/.test(page2))
+  check('кнопка «Ещё»: на последней странице её больше нет',
+    (sentMarkups[moreBefore]?.inline_keyboard?.[0] || []).length === 2)
+
+  const randBefore = sentAudio.length
+  await handleCallbackQuery({
+    id: 'cb-rand',
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    message: { message_id: listMessageId, chat: { id: 42, type: 'private' } },
+    data: 'ml:rand',
+  }, musicEnv, ctx)
+  const randSent = sentAudio.slice(randBefore)
+  check('кнопка «Случайный»: одно аудио из сохранённого списка',
+    randSent.length === 1 && /^audio-beach-\d+$/.test(String(randSent[0]?.audio || '')))
+
+  const askBefore = sentMessages.length
+  await handleCallbackQuery({
+    id: 'cb-ask',
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    message: { message_id: listMessageId, chat: { id: 42, type: 'private' } },
+    data: 'ml:ask',
+  }, musicEnv, ctx)
+  check('кнопка «Слушать по номеру»: просит номер через force_reply',
+    /Напиши номер трека \(1–25\)/.test(sentMessages[askBefore] || '')
+      && sentMarkups[askBefore]?.force_reply === true)
+
+  // Написанный номер идёт тем же путём, что и «N подробнее» до кнопок.
+  const line23 = page2.split('\n').find((l) => /^23\. /.test(l)) || ''
+  const title23 = (line23.match(/Пляж (\d+)/) || [])[1] || ''
+  const pickBefore = sentAudio.length
+  await handleMessage({
+    message_id: 4002,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: '23',
+  }, musicEnv, ctx)
+  check('номер из списка: прислан именно 23-й трек',
+    Boolean(title23)
+      && sentAudio.slice(pickBefore).length === 1
+      && sentAudio.slice(pickBefore)[0].audio === `audio-beach-${title23}`)
+}
+
 console.log('\n── webhook: подписка сама включает callback_query (иначе клики не доходят) ──')
 {
   const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
