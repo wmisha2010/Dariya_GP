@@ -216,7 +216,11 @@ check('«Дария» в любом регистре', isTriggerToken('ДаРи�
 check('«далее» → «дария» (опечатка из v2.4)', isTriggerToken('далее'))
 check('«даря» → нечётко совпадает', isTriggerToken('даря'))
 check('«даша» — триггер', isTriggerToken('даша'))
-check('«алиса» — триггер', isTriggerToken('алиса'))
+check('«алиса» — НЕ триггер (имя убрано по просьбе)', !isTriggerToken('алиса') && !isTriggerToken('алису') && !isTriggerToken('алисы'))
+{
+  const r = extractCommand('Алиса, привет')
+  check('«Алиса, привет» — не обращение к боту', !r.found)
+}
 check('«малина» — НЕ триггер (первая буква)', !isTriggerToken('малина'))
 check('«дорога» — НЕ триггер (слишком далеко)', !isTriggerToken('дорога'))
 check('«погода» — НЕ триггер', !isTriggerToken('погода'))
