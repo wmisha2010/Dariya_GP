@@ -3358,10 +3358,14 @@ console.log('\n── Музыкальный каталог: тема, запр�
   // «покажи …» — авторский поиск только для короткого имени/ника;
   // обычная просьба не должна уходить в каталог.
   check('music author parse: «покажи <фраза>» не становится автором',
-    ['покажи где ты нашла причем тут каталог', 'покажи Allegro с умными колонками Alisa', 'покажи как это работает']
-      .every((t) => parseMusicAuthorQuery(t) === null && !isMusicRequest(t)))
+    [
+      'покажи где ты нашла причем тут каталог', 'покажи Allegro с умными колонками Alisa',
+      'покажи как это работает', 'покажи фото', 'покажи погоду', 'покажи мне фото',
+      'покажи маршрут', 'покажи цену', 'покажи отзывы', 'покажи свой ответ',
+    ].every((t) => parseMusicAuthorQuery(t) === null && !isMusicRequest(t)))
   check('music author parse: «покажи <имя>» по-прежнему автором остаётся',
-    parseMusicAuthorQuery('покажи Korsow')?.term === 'Korsow'
+    ['Korsow', 'Иван Петров', 'DJ Froglet'].every((name) =>
+      parseMusicAuthorQuery(`покажи ${name}`)?.term === name)
       && parseMusicAuthorQuery('покажи @ixVadim')?.term === 'ixVadim')
 
   check('music name: Юля = Юлии', personNameMatchScore('Юля', 'Юлии') > 0)
