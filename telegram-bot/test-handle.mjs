@@ -1817,6 +1817,26 @@ console.log('\n── handleMessage: треки удалённого аккау�
     /Треки автора/.test(pickedList)
       && ['audio-del-1', 'audio-del-2', 'audio-del-3', 'audio-frog-1'].every((a) => pickedList.includes(a))
       && sentAudio.length === pickBefore)
+
+  // Склейка привязана к музыкальному чату: в другом чате «Deleted Account» —
+  // это может быть совсем другой человек, приписывать его DJ Froglet нельзя.
+  const otherChat = -1007777777777
+  db.tracks.push({
+    id: 9, chat_id: String(otherChat), thread_id: '', file_id: 'audio-other-del',
+    file_unique_id: 'uniq-audio-other-del', title: 'Чужой трек', performer: '',
+    file_name: 'other.mp3', caption: '', shared_by: 'Deleted Account', shared_by_user_id: '', created_at: 6000,
+  })
+  const otherBefore = sentMessages.length
+  await handleMessage({
+    message_id: 8003,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: otherChat, type: 'supergroup' },
+    from: { id: 8601, is_bot: false, first_name: 'Тест' },
+    text: '/tracks',
+  }, env3, ctx)
+  const otherList = sentMessages.slice(otherBefore).join('\n')
+  check('merge: в другом чате Deleted Account не становится DJ Froglet',
+    /Deleted Account — 1 трек/.test(otherList) && !/DJ Froglet/.test(otherList))
 }
 
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */

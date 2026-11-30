@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.73 (brain v4.33) — треки удалённого аккаунта у нынешнего автора'
+const VERSION = 'v0.6.74 (brain v4.33) — склейка «Deleted Account» только в своём чате'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1086,7 +1086,7 @@ async function loadMusicTracks(db: any, chatId: number | string, env: Env): Prom
   const placeholders = list.map(() => '?').join(',')
   try {
     const r = await db.prepare(`SELECT * FROM music_tracks WHERE chat_id IN (${placeholders}) ORDER BY created_at DESC`).bind(...list).all()
-    return Array.isArray(r?.results) ? r.results : []
+    return applyMusicAuthorMerges(Array.isArray(r?.results) ? r.results : [])
   } catch (e) {
     console.error('music tracks read failed', e)
     return []
@@ -1121,11 +1121,13 @@ function isOwnerMusicAlias(term: string, env?: Env): boolean {
   return aliases.has(t)
 }
 
-/** Явные склейки авторов: треки старого (удалённого) аккаунта — это треки
- *  нынешнего. Ключ — имя загрузчика в нижнем регистре, как оно лежит в shared_by. */
-const MUSIC_AUTHOR_MERGES: Record<string, string> = {
-  'deleted account': 'DJ Froglet',
-}
+/** Явные склейки авторов — только в своём чате: треки старого (удалённого)
+ *  аккаунта считаем треками нынешнего. `from` — имя загрузчика в нижнем
+ *  регистре, как оно лежит в shared_by. В других чатах «Deleted Account»
+ *  остаётся собой: это может быть совсем другой человек. */
+const MUSIC_AUTHOR_MERGES: Array<{ chatId: string; from: string; to: string }> = [
+  { chatId: '-1002565914866', from: 'deleted account', to: 'DJ Froglet' },
+]
 
 /** Имя автора для списка: без служебной метки «[TG: …]», с @ником отправителя. */
 function musicAuthorDisplayName(raw: any): string {
@@ -1135,7 +1137,20 @@ function musicAuthorDisplayName(raw: any): string {
     .replace(/\]$/, '')
     .replace(/\s+/g, ' ')
     .trim()
-  return MUSIC_AUTHOR_MERGES[s.toLowerCase()] || s
+  return s
+}
+
+/** Имя загрузчика с учётом склейки: подменяем только в том чате, где она задана. */
+function musicUploaderName(raw: any, chatId?: any): string {
+  const name = musicAuthorDisplayName(raw)
+  const chat = String(chatId ?? '').trim()
+  const merge = MUSIC_AUTHOR_MERGES.find((m) => m.chatId === chat && m.from === name.toLowerCase())
+  return merge ? merge.to : name
+}
+
+/** Строки каталога с уже применённой склейкой имён (по чату каждой записи). */
+function applyMusicAuthorMerges(rows: any[]): any[] {
+  return (Array.isArray(rows) ? rows : []).map((row) => ({ ...row, shared_by: musicUploaderName(row?.shared_by, row?.chat_id) }))
 }
 
 /** Полный список авторов каталога: группировка по shared_by_user_id (или имени),
@@ -2369,7 +2384,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if (db) {
       try {
         const r = await db.prepare('SELECT * FROM music_tracks WHERE chat_id = ?').bind(target.chatId).all()
-        rows = Array.isArray(r?.results) ? r.results : []
+        rows = applyMusicAuthorMerges(Array.isArray(r?.results) ? r.results : [])
       } catch (e) { console.error('random music read failed', e) }
     }
     if (!rows.length) {
