@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.72 (brain v4.33) — перечисление имён не считается обращением'
+const VERSION = 'v0.6.73 (brain v4.33) — треки удалённого аккаунта у нынешнего автора'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1121,6 +1121,12 @@ function isOwnerMusicAlias(term: string, env?: Env): boolean {
   return aliases.has(t)
 }
 
+/** Явные склейки авторов: треки старого (удалённого) аккаунта — это треки
+ *  нынешнего. Ключ — имя загрузчика в нижнем регистре, как оно лежит в shared_by. */
+const MUSIC_AUTHOR_MERGES: Record<string, string> = {
+  'deleted account': 'DJ Froglet',
+}
+
 /** Имя автора для списка: без служебной метки «[TG: …]», с @ником отправителя. */
 function musicAuthorDisplayName(raw: any): string {
   const s = String(raw || '')
@@ -1129,7 +1135,7 @@ function musicAuthorDisplayName(raw: any): string {
     .replace(/\]$/, '')
     .replace(/\s+/g, ' ')
     .trim()
-  return s
+  return MUSIC_AUTHOR_MERGES[s.toLowerCase()] || s
 }
 
 /** Полный список авторов каталога: группировка по shared_by_user_id (или имени),
@@ -1424,6 +1430,16 @@ function musicCanonicalNameToken(token: string): string {
   return canon
 }
 
+/** Ключи имени загрузчика: как есть и без «(@ник)» в скобках — чтобы трек
+ *  «DJ Froglet» находился по подписи автора «DJ Froglet (@djfroglet)». */
+function musicUploaderNameKeys(value: any): string[] {
+  const raw = String(value || '')
+  return [...new Set([
+    musicUploaderKey(raw),
+    musicUploaderKey(raw.replace(/\([^)]*\)/g, ' ')),
+  ].filter(Boolean))]
+}
+
 /** Ключ имени загрузчика: без служебной метки «[TG: …]», @, регистра,
  *  с транслитерацией и снятой падежной формой. */
 function musicUploaderKey(value: any): string {
@@ -1439,11 +1455,11 @@ function musicUploaderKey(value: any): string {
  *  подписи «Имя (@ник)» или как ник в скобках. performer/caption/title/file_name
  *  здесь не участвуют. */
 function musicUploaderNameMatches(raw: any, wanted: string[]): boolean {
-  const key = musicUploaderKey(raw)
-  if (!key) return false
+  const keys = musicUploaderNameKeys(raw)
+  if (!keys.length) return false
   return wanted.some((want) => {
     if (!want || want.length < 3) return false
-    return key === want || key.includes(want)
+    return keys.some((key) => key === want || key.includes(want) || (key.length >= 3 && want.includes(key)))
   })
 }
 
@@ -1452,10 +1468,14 @@ function musicExactNameForm(value: any): string {
   return normalizeMusicSharedBy(musicAuthorDisplayName(String(value || '').replace(/^@/, ''))).replace(/ё/g, 'е')
 }
 
-/** Точные формы имени участника: display, ник, имя, имя+фамилия, подтверждённое имя. */
+/** Точные формы имени участника: display, ник, имя, имя+фамилия, подтверждённое имя.
+ *  Display берём и со скобками, и без «(@ник)» — чтобы старые записи без
+ *  shared_by_user_id («DJ Froglet») привязывались к профилю «DJ Froglet (@djfroglet)»
+ *  даже когда в профиле заполнено только имя. */
 function musicParticipantExactNames(participant: any): string[] {
   return [
     participant?.display,
+    String(participant?.display || '').replace(/\([^)]*\)/g, ' '),
     participant?.username,
     participant?.first_name,
     [participant?.first_name, participant?.last_name].filter(Boolean).join(' '),
@@ -1496,8 +1516,8 @@ function musicUploaderIds(rows: any[], term: string, participantIds: string[], a
 function musicTracksByUploader(rows: any[], term: string, ids: string[], participantNames: string[] = []): any[] {
   const idSet = new Set((ids || []).map((v) => String(v || '').trim()).filter(Boolean))
   const wanted = [...new Set([
-    musicUploaderKey(term),
-    ...(participantNames || []).map((v) => musicUploaderKey(v)),
+    ...musicUploaderNameKeys(term),
+    ...(participantNames || []).flatMap((v) => musicUploaderNameKeys(v)),
   ].filter(Boolean))]
   return (Array.isArray(rows) ? rows : [])
     .filter((track) => {

@@ -1775,6 +1775,50 @@ console.log('\n── handleMessage: список авторов и выбор �
     legacyCounts.reduce((sum, n) => sum + n, 0) === db.tracks.length)
 }
 
+console.log('\n── handleMessage: треки удалённого аккаунта у нынешнего автора ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  db.participants.set(`${musicChat}:9001`, {
+    chat_id: String(musicChat), user_id: '9001', username: 'djfroglet', first_name: 'DJ', last_name: '',
+    display: 'DJ Froglet (@djfroglet)', updated_at: Date.now(),
+  })
+  const add = (id, audio, sharedBy) => db.tracks.push({
+    id, chat_id: String(musicChat), thread_id: String(musicThread),
+    file_id: audio, file_unique_id: `uniq-${audio}`, title: audio, performer: '',
+    file_name: `${audio}.mp3`, caption: '', shared_by: sharedBy, shared_by_user_id: '', created_at: 5000 + id,
+  })
+  add(1, 'audio-del-1', 'Deleted Account')
+  add(2, 'audio-del-2', 'Deleted Account')
+  add(3, 'audio-del-3', 'Deleted Account')
+  add(4, 'audio-frog-1', 'DJ Froglet')
+  const env3 = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  chatMemberStatuses.set('8601', 'member')
+  const send3 = async (text, over) => {
+    const before = sentMessages.length
+    await handleMessage({
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: musicChat, type: 'supergroup', is_forum: true },
+      from: { id: 8601, is_bot: false, first_name: 'Тест' },
+      message_thread_id: 9000,
+      text,
+      ...over,
+    }, env3, ctx)
+    return sentMessages.slice(before).join('\n')
+  }
+  const list = await send3('/tracks', { message_id: 8001 })
+  check('merge: треки удалённого аккаунта — у нынешнего автора',
+    /^1\. DJ Froglet \(@djfroglet\) — 4 трека$/m.test(list) && !/Deleted Account/.test(list))
+  check('merge: в списке остался один автор', !/^2\. /m.test(list))
+  const pickBefore = sentAudio.length
+  const pickedList = await send3('1', { message_id: 8002 })
+  check('merge: выбор автора отдаёт треки обоих аккаунтов',
+    /Треки автора/.test(pickedList)
+      && ['audio-del-1', 'audio-del-2', 'audio-del-3', 'audio-frog-1'].every((a) => pickedList.includes(a))
+      && sentAudio.length === pickBefore)
+}
+
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */
 function fakeMusicDb() {
   const settings = new Map()
@@ -1905,7 +1949,9 @@ console.log('\n── handleMessage: точные счётчики авторо�
   check('/tracks: Korsow — ровно 3 загруженных трека', byName.get('Korsow (@Ramiroww)') === 3)
   check('/tracks: Vadim — ровно 3 (uid + legacy)', byName.get('Vadim (@ixVadim)') === 3)
   check('/tracks: NV — ровно 2 (uid + legacy)', byName.get('NV (@NV95Nata)') === 2)
-  check('/tracks: Deleted Account — ровно 2 отдельные записи', byName.get('Deleted Account') === 2)
+  // Треки удалённого аккаунта склеены с нынешним автором (DJ Froglet), а не
+  // висят отдельной строкой «Deleted Account».
+  check('/tracks: Deleted Account — не отдельный автор', !byName.has('Deleted Account') && byName.get('DJ Froglet') === 2)
   const juliaMerged = parsed.find((a) => a.count === 4 && a.name.includes('@yuliyasneg') && a.name.includes('@YurievnaJulia'))
   check('/tracks: аккаунты одной Юли склеены в одного автора — 4 трека',
     Boolean(juliaMerged))
