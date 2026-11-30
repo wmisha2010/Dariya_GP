@@ -5548,8 +5548,16 @@ export function parseMusicAuthorQuery(text) {
   if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
   m = s.match(/^(?:дай|скинь|кинь)\s+список\s+(?:песен|треков|композиций|музыки)?\s*(?:от|у)?\s*(.+)$/i)
   if (m) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  // «покажи Korsow» — авторский поиск, но только если остаток похож на имя/ник.
+  // Обычная просьба «покажи где ты нашла…» или длинная фраза в каталог не идёт.
   m = s.match(/^(?:покажи|показать)\s+(.+)$/i)
-  if (m && !/трек|песн|музык|композиц|аудио/i.test(m[1])) return { kind: 'list', term: cleanMusicAuthor(m[1]) }
+  if (m && !/трек|песн|музык|композиц|аудио/i.test(m[1])) {
+    const term = cleanMusicAuthor(m[1])
+    const looksLikeName = term.split(/\s+/).filter(Boolean).length <= 3
+      // JS \b не работает после кириллицы — граница слова явно.
+      && !/^(?:где|куда|откуда|что|как|когда|почему|зачем|кто|чем|сколько|какой|какая|какие|каких|это|тут|там|его|её|ее|их|мне|нас|вас)(?=\s|$)/i.test(term)
+    if (term && looksLikeName) return { kind: 'list', term }
+  }
   // Рекомендации из каталога: «порекомендуй/посоветуй песни [автор]»
   m = s.match(/(?:порекомендуй|посоветуй|рекомендуй)\s+(?:мне\s+)?(?:треки|треков|трек|песни|песен|песню|песня|музыку|композицию|аудио)\s*(.*)$/i)
   if (m) return { kind: 'recommend', term: cleanMusicAuthor(m[1] || '') }

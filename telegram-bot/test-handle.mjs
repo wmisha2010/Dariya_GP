@@ -1837,6 +1837,12 @@ console.log('\n── handleMessage: треки удалённого аккау�
   const otherList = sentMessages.slice(otherBefore).join('\n')
   check('merge: в другом чате Deleted Account не становится DJ Froglet',
     /Deleted Account — 1 трек/.test(otherList) && !/DJ Froglet/.test(otherList))
+
+  // «покажи …» без музыки — обычная просьба: не выбор автора из каталога.
+  const chattyBefore = llmSystems.length
+  const chattyReply = await send3('Даша, покажи где ты нашла причем тут каталог', { message_id: 8004 })
+  check('music: «покажи …» без музыки не уходит в каталог',
+    !/в каталоге пока нет треков/.test(chattyReply) && llmSystems.length > chattyBefore)
 }
 
 /** Фейковый D1 для музыкального каталога: настройки, темы и треки в памяти. */

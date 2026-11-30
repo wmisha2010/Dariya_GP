@@ -3355,6 +3355,14 @@ console.log('\n── Музыкальный каталог: тема, запр�
   check('music author parse: «скинь треки от ...» остаётся performer', parseMusicRequest('скинь треки от Yuliasneg').kind === 'performer')
   check('music author parse: обычный трек не стал автором', parseMusicRequest('скинь трек Варежка').kind === 'track')
   check('music author parse: обычная болтовня не стала автором', parseMusicAuthorQuery('что у Юли нового?') === null)
+  // «покажи …» — авторский поиск только для короткого имени/ника;
+  // обычная просьба не должна уходить в каталог.
+  check('music author parse: «покажи <фраза>» не становится автором',
+    ['покажи где ты нашла причем тут каталог', 'покажи Allegro с умными колонками Alisa', 'покажи как это работает']
+      .every((t) => parseMusicAuthorQuery(t) === null && !isMusicRequest(t)))
+  check('music author parse: «покажи <имя>» по-прежнему автором остаётся',
+    parseMusicAuthorQuery('покажи Korsow')?.term === 'Korsow'
+      && parseMusicAuthorQuery('покажи @ixVadim')?.term === 'ixVadim')
 
   check('music name: Юля = Юлии', personNameMatchScore('Юля', 'Юлии') > 0)
   check('music name: Юля = Юле', personNameMatchScore('Юля', 'Юле') > 0)
