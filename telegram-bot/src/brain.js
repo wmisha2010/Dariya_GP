@@ -720,7 +720,8 @@ const PRICE_BUY_RE = new RegExp([
   `${WB_L}\\d[\\d\\s]*(?:₽|руб[а-яё]*|р\\.|₸|тенге|₴|гривн[а-яё]*|\\$|доллар[а-яё]*|€|евро|£|фунт(?:[аыуе]|ов)?|₺|лир(?:[аыуе]|ах|ами|ов)?)${WB_R}`,
   `${WB_L}(?:купить|купите|куплю|купим|покупать|покупаю|покупк[а-яё]*|заказать|курить|курит)${WB_R}`,
   `${WB_L}(?:цен[аыу]?|стоимост[а-яё]*)${WB_R}`,
-  `${WB_L}сколько[ ]+сто(?:ит|ят)${WB_R}`,
+  // «сколько они стоят», «сколько это стоит» — тот же вопрос о цене
+  `${WB_L}сколько[ ]+(?:(?:они|он|она|оно|это|эта|этот|та|тот|они|там|тут|сейчас|уже|всё|все)[ ]+)?сто(?:ит|ят)${WB_R}`,
   `${WB_L}магазин[а-яё]*${WB_R}`,
   `${WB_L}наличи[еяю]${WB_R}`,
   // Назван маркетплейс (в т.ч. зарубежный) — ищем товар с ценой,
@@ -4818,34 +4819,37 @@ export function countryFromText(s) {
   if (!t) return ''
   // Формы стран и валют — целыми словами: «англи» в «английский словарь»,
   // «лир» в «лирике», «грузи» в «загрузи фото» — это не страна и не валюта
-  if (/казахстан|алматы|астана|тенге|₸|kaspi|каспи|technodom|технодом/i.test(t)) return 'KZ'
+  if (/казахстан|алматы|астана|тенге(?![а-яё])|₸|kaspi|каспи|technodom|технодом/i.test(t)) return 'KZ'
   if (/беларус|белорус|минск|\bbyn\b|\bbyr\b|onliner|21vek|21\s*век/i.test(t)) return 'BY'
   if (/украин|киев|київ|харьков|одесс|львов|гривн|₴|\buah\b|rozetka|розетка|prom\.ua|olx\.ua/i.test(t)) return 'UA'
   if (/узбекистан|ташкент|самарканд|узбек|\buzs\b|uzum|узум|olx\.uz/i.test(t)) return 'UZ'
   if (/кыргыз|киргиз|бишкек|\bkgs\b|olx\.kg/i.test(t)) return 'KG'
   if (/армени|армянск|ереван|\bamd\b/i.test(t)) return 'AM'
-  if (/(?<![а-яё])грузи[яию](?![а-яё])|тбилиси|батуми|\bgel\b|лари/i.test(t)) return 'GE'
+  // «лари» — только целым словом: «ларингит» — не валюта
+  if (/(?<![а-яё])грузи[яию](?![а-яё])|тбилиси|батуми|\bgel\b|(?<![а-яё])лари(?![а-яё])/i.test(t)) return 'GE'
   if (/турци|стамбул|анкар|антали|(?<![а-яё])лир(?:[аыуе]|ах|ами|ов)?(?![а-яё])|₺|\btry\b|trendyol|трендиол|hepsiburada/i.test(t)) return 'TR'
-  if (/(?<![а-яё])англи[яию](?![а-яё])|англичан|великобритани|британ|лондон|\bgbp\b|фунт(?:[аыуе]|ов)?|£|amazon\.co\.uk|argos|currys/i.test(t)) return 'UK'
+  if (/(?<![а-яё])англи[яию](?![а-яё])|англичан|великобритани|британ|лондон|\bgbp\b|фунт(?:[аыуе]|ов|ах|ами)?(?![а-яё])|£|amazon\.co\.uk|argos|currys/i.test(t)) return 'UK'
   if (/франци|париж|(?<![а-яё])лион[еу]?(?![а-яё])|марсел|amazon\.fr|cdiscount|fnac/i.test(t)) return 'FR'
   if (/итали[яию]|итальян|(?<![а-яё])рим[еу]?(?![а-яё])|милан|турин|amazon\.it|unieuro|mediaworld/i.test(t)) return 'IT'
   if (/испани|мадрид|барселон|amazon\.es|pccomponentes|el\s*corte/i.test(t)) return 'ES'
   if (/нидерланд|голланд|амстердам|гаага|bol\.com|coolblue/i.test(t)) return 'NL'
   if (/польш|варшав|краков|гдан|zł|злот|allegro|mediaexpert|amazon\.pl/i.test(t)) return 'PL'
   if (/канад|торонто|ванкувер|монреал|\bcad\b|amazon\.ca|bestbuy\.ca/i.test(t)) return 'CA'
-  if (/мексик|мехико|mercado\s*libre|\bmxn\b|песо|liverpool/i.test(t)) return 'MX'
+  if (/мексик|мехико|mercado\s*libre|\bmxn\b|песо(?![а-яё])|liverpool/i.test(t)) return 'MX'
   if (/сша|америк|нью.?йорк|лос.?анджелес|чикаго|best\s*buy|walmart|newegg|target\.com|costco/i.test(t)) return 'US'
   if (/германи|берлин|мюнхен|франкфурт|ганновер|mediamarkt|media\s*markt|saturn|otto\.de|idealo|amazon\.de/i.test(t)) return 'DE'
-  if (/европ|\beu\b|евро/i.test(t)) return 'EU'
+  if (/европ|\beu\b|евро(?![а-яё])/i.test(t)) return 'EU'
   if (/латинск.*америк|латам/i.test(t)) return 'LATAM'
   if (/россия|москв|петербург|санкт|руб(?:л[а-яё]*|(?![а-яё]))|₽|wildberries|озон|\bozon\b|яндекс\.маркет|авито/i.test(t)) return 'RU'
   // Валюта без названия страны: «до 200 долларов» — это США, а не Ozon.
   // Проверяем после стран: «в Москве за 200 долларов» всё равно остаётся RU.
-  if (/доллар[а-яё]*|\busd\b|\$/i.test(t)) return 'US'
-  if (/евро|\beur\b|€/i.test(t)) return 'EU'
-  if (/фунт(?:[аыуе]|ов)?|\bgbp\b|£/i.test(t)) return 'UK'
-  if (/злот|\bpln\b|zł/i.test(t)) return 'PL'
-  if (/песо|\bmxn\b/i.test(t)) return 'MX'
+  // Формы валют — только целыми словами: «долларовый счёт» и «фунтовый торт»
+  // — не США и не Великобритания, а «еврообои» — не Европа.
+  if (/доллар(?:а|у|ом|е|ы|ов|ах|ами)?(?![а-яё])|\busd\b|\$/i.test(t)) return 'US'
+  if (/евро(?![а-яё])|\beur\b|€/i.test(t)) return 'EU'
+  if (/фунт(?:а|ы|у|е|ов|ах|ами)?(?![а-яё])|\bgbp\b|£/i.test(t)) return 'UK'
+  if (/злот(?:ый|ых|ым|ыми|ого|ому|ом)?(?![а-яё])|\bpln\b|zł/i.test(t)) return 'PL'
+  if (/песо(?![а-яё])|\bmxn\b/i.test(t)) return 'MX'
   // Голое «Amazon» без домена — чаще всего США
   if (/amazon/i.test(t)) return 'US'
   return ''

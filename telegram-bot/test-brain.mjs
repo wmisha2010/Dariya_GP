@@ -2602,6 +2602,15 @@ console.log('\n── Поиск: когда идти в интернет ──
       /site:kaspi\.kz/.test(buildSearchQuery(seedKz)) && !/товар/i.test(buildSearchQuery(seedKz)))
     const seedPl = purchaseSearchSeed('сколько стоит?', ['покажи ноутбуки на Allegro'], '')
     check('purchase: польское уточнение не теряет площадку', /site:allegro\.pl/.test(buildSearchQuery(seedPl)))
+    // «сколько ОНИ стоят» — ценовое уточнение, товар из контекста, а не запрос как есть
+    check('purchase: «сколько они стоят» — ценовой запрос', isPriceQuery('сколько они стоят') === true)
+    const seedThem = purchaseSearchSeed('сколько они стоят', ['покажи ноутбуки на Allegro'], '')
+    check('purchase: «сколько они стоят» берёт товар из контекста', /ноутбук/i.test(seedThem))
+    check('purchase: «сколько они стоят» — площадка из контекста',
+      /site:allegro\.pl/.test(buildSearchQuery(seedThem)))
+    const seedThemRu = purchaseSearchSeed('а сколько они стоят?', ['где купить электрический чайник'], '')
+    check('purchase: «а сколько они стоят?» на русском маркетплейсе',
+      /чайник/i.test(seedThemRu) && /site:ozon\.ru OR site:wildberries\.ru/.test(buildSearchQuery(seedThemRu)))
   }
   // Локальные цены/маркетплейсы других стран
   {
@@ -2616,6 +2625,15 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('region: память пользователя KZ', detectPriceCountry('ноутбук', { userCountry: 'KZ' }) === 'KZ')
     check('region: явное переопределяет память', detectPriceCountry('ноутбук в Германии', { userCountry: 'KZ' }) === 'DE')
     check('region: смена страны в треде', detectPriceCountry('а если в Германии?', { contextTexts: ['сколько стоит ноутбук в Казахстане'] }) === 'DE')
+    // Валюты — целыми словами, а не подстрокой в названии товара
+    check('region: «цена еврообоев» — не Европа', detectPriceCountry('цена еврообоев') !== 'EU')
+    check('region: «долларовый счёт» — не США', detectPriceCountry('сколько стоит долларовый счёт') !== 'US')
+    check('region: «фунтовый торт» — не UK', detectPriceCountry('фунтовый торт') !== 'UK')
+    check('region: «песок» — не Мексика', detectPriceCountry('песок для кота') !== 'MX')
+    check('region: «ларингит» — не Грузия', detectPriceCountry('ларингит') !== 'GE')
+    check('region: «в долларах» — США', detectPriceCountry('цена в долларах') === 'US')
+    check('region: «в фунтах» — UK', detectPriceCountry('цена в фунтах') === 'UK')
+    check('region: «в злотых» — Польша', detectPriceCountry('цена в злотых') === 'PL')
     const rKZ = buildSearchQuery('сколько стоит ноутбук в Казахстане')
     check('purchase region: KZ запрос содержит Казахстан', /Казахстан/i.test(rKZ))
     check('purchase region: KZ запрос содержит тенге', /тенге/i.test(rKZ))
