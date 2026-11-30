@@ -2587,6 +2587,16 @@ console.log('\n── Поиск: когда идти в интернет ──
     const dialog2 = [...dialog, 'так покажи их цену']
     check('purchase: обе названные площадки в запросе',
       /site:ozon\.ru OR site:wildberries\.ru/.test(buildSearchQuery(purchaseSearchSeed('так посмотри в валберисе или на озоне', dialog2, ''))))
+    check('purchase: «на днс» — товар из контекста и site:dns-shop.ru', (() => {
+      const q = buildSearchQuery(purchaseSearchSeed('на днс', ['покажи ноутбуки', 'Игры'], ''))
+      return /^ноутбуки /.test(q) && /site:dns-shop\.ru$/.test(q)
+    })())
+    check('purchase: «Ситилинк, до 60 тысяч» — и бюджет, и площадка', (() => {
+      const q = buildSearchQuery(purchaseSearchSeed('Ситилинк, до 60 тысяч рублей', ['покажи ноутбуки'], ''))
+      return /до 60000 ₽/.test(q) && /site:citilink\.ru$/.test(q)
+    })())
+    check('purchase: карточка ДНС — магазин', isShopUrl('https://www.dns-shop.ru/product/123/notebook/'))
+    check('purchase: карточка М.Видео — магазин', isShopUrl('https://www.mvideo.ru/products/noutbuk-123'))
     check('purchase: форум площадки — не карточка товара',
       isShopUrl('https://spolecznosc.allegro.pl/t5/zaawansowani-sprzedawcy/super-cena/td-p/466885') === false)
     check('purchase: карточка Allegro — товар', isShopUrl('https://allegro.pl/oferta/glosnik-inteligentny-12345'))
@@ -2713,6 +2723,21 @@ console.log('\n── Поиск: когда идти в интернет ──
       !/Ачинск/i.test(buildSearchQuery('цены на наушники в Ачинске')) &&
       /^наушники /.test(buildSearchQuery('цены на наушники в Ачинске')))
     check('price: «сравни цены на ноутбуки» — товар цел', /^ноутбуки /.test(buildSearchQuery('сравни цены на ноутбуки')))
+    // Площадки ДНС/Ситилинк/М.Видео/Мегамаркет — ценовой запрос и свой site:
+    check('price: «на днсе» — ценовой запрос', isPriceQuery('покажи ноутбуки на днсе'))
+    check('price: «на днсе» — site:dns-shop.ru', /^ноутбуки .*site:dns-shop\.ru$/.test(buildSearchQuery('покажи ноутбуки на днсе')))
+    check('price: «в ситилинке» — site:citilink.ru', /site:citilink\.ru$/.test(buildSearchQuery('покажи ноутбуки в ситилинке')))
+    check('price: «в мвидео» — site:mvideo.ru', /site:mvideo\.ru$/.test(buildSearchQuery('ноутбуки в мвидео')))
+    check('price: «в м.видео» — «м» не теряется в товаре', /^телефон /.test(buildSearchQuery('найди телефон на м.видео')))
+    check('price: «в мегамаркете» — site:megamarket.ru', /^пылесосы .*site:megamarket\.ru$/.test(buildSearchQuery('цены на пылесосы в мегамаркете')))
+    check('price: две новые площадки — обе в site:', (() => {
+      const q = buildSearchQuery('на днс или в ситилинке ноутбуки')
+      return /^ноутбуки /.test(q) && /site:dns-shop\.ru OR site:citilink\.ru/.test(q)
+    })())
+    check('price: «настрой dns на роутере» — не ценовой запрос', !isPriceQuery('настрой dns на роутере'))
+    check('price: название площадки не остаётся в запросе', !/ситилинк|днс/i.test(buildSearchQuery('покажи ноутбуки на днсе')))
+    check('price: «валберисе или озоне» — без висячего «или»',
+      /^ноутбуки /.test(buildSearchQuery('покажи ноутбуки на валберисе или озоне')))
     // Макро-цены/тарифы не должны уводить в поиск по маркетплейсам (Ozon/Wildberries)
     check('price: «цены вырастут» — не ценовой запрос', !isPriceQuery('ЖКХ и интернет цены вырастут в 2027 году'))
     check('price: «тарифы ЖКХ» — не ценовой запрос', !isPriceQuery('тарифы ЖКХ в 2027 году'))

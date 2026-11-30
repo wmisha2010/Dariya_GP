@@ -287,6 +287,32 @@ const WB_MARKET_RE = new RegExp(WB_MARKET_SRC, 'i')
 const BUDGET_NUM_SRC = String.raw`(?:\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?!\d)`
 /** Множитель суммы: «60 тысяч», «1,5 млн», «50к» */
 const BUDGET_MUL_SRC = String.raw`тыс[а-яё]*\.?|млн[а-яё]*|миллион[а-яё]*|млрд[а-яё]*|миллиард[а-яё]*|(?<=[\d\s])(?:к|k)(?![а-яёa-z])`
+/** Слова-ограничители бюджета — единственный список на весь файл. Порядок
+ *  важен: «не дороже» — верхняя граница, «дороже» — нижняя, иначе
+ *  «дороже 50000» станет «до 50000». */
+const BUDGET_MAX_SRC = String.raw`не\s*дороже|до|за|под|максимум|дешевле|under|up\s*to|below|less\s+than|within`
+const BUDGET_MIN_SRC = String.raw`не\s*дешевле|начиная\s+с|дороже|от|с|минимум|from|above|more\s+than|over`
+/** Любой ограничитель — там, где важно «граница есть», а не какая именно */
+const BUDGET_BOUND_SRC = `(?:${BUDGET_MAX_SRC}|${BUDGET_MIN_SRC})`
+
+/** Российские площадки, которые называют в чате: регулярка, домен для site:
+ *  и слово для переноса площадки по диалогу. Одно место на триггер цены,
+ *  вычитание названия из товара и выбор площадки в запросе. */
+const RU_MARKET_PARTS = [
+  // Латинское dns без предлога — скорее «DNS на роутере», чем магазин
+  { re: String.raw`днс[а-яё]*|dns[\s-]?shop|(?<=(?:на|в|во|с)\s)dns(?![а-яёa-z-])`, site: 'dns-shop.ru', token: 'днс' },
+  { re: String.raw`ситилинк[а-яё]*|citilink[а-яё]*`, site: 'citilink.ru', token: 'ситилинк' },
+  { re: String.raw`м[ .]?видео|mvideo`, site: 'mvideo.ru', token: 'мвидео' },
+  { re: String.raw`мегамаркет[а-яё]*|megamarket`, site: 'megamarket.ru', token: 'мегамаркет' },
+]
+const RU_MARKET_SRC = RU_MARKET_PARTS.map((m) => m.re).join('|')
+const RU_MARKET_RE = new RegExp(RU_MARKET_SRC, 'i')
+
+/** Названные в реплике новые площадки — в порядке списка, без повторов */
+function namedRuMarkets(text) {
+  const t = String(text || '')
+  return RU_MARKET_PARTS.filter((m) => new RegExp(m.re, 'i').test(t))
+}
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -732,7 +758,7 @@ const PRICE_BUY_RE = new RegExp([
   `${WB_L}${BUDGET_NUM_SRC}\\s*(?:${BUDGET_MUL_SRC})?\\s*(?:₽|руб[а-яё]*|р\\.|₸|тенге|₴|гривн[а-яё]*|\\$|доллар[а-яё]*|€|евро|£|фунт(?:[аыуе]|ов)?|₺|лир(?:[аыуе]|ах|ами|ов)?)${WB_R}`,
   // «до 60 тысяч», «1,5 млн», «от 30000» — бюджет без символа валюты рядом
   // с ценовым словом («население 1,5 млн» ценой не считается)
-  `${WB_L}(?:до|за|от|дороже|дешевле|не\\s*дороже|не\\s*дешевле|цена|цены|цену|стоит|стоят|купить|максимум|минимум|под)\\s+${BUDGET_NUM_SRC}\\s*(?:${BUDGET_MUL_SRC})${WB_R}`,
+  `${WB_L}(?:${BUDGET_BOUND_SRC}|цена|цены|цену|стоит|стоят|купить)\\s+${BUDGET_NUM_SRC}\\s*(?:${BUDGET_MUL_SRC})${WB_R}`,
   // «50к» — разговорная тысяча
   `${WB_L}\\d+\\s?к${WB_R}`,
   `${WB_L}(?:купить|купите|куплю|купим|покупать|покупаю|покупк[а-яё]*|заказать|курить|курит)${WB_R}`,
@@ -743,7 +769,7 @@ const PRICE_BUY_RE = new RegExp([
   `${WB_L}наличи[еяю]${WB_R}`,
   // Назван маркетплейс (в т.ч. зарубежный) — ищем товар с ценой,
   // даже если слова «цена» нет
-  `${WB_L}(?:${WB_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|kaspi|каспи|amazon[а-яё]*|амазон[а-яё]*|ebay|ибе|allegro|аллегро|rozetka|розетк[а-яё]*|uzum|узум|trendyol|трендиол[а-яё]*|walmart|best[ ]?buy|newegg|onliner|21vek)${WB_R}`,
+  `${WB_L}(?:${WB_MARKET_SRC}|${RU_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|kaspi|каспи|amazon[а-яё]*|амазон[а-яё]*|ebay|ибе|allegro|аллегро|rozetka|розетк[а-яё]*|uzum|узум|trendyol|трендиол[а-яё]*|walmart|best[ ]?buy|newegg|onliner|21vek)${WB_R}`,
 ].join('|'), 'i')
 
 /**
@@ -839,12 +865,12 @@ const QUERY_NOISE_RE = new RegExp([
 /** В цене/покупке лишнее: «где купить чайник и сколько он стоит самый дешёвый» */
 /** Названия площадок (включая зарубежные) — не часть товара в запросе */
 const PRICE_MARKET_WORDS_RE = new RegExp(
-  `(?:^|\\s)(?:на|в|во|с)?\\s*(?:${WB_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|amazon|амазон|ebay|ибе|аллегро|allegro|kaspi|каспи|rozetka|розетка|uzum|узум|trendyol|трендиол|walmart|best\\s*buy|bestbuy|newegg|target|costco|argos|currys|mediamarkt|media\\s*markt|otto|bol\\.com|coolblue|cdiscount|fnac|unieuro|mediaworld|pccomponentes|onliner|21vek|hepsiburada|n11|technodom|технодом|prom\\.ua|olx)(?![а-яёa-z])`,
+  `(?:^|\\s)(?:на|в|во|с)?\\s*(?:${WB_MARKET_SRC}|${RU_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|amazon|амазон|ebay|ибе|аллегро|allegro|kaspi|каспи|rozetka|розетка|uzum|узум|trendyol|трендиол|walmart|best\\s*buy|bestbuy|newegg|target|costco|argos|currys|mediamarkt|media\\s*markt|otto|bol\\.com|coolblue|cdiscount|fnac|unieuro|mediaworld|pccomponentes|onliner|21vek|hepsiburada|n11|technodom|технодом|prom\\.ua|olx)(?![а-яёa-z])`,
   'gi',
 )
 
 const PRICE_NOISE_RE = new RegExp([
-  `${WB_L}(?:где|сколько|стоит|стоят|сам(?:ый|ая|ое|ые|ого|ой|ую)|подешевле|сейчас|и|он|она|они|так|ну|их|его|её|ее|эти|этот|эту|этих|покажи|показать|сравни(?:ть)?)${WB_R}`,
+  `${WB_L}(?:где|сколько|стоит|стоят|сам(?:ый|ая|ое|ые|ого|ой|ую)|подешевле|сейчас|и|он|она|они|так|ну|их|его|её|ее|эти|этот|эту|этих|покажи|показать|сравни(?:ть)?|или|либо)${WB_R}`,
   // Валюты — целыми словами: «лир» в «лирике» и «фунт» в «фундуке» — не цены
   `${WB_L}(?:цена|цены|цену|стоимост[а-яё]*|рубл[а-яё]*|руб|₽|₸|тенге|₴|гривн[а-яё]*|€|евро|\\$|доллар[а-яё]*|£|фунт(?:[аыуе]|ов)?|₺|лир(?:[аыуе]|ах|ами|ов)?)${WB_R}`,
 ].join('|'), 'gi')
@@ -937,6 +963,23 @@ export function isPriceQuery(text) {
   return PRICE_BUY_RE.test(t)
 }
 
+/** Регулярка города, который можно вырезать из ценового запроса, или null.
+ *  extractWeatherCity щедрый («в ситилинке ноутбуки», «м.», «наушники»), поэтому
+ *  городом считаем только настоящий город в позиции места («в Ачинске»):
+ *  не площадку, не односимвольный алиас и не объект цены «цены на …». */
+function priceQueryCityRe(text) {
+  const city = extractWeatherCity(text)
+  if (city.length < 3) return null
+  if (RU_MARKET_RE.test(city) || WB_MARKET_RE.test(city) || /озон|ozon/i.test(city)) return null
+  // Основа без окончания: extractWeatherCity отдаёт «Москва», а в тексте «Москве»
+  const stem = city.length >= 5 ? city.replace(/[аяоеёиыуюьй]$/i, '') : city
+  const word = `${escapeRe(stem)}[а-яё]{0,2}(?![а-яё])`
+  // «цены на наушники», «стоимость доставки»: слово после слов о цене — товар
+  if (new RegExp(`(?:^|\\s)(?:цен[а-яё]*|стоимост[а-яё]*|сколько\\s+сто(?:ит|ят)|купить)\\s+(?:на\\s+)?${word}`, 'i').test(text)) return null
+  const at = new RegExp(`(?:^|\\s)(?:в|во|из|в\\s+г\\.?|город[а-яё]*)\\s+${word}`, 'i')
+  return at.test(text) ? at : null
+}
+
 /**
  * Команда → запрос поисковику: без «погугли», «расскажи», «что там», «пожалуйста».
  * Цены/покупки получают маркеры «цена руб» (и город в конце), новости России —
@@ -987,22 +1030,9 @@ export function buildSearchQuery(command, opts = {}) {
     const budget = priceBudget(clean)
     const source = budget ? tidyQuery(clean.replace(new RegExp(escapeRe(budget.text), 'i'), ' ')) : clean
     // Город в запрос к маркетплейсу не идёт: он превращает карточки с ценами
-    // в случайные страницы, а площадку задаёт site:. Основа без окончания —
-    // extractWeatherCity отдаёт «Москва», а в тексте «в Москве».
-    const city = extractWeatherCity(source)
-    const cityStem = city.length >= 5 ? city.replace(/[аяоеёиыуюьй]$/i, '') : city
-    // «цены на наушники», «стоимость доставки»: слово после слов о цене —
-    // объект цены, а не город («наушники» городом быть не должны)
-    const cityIsProduct = !!city && new RegExp(
-      `(?:^|\\s)(?:цен[а-яё]*|стоимост[а-яё]*|сколько\\s+сто(?:ит|ят)|купить)\\s+(?:на\\s+)?${escapeRe(cityStem)}[а-яё]{0,2}(?![а-яё])`,
-      'i',
-    ).test(source)
-    const cityRe = city && !cityIsProduct
-      ? new RegExp(`(?:^|\\s)(?:в|во|на)?\\s*${escapeRe(cityStem)}[а-яё]{0,2}(?![а-яё])`, 'i')
-      : null
+    // в случайные страницы, а площадку задаёт site:
+    const cityRe = priceQueryCityRe(source)
     let essence = source.replace(PRICE_NOISE_RE, ' ')
-    // Режем город только если после него остаётся товар: в «цены на наушники»
-    // «наушники» — объект цены, а не город, и вырезать его значит потерять запрос
     if (cityRe) {
       const noCity = tidyQuery(essence.replace(cityRe, ' '))
       if (noCity) essence = noCity
@@ -1046,9 +1076,12 @@ export function buildSearchQuery(command, opts = {}) {
       if (!/site:/i.test(clean)) {
         const wb = WB_MARKET_RE.test(clean)
         const oz = /озон|ozon/i.test(clean)
-        parts.push(wb && !oz
-          ? 'site:wildberries.ru'
-          : oz && !wb ? 'site:ozon.ru' : 'site:ozon.ru OR site:wildberries.ru')
+        const sites = [
+          ...(oz ? ['ozon.ru'] : []),
+          ...(wb ? ['wildberries.ru'] : []),
+          ...namedRuMarkets(clean).map((m) => m.site),
+        ]
+        parts.push(sites.length ? sites.map((s) => `site:${s}`).join(' OR ') : 'site:ozon.ru OR site:wildberries.ru')
       }
     }
     return parts.join(' ')
@@ -4192,7 +4225,7 @@ export function weatherCityReply(text) {
 }
 
 // ── Покупка/цена: контекстный поиск при уточнениях ──────────────────────
-const PURCHASE_MARKETPLACE_RE = new RegExp(`${WB_MARKET_SRC}|озон|ozon`, 'i')
+const PURCHASE_MARKETPLACE_RE = new RegExp(`${WB_MARKET_SRC}|${RU_MARKET_SRC}|озон|ozon`, 'i')
 const PURCHASE_PROMPT_RE = /посмотри|глянь|сходи|проверь|ищи|давай|найди|покажи|показать/i
 const PURCHASE_ADJECTIVE_RE = /^[а-яё]+(?:ий|ый|ой|ая|ое|ые|ие)(?:\s+[а-яё]+(?:ий|ый|ой|ая|ое|ые|ие))?$/i
 
@@ -4205,10 +4238,8 @@ function marketplaceToken(text) {
   const wb = WB_MARKET_RE.test(t)
   const oz = /озон|ozon/i.test(t)
   // «в валберисе или на озоне» — обе площадки, а не первая из списка
-  if (wb && oz) return 'wildberries ozon'
-  if (wb) return 'wildberries'
-  if (oz) return 'ozon'
-  return ''
+  const named = [...(wb ? ['wildberries'] : []), ...(oz ? ['ozon'] : []), ...namedRuMarkets(t).map((m) => m.token)]
+  return named.join(' ')
 }
 
 /** Зачины, местоимения и команды: «так покажи их цену» — не название товара */
@@ -4273,12 +4304,8 @@ const PURCHASE_PURPOSE_ANY_RE = new RegExp(PURCHASE_PURPOSE_ANY_SRC, 'gi')
 /** Бюджет и назначение в сообщении с ценой: «примерно 50000 рублей», «для игр» */
 const PURCHASE_BUDGET_NOISE_RE = new RegExp(
   [
-    `${WB_L}(?:примерно|около|где-то|порядка|максимум|минимум|тысяч[а-яё]*|тыс|до|за|от|дороже|дешевле|млн[а-яё]*|миллион[а-яё]*)${WB_R}`,
-    // «50к» в бюджете — цифры слиты с буквой, граница слова не сработает
-    `\\d+\\s?к${WB_R}`,
-    // Старословные границы («не дороже 5000») — двумя словами
-    `${WB_L}не\\s+(?:дороже|дешевле)${WB_R}`,
-    `${WB_L}не\\s+дороже${WB_R}`,
+    // Ограничители и множители — тот же список, что у priceBudget
+    `${WB_L}(?:примерно|около|где-то|порядка|${BUDGET_MUL_SRC}|${BUDGET_BOUND_SRC})${WB_R}`,
     `${WB_L}(?:${PURCHASE_PURPOSE_ANY_SRC})${WB_R}`,
     `${WB_L}\\d[\\d\\s]*${WB_R}`,
     '[₽₸₴₼₺£$€]',
@@ -4755,7 +4782,7 @@ export function purchaseSearchSeed(command, prevUserTexts = [], prevAssistant = 
 // местное слово «цена»: на русское англоязычные площадки отдают статьи
 // без ценников.
 export const PRICE_REGIONS = {
-  RU: { country: 'Россия', currency: '₽', currencyWord: 'руб', sites: ['ozon.ru', 'wildberries.ru', 'market.yandex.ru', 'avito.ru'] },
+  RU: { country: 'Россия', currency: '₽', currencyWord: 'руб', sites: ['ozon.ru', 'wildberries.ru', 'market.yandex.ru', 'avito.ru', 'dns-shop.ru', 'citilink.ru', 'mvideo.ru', 'megamarket.ru'] },
   KZ: { country: 'Казахстан', currency: '₸', currencyWord: 'тенге', sites: ['kaspi.kz', 'wildberries.kz', 'ozon.kz', 'technodom.kz'] },
   BY: { country: 'Беларусь', currency: 'BYN', currencyWord: 'BYN', sites: ['onliner.by', '21vek.by', 'wildberries.by', 'ozon.by'] },
   UA: { country: 'Украина', currency: '₴', currencyWord: 'гривна', sites: ['rozetka.com.ua', 'prom.ua', 'olx.ua'] },
@@ -4843,10 +4870,6 @@ const BUDGET_CURRENCIES = [
   [/(?:zł|\bpln\b|злот[а-яё]*)/, 'zł', 'PL'],
 ]
 
-/** Слова-ограничители бюджета. Порядок важен: «не дороже» — верхняя граница,
- *  «дороже» — нижняя, иначе «дороже 50000» станет «до 50000». */
-const BUDGET_MAX_SRC = String.raw`не\s*дороже|до|за|под|максимум|дешевле|under|up\s*to|below|less\s+than|within`
-const BUDGET_MIN_SRC = String.raw`не\s*дешевле|начиная\s+с|дороже|от|с|минимум|from|above|more\s+than|over`
 
 /** Валюты одной строкой — для поиска символа в найденном куске */
 const BUDGET_CUR_SRC = BUDGET_CURRENCIES.map(([re]) => re.source).join('|')
@@ -4907,7 +4930,7 @@ export function priceBudget(text) {
   }
   // Одна сумма: «до 2000 рублей», «дороже 50000», «1,5 млн», «за 50к»
   const single = new RegExp(
-    `(?<![a-zа-яё0-9])(?:(${BUDGET_MAX_SRC}|${BUDGET_MIN_SRC})\\s+)?` +
+    `(?<![a-zа-яё0-9])(?:(${BUDGET_BOUND_SRC})\\s+)?` +
     `(?:(?:(${BUDGET_CUR_SRC})\\s*(${BUDGET_NUM_SRC})|(${BUDGET_NUM_SRC})` +
     `(?:\\s*(${BUDGET_MUL_SRC}))?(?:\\s*(${BUDGET_CUR_SRC}))?))`,
     'gi',
@@ -5009,7 +5032,7 @@ export function countryFromText(s) {
   if (/германи|берлин|мюнхен|франкфурт|ганновер|mediamarkt|media\s*markt|saturn|otto\.de|idealo|amazon\.de/i.test(t)) return 'DE'
   if (/европ|\beu\b|евро(?![а-яё])/i.test(t)) return 'EU'
   if (/латинск.*америк|латам/i.test(t)) return 'LATAM'
-  if (/россия|москв|петербург|санкт|руб(?:л[а-яё]*|(?![а-яё]))|₽|wildberries|озон|\bozon\b|яндекс\.маркет|авито/i.test(t)) return 'RU'
+  if (/россия|москв|петербург|санкт|руб(?:л[а-яё]*|(?![а-яё]))|₽|wildberries|озон|\bozon\b|яндекс\.маркет|авито|dns-shop|citilink|mvideo|megamarket/i.test(t)) return 'RU'
   // Валюта без названия страны: «до 200 долларов» — это США, а не Ozon.
   // Проверяем после стран: «в Москве за 200 долларов» всё равно остаётся RU.
   // Формы валют — только целыми словами: «долларовый счёт» и «фунтовый торт»
