@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.67 (brain v4.31) — кнопки под списком треков: номер, случайный, ещё'
+const VERSION = 'v0.6.68 (brain v4.31) — кнопки треков привязаны к message_id'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1758,8 +1758,10 @@ async function handleMusicListCallback(action: string, cq: any, env: Env, token:
   const replyTo = messageId || undefined
   const db = await ensureSchema(env)
   const state = db ? await loadMusicListState(db, chatId) : null
-  if (!state) {
-    await sendMessage(token, chatId, 'Список уже неактуален — запроси треки заново.', replyTo)
+  // Кнопки принадлежат конкретному сообщению. Последний сохранённый список
+  // может быть уже чужим (другой запрос, другая страница) — тогда не угадываем.
+  if (!state || Number(state.message_id) !== messageId) {
+    await sendMessage(token, chatId, 'Этот список устарел — запроси треки заново.', replyTo)
     return
   }
   const rows = await loadMusicTracks(db, chatId, env)
@@ -1786,11 +1788,11 @@ async function handleMusicListCallback(action: string, cq: any, env: Env, token:
     return
   }
   if (action === 'more') {
-    // Со старой страницы «Ещё» снимаем: следующая придёт новым сообщением.
+    // Кнопки живут только у самой свежей страницы — со старой их полностью снимаем.
     void tgCall(token, 'editMessageReplyMarkup', {
       chat_id: chatId,
       message_id: messageId,
-      reply_markup: musicListKeyboard(false),
+      reply_markup: { inline_keyboard: [] },
     }).catch(() => null)
     await sendMusicListPage(token, db, chatId, threadId, state, rows, state.next_index || 1, 20, replyTo)
   }

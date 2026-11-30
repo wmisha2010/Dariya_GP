@@ -2183,12 +2183,26 @@ console.log('\n── список треков: три кнопки, «Ещё»
       && !/…и ещё/.test(page2))
   check('кнопка «Ещё»: на последней странице её больше нет',
     (sentMarkups[moreBefore]?.inline_keyboard?.[0] || []).length === 2)
+  const page2MessageId = 500 + moreBefore + 1
+
+  // Кнопки первой страницы после листания — уже чужой список.
+  const staleAudio = sentAudio.length
+  const staleMsg = sentMessages.length
+  await handleCallbackQuery({
+    id: 'cb-stale',
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    message: { message_id: listMessageId, chat: { id: 42, type: 'private' } },
+    data: 'ml:rand',
+  }, musicEnv, ctx)
+  check('старый список: трек не отправлен', sentAudio.length === staleAudio)
+  check('старый список: просит запросить заново',
+    /устарел — запроси треки заново/.test(sentMessages[staleMsg] || ''))
 
   const randBefore = sentAudio.length
   await handleCallbackQuery({
     id: 'cb-rand',
     from: { id: 42, is_bot: false, first_name: 'Даниил' },
-    message: { message_id: listMessageId, chat: { id: 42, type: 'private' } },
+    message: { message_id: page2MessageId, chat: { id: 42, type: 'private' } },
     data: 'ml:rand',
   }, musicEnv, ctx)
   const randSent = sentAudio.slice(randBefore)
@@ -2199,7 +2213,7 @@ console.log('\n── список треков: три кнопки, «Ещё»
   await handleCallbackQuery({
     id: 'cb-ask',
     from: { id: 42, is_bot: false, first_name: 'Даниил' },
-    message: { message_id: listMessageId, chat: { id: 42, type: 'private' } },
+    message: { message_id: page2MessageId, chat: { id: 42, type: 'private' } },
     data: 'ml:ask',
   }, musicEnv, ctx)
   check('кнопка «Слушать по номеру»: просит номер через force_reply',
