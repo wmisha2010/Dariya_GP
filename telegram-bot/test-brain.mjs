@@ -2425,6 +2425,21 @@ console.log('\n── Реплай-уточнение: «посмотри тар
     !/Wildberries/.test(buildSearchQuery('сколько стоит подписка на ChatGPT', { noCurrencyMarker: true })))
 }
 
+console.log('\n── Курсы валют — не товар ──')
+{
+  check('rate: «курс доллара» — не ценовой запрос', isPriceQuery('курс доллара') === false)
+  check('rate: «курс доллара США» — не ценовой запрос', isPriceQuery('курс доллара США') === false)
+  check('rate: «сколько стоит евро» — не ценовой запрос', isPriceQuery('сколько стоит евро') === false)
+  check('rate: «сколько стоит доллар» — не ценовой запрос', isPriceQuery('сколько стоит доллар') === false)
+  check('rate: «цена евро» — не ценовой запрос', isPriceQuery('цена евро') === false)
+  check('rate: «доллар к рублю» — не ценовой запрос', isPriceQuery('доллар к рублю') === false)
+  check('rate: запрос без site:ozon и площадок',
+    !/site:|ozon|wildberries|bestbuy|amazon/i.test(buildSearchQuery('сколько стоит евро')) &&
+    !/site:|ozon|wildberries|bestbuy|amazon/i.test(buildSearchQuery('курс доллара')))
+  check('rate: товар в местной валюте всё ещё ценовой', isPriceQuery('цена ноутбука в тенге') === true)
+  check('rate: товар с ценой — ценовой', isPriceQuery('сколько стоит ноутбук') === true)
+}
+
 console.log('\n── Кириллические названия: транслит и опечатки ──')
 {
   const thread = 'Gemini — нейросеть Google. Claude 3.5 Sonnet — модель Anthropic.'

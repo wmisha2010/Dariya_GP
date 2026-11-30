@@ -900,23 +900,26 @@ export function newsSubject(query) {
   return tidyQuery(cleaned)
 }
 
-/** Запрос про цену: покупка, «сколько стоит», «цены на» — нужны ценники в выдаче */
+/** «Курс доллара», «сколько стоит евро», «цена юаня» — это валюта, а не товар:
+ *  ценники тут не нужны, ответ даёт ЦБ РФ (cbrRates), а не Ozon/Wildberries. */
+const RATE_QUERY_RE = new RegExp([
+  '(?<![а-яё])(?:курс[а-яё]*|котировк[а-яё]*|обмен[а-яё]*)\\s+(?:доллар|евро|юан|фунт|тенге|иен|лир|франк|крон|валют)',
+  '(?<![а-яё])курс\\s+валют',
+  'к\\s+рубл[юя]',
+  'цена\\s+(?:доллара|евро|юаня|фунта|тенге|иены|лиры|франка)',
+].join('|'), 'i')
+
+/** Запрос про цену товара: покупка, «сколько стоит», «цены на» — нужны ценники */
 export function isPriceQuery(text) {
   const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
   if (!t) return false
   // «Цены вырастут», «тарифы ЖКХ», «инфляция» — это не покупка товара на
   // маркетплейсе: идти надо в открытую сеть, а не на Ozon/Wildberries
   if (/(?:выраст|повыс|подорож|инфляц|жкх|коммунал)/i.test(t)) return false
-  if (PRICE_BUY_RE.test(t)) return true
-  // Местная валюта или местное «цена» («cena», «Preis», «злотый») — тоже
-  // ценовой запрос: иначе уточнение по зарубежной площадке теряет ценники.
-  // Одна страна без этих слов («погода в Польше») ценой не считается.
-  const region = detectPriceCountry(t)
-  const info = PRICE_REGIONS[region]
-  if (!info || region === 'RU') return false
-  return [info.priceWord, info.currencyWord]
-    .filter(Boolean)
-    .some((w) => new RegExp(`(?<![а-яёa-z])${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![а-яёa-z])`, 'i').test(t))
+  // Курс/стоимость самой валюты — не товар: иначе «сколько стоит евро»
+  // ищется по site:amazon.de, а «курс доллара» — по bestbuy.com
+  if (RATE_QUERY_RE.test(t) || CURRENCY_RE.test(t)) return false
+  return PRICE_BUY_RE.test(t)
 }
 
 /**
@@ -4637,9 +4640,10 @@ export function purchaseSearchSeed(command, prevUserTexts = [], prevAssistant = 
   // Своя страна — регион и валюта, а не только РФ. Готовые площадки региона
   // сюда не идут: их добавит buildSearchQuery, иначе они дублируются в запросе.
   const region = detectPriceCountry([t, ...(Array.isArray(prevUserTexts) ? prevUserTexts : [])], { userCountry: opts?.userCountry })
-  parts.push(...(region && region !== 'RU'
-    ? priceRegionParts(region).filter((p) => !/^site:/i.test(p))
-    : ['цена']))
+  // «цена» — маркер для buildSearchQuery: из готового запроса он снимается,
+  // но без него местные площадки (без priceWord) не считались бы ценовыми.
+  parts.push('цена')
+  if (region && region !== 'RU') parts.push(...priceRegionParts(region).filter((p) => !/^site:/i.test(p)))
   return tidyQuery(parts.join(' '))
 }
 
