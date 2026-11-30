@@ -2833,6 +2833,20 @@ console.log('\n── Поиск: когда идти в интернет ──
       const b = priceBudget(t)
       return isPriceQuery(t) && b?.max === 200 && b?.symbol === 'C$'
     })())
+    // Регион площадок — по валюте бюджета, если страна не названа
+    check('budget: «за 50 баксов» — площадки США, а не Ozon', (() => {
+      const q = buildSearchQuery('наушники за 50 баксов')
+      return /under \$50/.test(q) && /site:bestbuy\.com/.test(q) && !/ozon/.test(q)
+    })())
+    check('budget: «за 200 манат» — символ ₼ вернулся', (() => {
+      const b = priceBudget('наушники за 200 манат')
+      return b?.max === 200 && b?.symbol === '₼'
+    })())
+    check('budget: «200 ₼» — символ не остаётся в товаре', (() => {
+      const q = buildSearchQuery('наушники 200 ₼')
+      return /^наушники до 200 ₼/.test(q)
+    })())
+    check('budget: явный город важнее валюты', /site:ozon\.ru/.test(buildSearchQuery('купить наушники в Москве за 200 долларов')))
     check('budget: без суммы — пусто', priceBudget('купить наушники') === null)
     // Нижняя граница — «от», «дороже»: раньше превращались в «до» (наоборот)
     const bFrom = priceBudget('ноутбук от 30000 рублей')

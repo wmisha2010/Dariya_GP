@@ -300,6 +300,7 @@ const BUDGET_CURRENCIES = [
   [/(?:₴|\buah\b|гривн[а-яё]*)/, '₴', 'UA'],
   [/(?:₺|\btry\b|лир(?:[аыуе]|ах|ами|ов)?)/, '₺', 'TR'],
   [/(?:zł|\bpln\b|злот[а-яё]*)/, 'zł', 'PL'],
+  [/(?:₼|\bazn\b|манат[а-яё]*)/, '₼', 'AZ'],
 ]
 /** Все валюты одной строкой — и для поиска символа, и для триггера цены,
  *  и для вычищения валюты из запроса */
@@ -1067,7 +1068,7 @@ export function buildSearchQuery(command, opts = {}) {
       prev = essence
       essence = tidyQuery(essence.replace(EDGE_PREP_RE, ' '))
     }
-    const region = detectPriceCountry(clean, { userCountry: opts?.userCountry })
+    const region = detectPriceCountry(clean, { userCountry: opts?.userCountry, budget })
     const foreign = !!region && region !== 'RU'
     // Английское название товара: зарубежные площадки по русскому слову отдают
     // случайные страницы без цен. В США/Канаде/UK оно заменяет русское ядро:
@@ -4786,7 +4787,7 @@ export function purchaseSearchSeed(command, prevUserTexts = [], prevAssistant = 
   if (market) parts.push(market)
   // Своя страна — регион и валюта, а не только РФ. Готовые площадки региона
   // сюда не идут: их добавит buildSearchQuery, иначе они дублируются в запросе.
-  const region = detectPriceCountry([t, ...(Array.isArray(prevUserTexts) ? prevUserTexts : [])], { userCountry: opts?.userCountry })
+  const region = detectPriceCountry([t, ...(Array.isArray(prevUserTexts) ? prevUserTexts : [])], { userCountry: opts?.userCountry, budget })
   const tail = region && region !== 'RU'
     ? priceRegionParts(region).filter((p) => !/^site:/i.test(p))
     : []
@@ -5062,9 +5063,13 @@ export function detectPriceCountry(input, opts = {}) {
     const c = countryFromText(t)
     if (c) return c
   }
-  // Приоритет 2: страна из памяти пользователя
+  // Приоритет 2: валюта бюджета. «за 50 баксов» — это США, а не Ozon: символ
+  // валюты берётся из BUDGET_CURRENCIES, так что список валют-стран один.
+  const budgetCountry = String(opts?.budget?.region || '').toUpperCase()
+  if (budgetCountry && PRICE_REGIONS[budgetCountry]) return budgetCountry
+  // Приоритет 3: страна из памяти пользователя
   if (userCountry && PRICE_REGIONS[userCountry]) return userCountry
-  // Приоритет 3: Россия по умолчанию
+  // Приоритет 4: Россия по умолчанию
   return 'RU'
 }
 
