@@ -2612,6 +2612,31 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('purchase: «а сколько они стоят?» на русском маркетплейсе',
       /чайник/i.test(seedThemRu) && /site:ozon\.ru OR site:wildberries\.ru/.test(buildSearchQuery(seedThemRu)))
   }
+  // Разговорная запись WB: без неё «покажи ноутбуки на Валберисе» уходило
+  // в LLM без поиска — бот просил бюджет вместо карточек.
+  {
+    for (const t of ['покажи ноутбуки на Валберисе', 'ноутбуки на вайлберисе', 'ноутбуки на вб', 'ноутбуки wb']) {
+      check(`purchase: «${t}» — ценовой запрос` , isPriceQuery(t) === true)
+      check(`purchase: «${t}» — только Wildberries`, /site:wildberries\.ru$/.test(buildSearchQuery(t)))
+    }
+    check('purchase: «вбить гвоздь» — не маркетплейс', isPriceQuery('вбить гвоздь') === false)
+  }
+  // Диалог из чата: «покажи ноутбуки на Валберисе» → «Игры, примерно 50000 рублей» → «А на озоне?»
+  // Раньше бюджет-реплика становилась новым товаром «игры», а товар и WB терялись.
+  {
+    const hist = ['покажи ноутбуки на Валберисе']
+    const budgetQuery = buildSearchQuery(purchaseSearchSeed('Игры,примерно 50000 рублей', hist, ''))
+    check('purchase: бюджет после ноутбуков — тот же товар', /ноутбуки игровой/.test(budgetQuery))
+    check('purchase: бюджет попадает в запрос', /до 50000 ₽/.test(budgetQuery))
+    check('purchase: бюджет не теряет названный WB', /site:wildberries\.ru/.test(budgetQuery))
+    const oz = buildSearchQuery(purchaseSearchSeed('А на озоне?', [...hist, 'Игры,примерно 50000 рублей'], ''))
+    check('purchase: «А на озоне?» — тот же товар и бюджет', /ноутбуки игровой/.test(oz) && /до 50000 ₽/.test(oz))
+    check('purchase: «А на озоне?» — переключение на Ozon', /site:ozon\.ru$/.test(oz))
+    const study = buildSearchQuery(purchaseSearchSeed('а для учёбы?', [...hist, 'Игры,примерно 50000 рублей'], ''))
+    check('purchase: «а для учёбы?» — назначение, а не товар', /ноутбуки для учебы/.test(study))
+    check('purchase: новый товар с бюджетом не склеивается с прошлым',
+      purchaseSearchSeed('покажи чайники, цена до 3000 рублей', hist, '') === '')
+  }
   // Локальные цены/маркетплейсы других стран
   {
     check('region: Казахстан из текста', detectPriceCountry('сколько стоит ноутбук в Казахстане') === 'KZ')
