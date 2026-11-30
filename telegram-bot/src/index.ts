@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.76 (brain v4.35) — «покажи …» в каталог только для имени/ника'
+const VERSION = 'v0.6.77 (brain v4.35) — «покажи korsow» строчными находит автора каталога'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1389,6 +1389,42 @@ function resolveAuthorFromAuthorList(term: string, authors: Array<{ name: string
       aw === w || (w.length >= 4 && aw.startsWith(w)) || (aw.length >= 4 && w.startsWith(aw))
     )))
     if (matched) return a
+  }
+  return null
+}
+
+/** Строчное имя в «покажи <имя>»: парсер его не узнаёт (каталога он не видит),
+ *  поэтому такой запрос сверяем с авторами из D1. «покажи фото» автора не найдёт. */
+function musicLowercaseAuthorAsk(text: string): string {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  const m = s.match(/(?:^|\s)(?:покажи|показать)\s+(.+)$/i)
+  if (!m) return ''
+  const raw = m[1].replace(/[?？!.,;:]+$/, '').trim()
+  if (!raw || !/^[a-zа-яё0-9@._-]+(?:\s+[a-zа-яё0-9@._-]+){0,2}$/i.test(raw)) return ''
+  if (/трек|песн|музык|композиц|аудио/i.test(raw)) return ''
+  return raw
+}
+
+/** Автор каталога по имени из «покажи <имя>»: только точное совпадение с
+ *  именем, подписью «Имя (@ник)» или ником — без нечётких приставок. */
+async function resolveMusicCatalogAuthor(db: any, chatId: number | string, env: Env, command: string): Promise<{ name: string; userId: string } | null> {
+  const term = musicLowercaseAuthorAsk(command)
+  if (!term || !db) return null
+  const wanted = musicExactNameForm(term.replace(/^@/, ''))
+  if (!wanted) return null
+  const rows = await loadMusicTracks(db, chatId, env)
+  if (!rows.length) return null
+  const participants = await loadMusicParticipants(db, await musicCatalogChatIds(db, chatId, env))
+  for (const author of topMusicAuthors(rows, participants)) {
+    const profile = participants.find((p: any) => String(p?.user_id ?? '') === String(author.userId))
+    const names = [author.name, ...(profile ? musicParticipantExactNames(profile) : [])]
+    for (const name of names) {
+      const base = musicExactNameForm(name)
+      if (!base) continue
+      const withoutNick = base.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
+      const nick = (base.match(/\(([^)]*)\)/) || [])[1] || ''
+      if ([base, withoutNick, nick].filter(Boolean).some((v) => v === wanted)) return { name: author.name, userId: author.userId }
+    }
   }
   return null
 }
@@ -2725,6 +2761,17 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (groupMusicSelection) {
         stopTyping()
         return
+      }
+      // Строчное имя после «покажи» («покажи korsow») — авторский поиск, если
+      // такой автор есть в каталоге. «покажи фото» автора не находит и уходит
+      // дальше — к модели, как обычная просьба.
+      if (!isMusicRequest(command)) {
+        const catalogAuthor = await resolveMusicCatalogAuthor(db, chatId, env, command)
+        if (catalogAuthor) {
+          await handleMusicAuthorTracks(token, db, chatId, requestThread, catalogAuthor.name, 'list', env, isPrivate ? undefined : msg.message_id, catalogAuthor.userId)
+          stopTyping()
+          return
+        }
       }
       const musicClarification = !isMusicRequest(command) && await hasMusicNoResult(db, chatId, command)
       if ((isMusicRequest(command) || musicClarification) && await handleMusicRequest(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id)) {

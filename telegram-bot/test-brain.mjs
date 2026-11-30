@@ -3368,6 +3368,11 @@ console.log('\n── Музыкальный каталог: тема, запр�
       parseMusicAuthorQuery(`покажи ${name}`)?.term === name)
       && parseMusicAuthorQuery('покажи @ixVadim')?.term === 'ixVadim')
 
+  // Строчное имя парсер не может отличить от обычной просьбы — его решает
+  // обработчик по списку авторов каталога, поэтому здесь остаётся null.
+  check('music author parse: строчное «покажи korsow» разбирает обработчик по каталогу',
+    parseMusicAuthorQuery('покажи korsow') === null)
+
   check('music name: Юля = Юлии', personNameMatchScore('Юля', 'Юлии') > 0)
   check('music name: Юля = Юле', personNameMatchScore('Юля', 'Юле') > 0)
   check('music name: Юля = Юлю', personNameMatchScore('Юля', 'Юлю') > 0)

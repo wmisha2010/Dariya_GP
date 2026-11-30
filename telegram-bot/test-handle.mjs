@@ -1572,6 +1572,17 @@ console.log('\n── handleMessage: список авторов и выбор �
   check('music authors: «список Вадима» без контекста — единый авторский поиск',
     /Треки автора/.test(byName) && /Вадим раз/.test(byName) && !/Korsow/.test(byName))
 
+  const lowerAudio = sentAudio.length
+  const lowerBy = await send('Даша, покажи korsow', { message_id: 7201 })
+  check('music authors: «покажи korsow» строчными находит автора каталога',
+    /Треки автора/.test(lowerBy) && /Korsow раз/.test(lowerBy) && /Korsow четыре/.test(lowerBy)
+      && sentAudio.length === lowerAudio)
+
+  const photoLlm = llmSystems.length
+  await send('Даша, покажи фото', { message_id: 7202 })
+  check('music authors: «покажи фото» не уходит в каталог, а идёт в модель',
+    llmSystems.length > photoLlm)
+
   const replyToList = () => ({
     message_thread_id: 9000,
     chat: { id: musicChat, type: 'supergroup' },
