@@ -900,14 +900,8 @@ export function newsSubject(query) {
   return tidyQuery(cleaned)
 }
 
-/** «Курс доллара», «сколько стоит евро», «цена юаня» — это валюта, а не товар:
- *  ценники тут не нужны, ответ даёт ЦБ РФ (cbrRates), а не Ozon/Wildberries. */
-const RATE_QUERY_RE = new RegExp([
-  '(?<![а-яё])(?:курс[а-яё]*|котировк[а-яё]*|обмен[а-яё]*)\\s+(?:доллар|евро|юан|фунт|тенге|иен|лир|франк|крон|валют)',
-  '(?<![а-яё])курс\\s+валют',
-  'к\\s+рубл[юя]',
-  'цена\\s+(?:доллара|евро|юаня|фунта|тенге|иены|лиры|франка)',
-].join('|'), 'i')
+/** Предлог без объекта по краям темы: «ноутбука в», «в наушники» → без него */
+const EDGE_PREP_RE = /^(?:в|во|на|с|со|и|а|но|про|о|об|у|к|по|из|от|до)\s+|\s+(?:в|во|на|с|со|и|а|но|про|о|об|у|к|по|из|от|до)$/i
 
 /** Запрос про цену товара: покупка, «сколько стоит», «цены на» — нужны ценники */
 export function isPriceQuery(text) {
@@ -918,7 +912,7 @@ export function isPriceQuery(text) {
   if (/(?:выраст|повыс|подорож|инфляц|жкх|коммунал)/i.test(t)) return false
   // Курс/стоимость самой валюты — не товар: иначе «сколько стоит евро»
   // ищется по site:amazon.de, а «курс доллара» — по bestbuy.com
-  if (RATE_QUERY_RE.test(t) || CURRENCY_RE.test(t)) return false
+  if (CURRENCY_RE.test(t)) return false
   return PRICE_BUY_RE.test(t)
 }
 
@@ -983,6 +977,12 @@ export function buildSearchQuery(command, opts = {}) {
     // Хвост прошлого уточнения («Польша злотый cena») в товар не идёт:
     // регион ниже считается заново по всему запросу.
     essence = essence.replace(purchaseRegionNoise(), ' ')
+    // «цена ноутбука в тенге» → «ноутбука», а не «ноутбука в»: предлог без
+    // своего объекта движку не нужен
+    for (let prev = ''; prev !== essence;) {
+      prev = essence
+      essence = tidyQuery(essence.replace(EDGE_PREP_RE, ' '))
+    }
     const region = detectPriceCountry(clean, { userCountry: opts?.userCountry })
     const foreign = !!region && region !== 'RU'
     // Английское название товара: зарубежные площадки по русскому слову отдают
@@ -1570,8 +1570,14 @@ export function pickNewsSnapshotItem(text, snapshot) {
 }
 
 /** Запросы про курс валют — отвечаем точными данными ЦБ РФ вместо сниппетов (сниппеты врут датой) */
-const CURRENCY_RE =
-  /курс[а-яё]*\s+(доллара|евро|юаня|фунта|тенге|иены|лиры|франка|крон|вон)|курс\s+валют|доллара?\s+к\s+рубл|евро\s+к\s+рубл|сколько\s+(сейчас\s+)?стоит\s+(доллар|евро|юань)/i
+const CURRENCY_RE = new RegExp([
+  // «курс доллара», «котировки евро», «цена юаня» — вопрос о валюте
+  '(?<![а-яё])(?:курс[а-яё]*|котировк[а-яё]*|цена|стоимость)\\s+(?:доллара|евро|юаня|фунта|тенге|иены|лиры|франка|крон|вон)(?![а-яё])',
+  '(?<![а-яё])курс\\s+валют',
+  // «доллар к рублю», «юань к рублю» — любой валютный пересчёт
+  '(?<![а-яё])(?:доллар[аыу]?|евро|юан[ья]|фунт[аы]?|тенге|иен[аы]|лир[аы]|франк[аы]?|крон[аы]?|вон[аы]?)\\s+к\\s+рубл',
+  'сколько\\s+(?:сейчас\\s+)?сто(?:ит|ят)\\s+(?:доллар|евро|юань|фунт|тенге|иен[аы]|лир[аы]|франк)(?![а-яё])',
+].join('|'), 'i')
 
 /** Официальные курсы ЦБ РФ через открытый JSON-зеркал cbr-xml-daily.ru */
 export async function cbrRates() {
@@ -4176,8 +4182,6 @@ function extractPurchaseProduct(text) {
   let cleaned = tidyQuery(String(buildSearchQuery(text, {}) || '')
     .replace(/site:\S+|\bOR\b/gi, ' ')
     .replace(/цена|руб|купить|курить|wildberries|ozon|яндекс\.маркет/gi, ' '))
-  // «товар» — заглушка для пустой темы, а не название товара
-  if (cleaned === 'товар') return ''
   // «так покажи их» без товара — мусорная «тема»: если она осядет в контексте,
   // следующие уточнения будут искать «так покажи их цена wildberries».
   // Снимаем зачины/местоимения; не осталось содержательного слова — товара нет.
@@ -4188,7 +4192,9 @@ function extractPurchaseProduct(text) {
   // Страна/валюта/местное «цена» — хвост ценового запроса, а не название:
   // регион считается отдельно по контексту.
   cleaned = tidyQuery(cleaned.replace(purchaseRegionNoise(), ' ').replace(/^(?:с|со|на|в|во|для|про)\s+/i, ' '))
-  if (!cleaned || !/[а-яёa-z0-9]{3,}/i.test(cleaned)) return ''
+  // «товар» — заглушка buildSearchQuery для пустой темы, а не название товара:
+  // иначе она оседает в контексте и блокирует уточнения («на каспи»)
+  if (!cleaned || cleaned === 'товар' || !/[а-яёa-z0-9]{3,}/i.test(cleaned)) return ''
   return cleaned
 }
 
@@ -4640,10 +4646,13 @@ export function purchaseSearchSeed(command, prevUserTexts = [], prevAssistant = 
   // Своя страна — регион и валюта, а не только РФ. Готовые площадки региона
   // сюда не идут: их добавит buildSearchQuery, иначе они дублируются в запросе.
   const region = detectPriceCountry([t, ...(Array.isArray(prevUserTexts) ? prevUserTexts : [])], { userCountry: opts?.userCountry })
-  // «цена» — маркер для buildSearchQuery: из готового запроса он снимается,
-  // но без него местные площадки (без priceWord) не считались бы ценовыми.
-  parts.push('цена')
-  if (region && region !== 'RU') parts.push(...priceRegionParts(region).filter((p) => !/^site:/i.test(p)))
+  const tail = region && region !== 'RU'
+    ? priceRegionParts(region).filter((p) => !/^site:/i.test(p))
+    : []
+  parts.push(...tail)
+  // Местное слово цены («cena», «Preis») buildSearchQuery не знает — рядом
+  // нужен «цена», иначе готовый запрос останется без площадок и валюты
+  if (!tail.includes('цена')) parts.push('цена')
   return tidyQuery(parts.join(' '))
 }
 

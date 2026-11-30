@@ -2432,6 +2432,8 @@ console.log('\n── Курсы валют — не товар ──')
   check('rate: «сколько стоит евро» — не ценовой запрос', isPriceQuery('сколько стоит евро') === false)
   check('rate: «сколько стоит доллар» — не ценовой запрос', isPriceQuery('сколько стоит доллар') === false)
   check('rate: «цена евро» — не ценовой запрос', isPriceQuery('цена евро') === false)
+  check('rate: «котировки евро» — не ценовой запрос', isPriceQuery('котировки евро') === false)
+  check('rate: «юань к рублю» — не ценовой запрос', isPriceQuery('юань к рублю') === false)
   check('rate: «доллар к рублю» — не ценовой запрос', isPriceQuery('доллар к рублю') === false)
   check('rate: запрос без site:ozon и площадок',
     !/site:|ozon|wildberries|bestbuy|amazon/i.test(buildSearchQuery('сколько стоит евро')) &&
@@ -2588,6 +2590,18 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('purchase: форум площадки — не карточка товара',
       isShopUrl('https://spolecznosc.allegro.pl/t5/zaawansowani-sprzedawcy/super-cena/td-p/466885') === false)
     check('purchase: карточка Allegro — товар', isShopUrl('https://allegro.pl/oferta/glosnik-inteligentny-12345'))
+  }
+  // Зарубежные уточнения: тема не теряется, висячий предлог не остаётся
+  {
+    const kz = buildSearchQuery('цена ноутбука в тенге')
+    check('purchase: «цена ноутбука в тенге» — без висячего «в»', !/ноутбука в(?:\s|$)/i.test(kz) && /ноутбука/i.test(kz))
+    check('purchase: «цена ноутбука в тенге» — площадки Казахстана', /site:kaspi\.kz/.test(kz))
+    const seedKz = purchaseSearchSeed('на каспи', ['цена ноутбука в Казахстане'], '')
+    check('purchase: «на каспи» держит тему ноутбука', /ноутбук/i.test(seedKz))
+    check('purchase: «на каспи» — запрос с Kaspi, без «товар»',
+      /site:kaspi\.kz/.test(buildSearchQuery(seedKz)) && !/товар/i.test(buildSearchQuery(seedKz)))
+    const seedPl = purchaseSearchSeed('сколько стоит?', ['покажи ноутбуки на Allegro'], '')
+    check('purchase: польское уточнение не теряет площадку', /site:allegro\.pl/.test(buildSearchQuery(seedPl)))
   }
   // Локальные цены/маркетплейсы других стран
   {
