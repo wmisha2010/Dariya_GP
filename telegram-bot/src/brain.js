@@ -277,6 +277,10 @@ const SMALL_TALK_ONLY_RE = /^(?:(?:привет(?:ик)?|здравствуй(?:
 /** JS \b понимает только ASCII — для кириллицы свои границы слова */
 const WB_L = '(?<![a-zа-яё0-9])'
 const WB_R = '(?![a-zа-яё0-9])'
+/** Wildberries, как его пишут в чате: «вайлдберриз», «валберис», «вб», «wb».
+ *  Одно место на все триггеры, список площадок и выбор site: в запросе. */
+const WB_MARKET_SRC = String.raw`вайлдберриз[а-яё]*|валберис[а-яё]*|вайлберис[а-яё]*|wildberries|(?<![а-яё])вб(?![а-яё])|\bwb\b`
+const WB_MARKET_RE = new RegExp(WB_MARKET_SRC, 'i')
 
 /** Задачи, которым интернет не нужен: перевод, редактура, генерация, математика,
  *  вопросы о уже присланном тексте. */
@@ -726,8 +730,7 @@ const PRICE_BUY_RE = new RegExp([
   `${WB_L}наличи[еяю]${WB_R}`,
   // Назван маркетплейс (в т.ч. зарубежный) — ищем товар с ценой,
   // даже если слова «цена» нет
-  // «валберис»/«вайлберис»/«вб» — как люди пишут WB в чате
-  `${WB_L}(?:вайлдберриз[а-яё]*|валберис[а-яё]*|вайлберис[а-яё]*|вб|wildberries|wb|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|kaspi|каспи|amazon[а-яё]*|амазон[а-яё]*|ebay|ибе|allegro|аллегро|rozetka|розетк[а-яё]*|uzum|узум|trendyol|трендиол[а-яё]*|walmart|best[ ]?buy|newegg|onliner|21vek)${WB_R}`,
+  `${WB_L}(?:${WB_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|kaspi|каспи|amazon[а-яё]*|амазон[а-яё]*|ebay|ибе|allegro|аллегро|rozetka|розетк[а-яё]*|uzum|узум|trendyol|трендиол[а-яё]*|walmart|best[ ]?buy|newegg|onliner|21vek)${WB_R}`,
 ].join('|'), 'i')
 
 /**
@@ -822,7 +825,10 @@ const QUERY_NOISE_RE = new RegExp([
 
 /** В цене/покупке лишнее: «где купить чайник и сколько он стоит самый дешёвый» */
 /** Названия площадок (включая зарубежные) — не часть товара в запросе */
-const PRICE_MARKET_WORDS_RE = /(?:^|\s)(?:на|в|во|с)?\s*(?:вайлдберриз[а-яё]*|валберис[а-яё]*|вайлберис[а-яё]*|вб|wildberries|wb|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|amazon|амазон|ebay|ибе|аллегро|allegro|kaspi|каспи|rozetka|розетка|uzum|узум|trendyol|трендиол|walmart|best\s*buy|bestbuy|newegg|target|costco|argos|currys|mediamarkt|media\s*markt|otto|bol\.com|coolblue|cdiscount|fnac|unieuro|mediaworld|pccomponentes|onliner|21vek|hepsiburada|n11|technodom|технодом|prom\.ua|olx)(?![а-яёa-z])/gi
+const PRICE_MARKET_WORDS_RE = new RegExp(
+  `(?:^|\\s)(?:на|в|во|с)?\\s*(?:${WB_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|amazon|амазон|ebay|ибе|аллегро|allegro|kaspi|каспи|rozetka|розетка|uzum|узум|trendyol|трендиол|walmart|best\\s*buy|bestbuy|newegg|target|costco|argos|currys|mediamarkt|media\\s*markt|otto|bol\\.com|coolblue|cdiscount|fnac|unieuro|mediaworld|pccomponentes|onliner|21vek|hepsiburada|n11|technodom|технодом|prom\\.ua|olx)(?![а-яёa-z])`,
+  'gi',
+)
 
 const PRICE_NOISE_RE = new RegExp([
   `${WB_L}(?:где|сколько|стоит|стоят|сам(?:ый|ая|ое|ые|ого|ой|ую)|подешевле|сейчас|и|он|она|они|так|ну|их|его|её|ее|эти|этот|эту|этих|покажи|показать)${WB_R}`,
@@ -1012,7 +1018,7 @@ export function buildSearchQuery(command, opts = {}) {
       // с чужой валютой) и даёт ссылку на карточку в каждой строке.
       // Повторный прогон (normalizeSearchQuery) не должен добавить их дважды.
       if (!/site:/i.test(clean)) {
-        const wb = /вайлдберриз|валберис|вайлберис|wildberries|(?<![а-яё])вб(?![а-яё])|\bwb\b/i.test(clean)
+        const wb = WB_MARKET_RE.test(clean)
         const oz = /озон|ozon/i.test(clean)
         parts.push(wb && !oz
           ? 'site:wildberries.ru'
@@ -4157,8 +4163,7 @@ export function weatherCityReply(text) {
 }
 
 // ── Покупка/цена: контекстный поиск при уточнениях ──────────────────────
-// В JS \b не работает после кириллицы («вб» — не \w) — границы задаём явно
-const PURCHASE_MARKETPLACE_RE = /вайлдберриз|валберис|вайлберис|wildberries|\bwb\b|(?<![а-яё])вб(?![а-яё])|озон|ozon/i
+const PURCHASE_MARKETPLACE_RE = new RegExp(`${WB_MARKET_SRC}|озон|ozon`, 'i')
 const PURCHASE_PROMPT_RE = /посмотри|глянь|сходи|проверь|ищи|давай|найди|покажи|показать/i
 const PURCHASE_ADJECTIVE_RE = /^[а-яё]+(?:ий|ый|ой|ая|ое|ые|ие)(?:\s+[а-яё]+(?:ий|ый|ой|ая|ое|ые|ие))?$/i
 
@@ -4168,7 +4173,7 @@ function normPurchase(text) {
 
 function marketplaceToken(text) {
   const t = normPurchase(text)
-  const wb = /вайлдберриз|валберис|вайлберис|wildberries|\bwb\b|(?<![а-яё])вб(?![а-яё])/i.test(t)
+  const wb = WB_MARKET_RE.test(t)
   const oz = /озон|ozon/i.test(t)
   // «в валберисе или на озоне» — обе площадки, а не первая из списка
   if (wb && oz) return 'wildberries ozon'
@@ -4218,20 +4223,36 @@ function purchaseRegionNoise() {
 /** «для игр», «для учёбы», «для работы» — назначение товара, а не товар:
  *  в запросе оно полезнее как «игровой», иначе «Игры, 50000 рублей» ищет игры. */
 const PURCHASE_PURPOSE_RULES = [
-  [/игр[а-яё]*|гейминг|\bgaming\b/i, 'игровой'],
-  [/уч[её]б[а-яё]*/i, 'для учебы'],
-  [/работ[а-яё]*|офис[а-яё]*/i, 'для работы'],
-]
+  ['игр[а-яё]*|гейминг', 'игровой'],
+  ['уч[её]б[а-яё]*', 'для учебы'],
+  ['работ[а-яё]*|офис[а-яё]*', 'для работы'],
+].map(([src, word]) => [new RegExp(src, 'i'), word])
+
+/** Назначение с предлогом («для игр», «для учёбы») — уточнение к прошлому
+ *  товару. Голое «игры» — наоборот, название товара («покажи игры»). */
+const PURCHASE_PURPOSE_ATTR_RE = /(?<![а-яё])(?:для|под)\s+(?:игр|уч[её]б|работ|офис)|игров|учебн|рабоч/i
+
+/** Слова назначения одной строкой — для вычитания их из товара и из бюджета */
+const PURCHASE_PURPOSE_ANY_SRC = PURCHASE_PURPOSE_RULES.map(([re]) => re.source).join('|')
+const PURCHASE_PURPOSE_ANY_RE = new RegExp(PURCHASE_PURPOSE_ANY_SRC, 'gi')
 
 /** Бюджет и назначение в сообщении с ценой: «примерно 50000 рублей», «для игр» */
 const PURCHASE_BUDGET_NOISE_RE = new RegExp(
   [
-    `${WB_L}(?:примерно|около|где-то|порядка|максимум|минимум|не\\s+дороже|тысяч[а-яё]*|тыс|до|за|игр[а-яё]*|гейминг|уч[её]б[а-яё]*|работ[а-яё]*|офис[а-яё]*)${WB_R}`,
+    `${WB_L}(?:примерно|около|где-то|порядка|максимум|минимум|тысяч[а-яё]*|тыс|до|за)${WB_R}`,
+    `${WB_L}не\\s+дороже${WB_R}`,
+    `${WB_L}(?:${PURCHASE_PURPOSE_ANY_SRC})${WB_R}`,
     `${WB_L}\\d[\\d\\s]*${WB_R}`,
     '[₽₸₴₼₺£$€]',
   ].join('|'),
   'gi',
 )
+
+/** Товар состоит только из слова назначения: «игры» — товар, а не свойство
+ *  прошлого («покажи игры» ищет игры, а не «игровой ноутбук» из контекста) */
+function purposeOnly(text) {
+  return !!text && !text.replace(PURCHASE_PURPOSE_ANY_RE, ' ').replace(/\s+/g, ' ').trim()
+}
 
 function extractPurchaseAttribute(text) {
   const t = normPurchase(text)
@@ -4242,65 +4263,45 @@ function extractPurchaseAttribute(text) {
   return ''
 }
 
-function lastPurchaseProduct(prevTexts) {
+/** Последние товар, назначение, площадка и бюджет — одним проходом по истории.
+ *  Берётся самое свежее из каждой категории: «Игры, 50000 рублей» и «а на
+ *  озоне?» не теряют ни товар, ни WB/сумму из прошлых реплик. */
+function lastPurchaseContext(prevTexts) {
+  const ctx = { product: '', attr: '', market: '', budget: null }
   const list = Array.isArray(prevTexts) ? prevTexts : []
   for (let i = list.length - 1; i >= 0; i--) {
     const line = contextLine(list[i])
     if (!line) continue
-    if (isPriceQuery(line) || PRICE_BUY_RE.test(line)) {
-      const p = extractPurchaseProduct(line)
-      if (p) return p
-    }
+    // Товар — из ценовой реплики или из явного «покажи игры»: болтовня не тема
+    const productLine = isPriceQuery(line) || PRICE_BUY_RE.test(line) || PURCHASE_PROMPT_RE.test(line)
+      ? extractPurchaseProduct(line)
+      : ''
+    if (!ctx.product && productLine) ctx.product = productLine
+    // Назначение из той же реплики, что дала товар («покажи игры»), — это
+    // сам товар, а не свойство прошлого
+    if (!ctx.attr && !purposeOnly(productLine)) ctx.attr = extractPurchaseAttribute(line)
+    if (!ctx.market) ctx.market = marketplaceToken(line)
+    if (!ctx.budget) ctx.budget = priceBudget(line)
+    if (ctx.product && ctx.attr && ctx.market && ctx.budget) break
   }
-  return ''
-}
-
-function lastMarketplaceToken(prevTexts) {
-  const list = Array.isArray(prevTexts) ? prevTexts : []
-  for (let i = list.length - 1; i >= 0; i--) {
-    const line = contextLine(list[i])
-    if (!line) continue
-    const market = marketplaceToken(line)
-    if (market) return market
-  }
-  return ''
-}
-
-function lastPriceBudget(prevTexts) {
-  const list = Array.isArray(prevTexts) ? prevTexts : []
-  for (let i = list.length - 1; i >= 0; i--) {
-    const line = contextLine(list[i])
-    if (!line) continue
-    const budget = priceBudget(line)
-    if (budget) return budget
-  }
-  return null
-}
-
-function lastPurchaseAttribute(prevTexts) {
-  const list = Array.isArray(prevTexts) ? prevTexts : []
-  for (let i = list.length - 1; i >= 0; i--) {
-    const line = contextLine(list[i])
-    if (!line) continue
-    const attr = extractPurchaseAttribute(line)
-    if (attr) return attr
-  }
-  return ''
+  return ctx
 }
 
 export function isPurchaseClarification(text, prevUserTexts = [], prevAssistant = '') {
   const t = normPurchase(text)
   if (!t) return false
   if (isChatHistoryQuestion(t)) return false
-  const product = lastPurchaseProduct(prevUserTexts, prevAssistant)
-  if (!product) return false
+  if (!lastPurchaseContext(prevUserTexts).product) return false
   // «на вайлдберриз» — уточнение площадки, а не новый ценовой вопрос.
   // Своё название товара в реплике — новый ценовой вопрос («сколько стоит ноутбук»).
   // А цена без товара («так покажи их цену», «а сколько стоит?») — уточнение:
   // товар берём из контекста, иначе запрос уйдёт в бесполезное «купить товар».
   if (PRICE_BUY_RE.test(t) && !PURCHASE_MARKETPLACE_RE.test(t)) return !extractPurchaseProduct(t)
-  return PURCHASE_MARKETPLACE_RE.test(t) || PURCHASE_PROMPT_RE.test(t) || PURCHASE_ADJECTIVE_RE.test(t) ||
-    PURCHASE_PURPOSE_RULES.some(([re]) => re.test(t))
+  if (PURCHASE_MARKETPLACE_RE.test(t)) return true
+  // Назначение с предлогом или прилагательным — свойство прошлого товара
+  if (PURCHASE_ADJECTIVE_RE.test(t) || PURCHASE_PURPOSE_ATTR_RE.test(t)) return true
+  // «покажи игры» — товар назван явно, это новая тема, а не уточнение
+  return PURCHASE_PROMPT_RE.test(t) && !extractPurchaseProduct(t)
 }
 
 // ── Реплай-уточнение в треде: «посмотри тарифы», «а какие минусы?» ────────
@@ -4680,18 +4681,17 @@ export function threadSearchSeed(command, opts = {}) {
 }
 
 export function purchaseSearchSeed(command, prevUserTexts = [], prevAssistant = '', opts = {}) {
-  const product = lastPurchaseProduct(Array.isArray(prevUserTexts) ? prevUserTexts : [], prevAssistant)
-  if (!product) return ''
   const t = String(command || '').trim()
+  const ctx = lastPurchaseContext(Array.isArray(prevUserTexts) ? prevUserTexts : [])
+  const product = ctx.product
+  if (!product) return ''
   if (!isPurchaseClarification(t, prevUserTexts, prevAssistant)) return ''
-  const currentAttr = extractPurchaseAttribute(t)
-  const prevAttr = lastPurchaseAttribute(Array.isArray(prevUserTexts) ? prevUserTexts : [])
-  const attr = currentAttr || prevAttr
+  const attr = extractPurchaseAttribute(t) || ctx.attr
   // Бюджет и площадка из этой реплики или из прошлой — чтобы «Игры, 50000
   // рублей» осталось поиском на названном раньше WB, а «а на озоне?» не
   // теряло сумму
-  const market = marketplaceToken(t) || lastMarketplaceToken(prevUserTexts)
-  const budget = priceBudget(t) || lastPriceBudget(prevUserTexts)
+  const market = marketplaceToken(t) || ctx.market
+  const budget = priceBudget(t) || ctx.budget
   const parts = [product]
   if (attr) parts.push(attr)
   if (budget) parts.push(budget.text)
