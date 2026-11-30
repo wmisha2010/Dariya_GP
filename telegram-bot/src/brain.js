@@ -55,6 +55,9 @@ const BOT_NAME_SRC = '(?<![а-яё])(' + [...new Set(BOT_NAME_FORMS)].join('|') 
 /** Строгий матчер формы имени (без нечёткого сравнения). */
 export const BOT_NAME_RE = new RegExp(BOT_NAME_SRC, 'i')
 const BOT_NAME_ALL_RE = new RegExp(BOT_NAME_SRC, 'gi')
+/** Те же формы словом — чтобы отличать рядом стоящее имя от обычного слова. */
+const BOT_NAME_WORDS = new Set(BOT_NAME_FORMS.map((f) => f.toLowerCase()))
+const isBotNameWord = (word) => BOT_NAME_WORDS.has(String(word || '').toLowerCase())
 
 /** Имя — это обращение только в звательной позиции: в начале фразы (после
  *  «эй/привет/ну»), в конце или между запятыми. «Вчера Даша рассказывала…» —
@@ -63,10 +66,20 @@ function isNameAddress(text, start, end) {
   const before = text.slice(0, start)
   const after = text.slice(end)
   const pauseAfter = !/[а-яёa-z0-9]/i.test(after) || /^[\s]*[,.;:!?—–-]/.test(after)
+  // Перечисление имён: сразу после имени через запятую идёт ещё одно имя
+  // («А так только Даша, дарья, Дашуля и т.д») — это не обращение.
+  if (/^[\s]*[,;:—–-]/.test(after)) {
+    const nextWord = (after.replace(/^[\s]*[,;:—–-]\s*/, '').match(/[а-яёa-z]+/i) || [''])[0]
+    if (isBotNameWord(nextWord)) return false
+  }
   // В начале фразы, перед именем только заполнители («ну», «привет», «эй»)
   if (!before.replace(/эй|привет|окей|ок|слушай|ну|в общем/gi, '').replace(/[^а-яёa-z]/gi, '')) return true
-  // Звательный падеж в середине: «ты как, Дашенька?», «спасибо, Даш»
-  if (/[,;:—–-]\s*$/.test(before) && pauseAfter) return true
+  // Звательный падеж в середине: «ты как, Дашенька?», «спасибо, Даш».
+  // Но не хвост перечисления: «…, Даша, дарья» — перед запятой тоже имя.
+  if (/[,;:—–-]\s*$/.test(before) && pauseAfter) {
+    const prevWord = (before.replace(/[,;:—–-]\s*$/, '').match(/[а-яёa-z]+/gi) || []).pop() || ''
+    if (!isBotNameWord(prevWord)) return true
+  }
   // Имя в конце фразы: «привет, Даша» / «привет Даша», но не «спроси у Даши»
   if (/[а-яёa-z0-9]/i.test(after)) return false
   const lastWord = (before.match(/[а-яёa-z]+/gi) || []).pop() || ''
