@@ -2813,6 +2813,26 @@ console.log('\n── Поиск: когда идти в интернет ──
       const b = priceBudget('телефон не дороже 500 €')
       return b?.amount === 500 && b?.symbol === '€'
     })())
+    // Один список валют: триггер цены и символ бюджета — из BUDGET_CURRENCIES
+    check('budget: «до 200 долларов» — ценовой запрос с $', (() => {
+      const t = 'найди наушники до 200 долларов'
+      return isPriceQuery(t) && priceBudget(t)?.symbol === '$' && /under \$200/.test(buildSearchQuery(t))
+    })())
+    check('budget: «не дороже 500 €» — ценовой запрос', (() => {
+      const t = 'телефон не дороже 500 €'
+      const b = priceBudget(t)
+      return isPriceQuery(t) && b?.max === 500 && b?.symbol === '€'
+    })())
+    check('budget: «under £300» — ценовой запрос с £', (() => {
+      const t = 'headphones under £300'
+      const b = priceBudget(t)
+      return isPriceQuery(t) && b?.max === 300 && b?.symbol === '£' && b?.region === 'UK' && /under £300/.test(buildSearchQuery(t))
+    })())
+    check('budget: «за 200 cad» — валюта из общего списка, C$', (() => {
+      const t = 'наушники за 200 cad'
+      const b = priceBudget(t)
+      return isPriceQuery(t) && b?.max === 200 && b?.symbol === 'C$'
+    })())
     check('budget: без суммы — пусто', priceBudget('купить наушники') === null)
     // Нижняя граница — «от», «дороже»: раньше превращались в «до» (наоборот)
     const bFrom = priceBudget('ноутбук от 30000 рублей')

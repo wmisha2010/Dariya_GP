@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.85 (brain v4.43) — ДНС, Ситилинк, М.Видео и Мегамаркет ищутся как площадки; ограничители бюджета и города — по одному списку'
+const VERSION = 'v0.6.86 (brain v4.44) — валюты из одного списка; «under £300» и «$300» — ценовые запросы'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
