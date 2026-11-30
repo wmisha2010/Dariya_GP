@@ -2237,6 +2237,84 @@ console.log('\n── список треков: три кнопки, «Ещё»
       && sentAudio.slice(pickBefore)[0].audio === `audio-beach-${title23}`)
 }
 
+console.log('\n── список авторов: кнопка «Треки по номеру» ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  const musicEnv = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  const participant = (userId, username, display) => db.participants.set(`${musicChat}:${userId}`, {
+    chat_id: String(musicChat), user_id: String(userId), username, first_name: display, last_name: '',
+    display, updated_at: Date.now(),
+  })
+  participant('7101', 'Ramiroww', 'Korsow (@Ramiroww)')
+  participant('7102', 'YurievnaJulia', 'Юлия (@YurievnaJulia)')
+  participant('7103', 'Bulba_barabulkin', 'Бульба Барабулькин (@Bulba_barabulkin)')
+  const addTrack = (id, uid, n) => db.tracks.push({
+    id, chat_id: String(musicChat), thread_id: String(musicThread),
+    file_id: `audio-${uid}-${n}`, file_unique_id: `uniq-${uid}-${n}`,
+    title: `Песня ${uid}-${n}`, performer: '', file_name: `a${id}.mp3`, caption: '',
+    shared_by: 'x', shared_by_user_id: String(uid), created_at: 9000 - id,
+  })
+  addTrack(1, '7101', 1); addTrack(2, '7101', 2); addTrack(3, '7101', 3)
+  addTrack(4, '7102', 1); addTrack(5, '7102', 2)
+  addTrack(6, '7103', 1)
+
+  const before = sentMessages.length
+  await handleMessage({
+    message_id: 4201,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: '/tracks',
+  }, musicEnv, ctx)
+  const authorsText = sentMessages[before] || ''
+  const authorButtons = sentMarkups[before]?.inline_keyboard?.[0] || []
+  check('авторы: список с нумерацией по убыванию',
+    /\n1\. Korsow \(@Ramiroww\) — 3 трека/.test(authorsText)
+      && /\n3\. Бульба Барабулькин \(@Bulba_barabulkin\) — 1 трек/.test(authorsText))
+  check('авторы: одна кнопка выбора по номеру',
+    authorButtons.length === 1
+      && authorButtons[0]?.callback_data === 'ma:ask'
+      && authorButtons[0]?.text === '👤 Треки по номеру (1–3)')
+  const authorsMessageId = 500 + before + 1
+
+  const askBefore = sentMessages.length
+  await handleCallbackQuery({
+    id: 'cb-author-ask',
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    message: { message_id: authorsMessageId, chat: { id: 42, type: 'private' }, text: authorsText },
+    data: 'ma:ask',
+  }, musicEnv, ctx)
+  check('авторы: кнопка просит номер через force_reply',
+    /Напиши номер автора \(1–3\)/.test(sentMessages[askBefore] || '')
+      && sentMarkups[askBefore]?.force_reply === true)
+
+  // Набранный номер идёт тем же путём, что и просто «3» после списка.
+  const pickBefore = sentAudio.length
+  await handleMessage({
+    message_id: 4202,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: '3',
+  }, musicEnv, ctx)
+  check('авторы: номер 3 прислал трек третьего автора',
+    sentAudio.slice(pickBefore).length === 1
+      && sentAudio.slice(pickBefore)[0].audio === 'audio-7103-1')
+
+  // Устаревшее сообщение: список уже другой, номер брать неоткуда.
+  const staleBefore = sentMessages.length
+  await handleCallbackQuery({
+    id: 'cb-author-stale',
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    message: { message_id: authorsMessageId + 999, chat: { id: 42, type: 'private' } },
+    data: 'ma:ask',
+  }, musicEnv, ctx)
+  check('авторы: под старым списком просит /tracks заново',
+    /Этот список авторов устарел — запроси \/tracks заново/.test(sentMessages[staleBefore] || ''))
+}
+
 console.log('\n── webhook: подписка сама включает callback_query (иначе клики не доходят) ──')
 {
   const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')

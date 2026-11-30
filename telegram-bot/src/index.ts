@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.68 (brain v4.31) — кнопки треков привязаны к message_id'
+const VERSION = 'v0.6.69 (brain v4.31) — кнопка выбора автора под /tracks'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1673,6 +1673,14 @@ function musicListKeyboard(hasMore: boolean): unknown {
   return { inline_keyboard: [row] }
 }
 
+/** Кнопка под списком авторов. Здесь выбирают автора, а не песню,
+ *  поэтому кнопка одна и называется иначе, чем у списка треков. */
+function musicAuthorListKeyboard(count: number): unknown {
+  return {
+    inline_keyboard: [[{ text: `👤 Треки по номеру (1–${count})`, callback_data: 'ma:ask' }]],
+  }
+}
+
 /** Страница сохранённого списка: нумерация продолжается с 21, 22… */
 async function sendMusicListPage(
   token: string, db: any, chatId: number, threadId: number | undefined,
@@ -1798,6 +1806,30 @@ async function handleMusicListCallback(action: string, cq: any, env: Env, token:
   }
 }
 
+/** Клик по кнопке под списком авторов: просим номер ответом (force_reply),
+ *  номер дальше разбирает обычный путь — тот же, что для напечатанного «3».
+ */
+async function handleMusicAuthorListCallback(action: string, cq: any, env: Env, token: string): Promise<void> {
+  const message = cq?.message || {}
+  const chatId = Number(message.chat?.id) || 0
+  const messageId = Number(message.message_id) || 0
+  const replyTo = messageId || undefined
+  const db = await ensureSchema(env)
+  const state = db ? await loadMusicAuthorListState(db, chatId) : null
+  // Список авторов, как и список треков, живёт у своего сообщения.
+  if (!state || !messageId || Number(state.message_id) !== messageId) {
+    await sendMessage(token, chatId, 'Этот список авторов устарел — запроси /tracks заново.', replyTo)
+    return
+  }
+  if (action === 'ask') {
+    await sendMessage(token, chatId, `Напиши номер автора (1–${state.authors.length}) — покажу его треки 👤`, replyTo, {
+      force_reply: true,
+      input_field_placeholder: 'Номер автора',
+      selective: true,
+    })
+  }
+}
+
 const MUSIC_LIVE_PHRASES = [
   'Держи, соскучилась? 😏',
   'Вот, подкидываю 🎵',
@@ -1877,7 +1909,7 @@ async function handleMusicRequest(token: string, db: any, chatId: number, thread
       return true
     }
     const lines = authors.map((a, i) => `${i + 1}. ${a.name} — ${a.count} ${musicCountWord(a.count)}`)
-    const sent: any = await sendMessage(token, chatId, `🎵 Авторы каталога — ${authors.length}:\n${lines.join('\n')}\n\nВыбери: «1» или имя/ник из списка.`, replyTo)
+    const sent: any = await sendMessage(token, chatId, `🎵 Авторы каталога — ${authors.length}:\n${lines.join('\n')}\n\nВыбери: «1» или имя/ник из списка.`, replyTo, musicAuthorListKeyboard(authors.length))
     await saveMusicAuthorListState(db, chatId, {
       authors: authors.map((a) => ({ name: a.name, userId: a.userId, count: a.count })),
       saved_at: Date.now(),
@@ -2361,7 +2393,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         '',
         'Авторы:',
         lines,
-      ].join('\n'), isPrivate ? undefined : msg.message_id)
+      ].join('\n'), isPrivate ? undefined : msg.message_id, musicAuthorListKeyboard(authors.length))
       await saveMusicAuthorListState(db, chatId, {
         authors: authors.map((a) => ({ name: a.name, userId: a.userId, count: a.count })),
         saved_at: Date.now(),
@@ -3429,6 +3461,12 @@ export async function handleCallbackQuery(cq: any, env: Env, ctx: ExecutionConte
   if (data.startsWith('ml:')) {
     answer('Секунду…')
     await handleMusicListCallback(data.slice(3), cq, env, token)
+    return
+  }
+  // Кнопка под списком авторов: выбор автора номером.
+  if (data.startsWith('ma:')) {
+    answer('Секунду…')
+    await handleMusicAuthorListCallback(data.slice(3), cq, env, token)
     return
   }
   const digestMessageId = Number(cq?.message?.message_id) || 0
