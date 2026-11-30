@@ -123,6 +123,7 @@ import {
   purchaseSearchSeed,
   detectPriceCountry,
   priceRegionInfo,
+  isShopUrl,
   priceBudget,
   countryFromText,
   englishProductWord,
@@ -2559,6 +2560,20 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('purchase: «на озоне» собирает контекст', purchaseSearchSeed('на озоне', ctx3) === 'чайник электрический ozon цена')
     check('purchase: опечатка «курить» считается покупкой', isPriceQuery('где курить чайник и сколько стоит'))
   }
+  // Диалог из чата: Allegro → «так покажи их цену» → «в валберисе или на озоне».
+  // Раньше тема терялась, а «так покажи их» оседало в контексте как «товар».
+  {
+    const dialog = ['покажи Allegro с умными колонками Alisa', 'ну а на маркетплейсах в России?']
+    check('purchase: «покажи» не попадает в ценовой запрос', !/покажи/i.test(buildSearchQuery(dialog[0])))
+    check('purchase: цена без товара берёт тему из контекста', /колонк/i.test(purchaseSearchSeed('так покажи их цену', dialog, '')))
+    check('purchase: «так покажи их» не становится товаром', !/так|покажи|их/i.test(purchaseSearchSeed('так покажи их цену', dialog, '')))
+    const dialog2 = [...dialog, 'так покажи их цену']
+    check('purchase: обе названные площадки в запросе',
+      /site:ozon\.ru OR site:wildberries\.ru/.test(buildSearchQuery(purchaseSearchSeed('так посмотри в валберисе или на озоне', dialog2, ''))))
+    check('purchase: форум площадки — не карточка товара',
+      isShopUrl('https://spolecznosc.allegro.pl/t5/zaawansowani-sprzedawcy/super-cena/td-p/466885') === false)
+    check('purchase: карточка Allegro — товар', isShopUrl('https://allegro.pl/oferta/glosnik-inteligentny-12345'))
+  }
   // Локальные цены/маркетплейсы других стран
   {
     check('region: Казахстан из текста', detectPriceCountry('сколько стоит ноутбук в Казахстане') === 'KZ')
@@ -2774,6 +2789,9 @@ console.log('\n── Кэш, картинки, релевантность ─�
   check('tavily: базовое тело', tavilyBody('курс доллара', 5).search_depth === 'basic')
   check('tavily: include_answer', tavilyBody('курс доллара', 5).include_answer === true)
   check('tavily: новостной режим', tavilyBody('новости', 5, { newsMode: true }, 2).topic === 'news' && tavilyBody('новости', 5, { newsMode: true }, 2).days === 2)
+  check('tavily: site: уходит в include_domains',
+    (tavilyBody('колонки cena site:allegro.pl OR site:amazon.pl', 5).include_domains || []).join(',') === 'allegro.pl,amazon.pl')
+  check('tavily: без site: домены не ограничены', tavilyBody('курс доллара', 5).include_domains === undefined)
   check('image: https подходит', isImageUrl('https://a.ru/i.jpg'))
   check('image: data: не подходит', !isImageUrl('data:image/png;base64,aaa'))
   check('image: пусто не подходит', !isImageUrl(''))

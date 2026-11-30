@@ -823,7 +823,7 @@ const QUERY_NOISE_RE = new RegExp([
 const PRICE_MARKET_WORDS_RE = /(?:^|\s)(?:на|в|во|с)?\s*(?:вайлдберриз|валберис|wildberries|озон|ozon|яндекс[ .]?маркет|авито|amazon|амазон|ebay|ибе|аллегро|allegro|kaspi|каспи|rozetka|розетка|uzum|узум|trendyol|трендиол|walmart|best\s*buy|bestbuy|newegg|target|costco|argos|currys|mediamarkt|media\s*markt|otto|bol\.com|coolblue|cdiscount|fnac|unieuro|mediaworld|pccomponentes|onliner|21vek|hepsiburada|n11|technodom|технодом|prom\.ua|olx)(?![а-яёa-z])/gi
 
 const PRICE_NOISE_RE = new RegExp([
-  `${WB_L}(?:где|сколько|стоит|стоят|сам(?:ый|ая|ое|ые|ого|ой|ую)|подешевле|сейчас|и|он|она|они)${WB_R}`,
+  `${WB_L}(?:где|сколько|стоит|стоят|сам(?:ый|ая|ое|ые|ого|ой|ую)|подешевле|сейчас|и|он|она|они|так|ну|их|его|её|ее|эти|этот|эту|этих|покажи|показать)${WB_R}`,
   // Валюты — целыми словами: «лир» в «лирике» и «фунт» в «фундуке» — не цены
   `${WB_L}(?:цена|цены|цену|стоимост[а-яё]*|рубл[а-яё]*|руб|₽|₸|тенге|₴|гривн[а-яё]*|€|евро|\\$|доллар[а-яё]*|£|фунт(?:[аыуе]|ов)?|₺|лир(?:[аыуе]|ах|ами|ов)?)${WB_R}`,
 ].join('|'), 'gi')
@@ -907,7 +907,16 @@ export function isPriceQuery(text) {
   // «Цены вырастут», «тарифы ЖКХ», «инфляция» — это не покупка товара на
   // маркетплейсе: идти надо в открытую сеть, а не на Ozon/Wildberries
   if (/(?:выраст|повыс|подорож|инфляц|жкх|коммунал)/i.test(t)) return false
-  return PRICE_BUY_RE.test(t)
+  if (PRICE_BUY_RE.test(t)) return true
+  // Местная валюта или местное «цена» («cena», «Preis», «злотый») — тоже
+  // ценовой запрос: иначе уточнение по зарубежной площадке теряет ценники.
+  // Одна страна без этих слов («погода в Польше») ценой не считается.
+  const region = detectPriceCountry(t)
+  const info = PRICE_REGIONS[region]
+  if (!info || region === 'RU') return false
+  return [info.priceWord, info.currencyWord]
+    .filter(Boolean)
+    .some((w) => new RegExp(`(?<![а-яёa-z])${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![а-яёa-z])`, 'i').test(t))
 }
 
 /**
@@ -932,7 +941,7 @@ export function buildSearchQuery(command, opts = {}) {
   let base = source
     // Обращение «Дария/Даша, …» — не часть запроса
     .replace(/^(?:дарья|дария|даша|даш|бот)[\s,!.:—-]*/i, '')
-    .replace(/^(погугли|загугли|поищи|поищ|найди|посмотри|глянь)\s*(в\s*интернете|в\s*сети|в\s*гугле|в\s*яндексе)?\s*[,!.?]*\s*/i, '')
+    .replace(/^(погугли|загугли|поищи|поищ|найди|посмотри|глянь|покажи|показать|выведи|подбери)\s*(в\s*интернете|в\s*сети|в\s*гугле|в\s*яндексе)?\s*[,!.?]*\s*/i, '')
     .replace(/^(в\s+интернете|в\s+сети|в\s+гугле|в\s+яндексе)\s*/i, '')
     .trim()
   // Подтверждение поиска («да погугли») и служебные слова не должны попадать
@@ -968,6 +977,9 @@ export function buildSearchQuery(command, opts = {}) {
     let essence = source.replace(PRICE_NOISE_RE, ' ')
     if (cityRe) essence = essence.replace(cityRe, ' ')
     essence = essence.replace(PRICE_MARKET_WORDS_RE, ' ')
+    // Хвост прошлого уточнения («Польша злотый cena») в товар не идёт:
+    // регион ниже считается заново по всему запросу.
+    essence = essence.replace(purchaseRegionNoise(), ' ')
     const region = detectPriceCountry(clean, { userCountry: opts?.userCountry })
     const foreign = !!region && region !== 'RU'
     // Английское название товара: зарубежные площадки по русскому слову отдают
@@ -2375,6 +2387,12 @@ export function tavilyBody(q, max, opts = {}, days = 3) {
   // для sendPhoto в Telegram (страница статьи (og:image) приоритетнее)
   const body = { query: q, max_results: max, search_depth: 'basic', include_answer: true, include_images: true }
   if (opts.newsMode) Object.assign(body, { topic: 'news', days })
+  // site: в тексте запроса Tavily понимает хуже, чем явный include_domains:
+  // ценовой запрос с «site:allegro.pl OR site:mediaexpert.pl» иначе отдаёт
+  // форумы и статьи без цен.
+  const domains = [...new Set([...String(q || '').matchAll(/site:([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi)]
+    .map((m) => String(m[1]).toLowerCase()))].slice(0, 3)
+  if (domains.length) body.include_domains = domains
   return body
 }
 
@@ -4129,7 +4147,7 @@ export function weatherCityReply(text) {
 
 // ── Покупка/цена: контекстный поиск при уточнениях ──────────────────────
 const PURCHASE_MARKETPLACE_RE = /вайлдберриз|валберис|wildberries|\bwb\b|\bвб\b|озон|ozon/i
-const PURCHASE_PROMPT_RE = /посмотри|глянь|сходи|проверь|ищи|давай|найди/i
+const PURCHASE_PROMPT_RE = /посмотри|глянь|сходи|проверь|ищи|давай|найди|покажи|показать/i
 const PURCHASE_ADJECTIVE_RE = /^[а-яё]+(?:ий|ый|ой|ая|ое|ые|ие)(?:\s+[а-яё]+(?:ий|ый|ой|ая|ое|ые|ие))?$/i
 
 function normPurchase(text) {
@@ -4138,18 +4156,48 @@ function normPurchase(text) {
 
 function marketplaceToken(text) {
   const t = normPurchase(text)
-  if (/вайлдберриз|валберис|wildberries|\bwb\b|\bвб\b/i.test(t)) return 'wildberries'
-  if (/озон|ozon/i.test(t)) return 'ozon'
+  const wb = /вайлдберриз|валберис|wildberries|\bwb\b|\bвб\b/i.test(t)
+  const oz = /озон|ozon/i.test(t)
+  // «в валберисе или на озоне» — обе площадки, а не первая из списка
+  if (wb && oz) return 'wildberries ozon'
+  if (wb) return 'wildberries'
+  if (oz) return 'ozon'
   return ''
 }
 
+/** Зачины, местоимения и команды: «так покажи их цену» — не название товара */
+const PURCHASE_FILLER_RE = /^(?:(?:так|ну|а|и|же|давай|слушай|тогда|ещё|еще|просто|может|покажи|показать|посмотри|посмотреть|глянь|найди|поищи|погугли|загугли|дай|скинь|выведи|подбери|проверь|сходи|их|его|её|ее|этот|эту|эти|этих|там|тут|что|сколько|есть|стоит|стоят))(?![а-яё])[\s,]*/i
+
 function extractPurchaseProduct(text) {
   // buildSearchQuery добавляет к товару площадки, цену и «купить» — это не товар
-  const cleaned = tidyQuery(String(buildSearchQuery(text, {}) || '')
+  let cleaned = tidyQuery(String(buildSearchQuery(text, {}) || '')
     .replace(/site:\S+|\bOR\b/gi, ' ')
     .replace(/цена|руб|купить|курить|wildberries|ozon|яндекс\.маркет/gi, ' '))
   // «товар» — заглушка для пустой темы, а не название товара
-  return cleaned === 'товар' ? '' : cleaned
+  if (cleaned === 'товар') return ''
+  // «так покажи их» без товара — мусорная «тема»: если она осядет в контексте,
+  // следующие уточнения будут искать «так покажи их цена wildberries».
+  // Снимаем зачины/местоимения; не осталось содержательного слова — товара нет.
+  for (let prev = ''; prev !== cleaned;) {
+    prev = cleaned
+    cleaned = tidyQuery(cleaned.replace(PURCHASE_FILLER_RE, ' '))
+  }
+  // Страна/валюта/местное «цена» — хвост ценового запроса, а не название:
+  // регион считается отдельно по контексту.
+  cleaned = tidyQuery(cleaned.replace(purchaseRegionNoise(), ' ').replace(/^(?:с|со|на|в|во|для|про)\s+/i, ' '))
+  if (!cleaned || !/[а-яёa-z0-9]{3,}/i.test(cleaned)) return ''
+  return cleaned
+}
+
+/** Страны, валюты и местные слова «цена» из таблицы регионов. Собирается
+ *  лениво: PRICE_REGIONS объявлена ниже по файлу. */
+let purchaseRegionNoiseRe = null
+function purchaseRegionNoise() {
+  if (!purchaseRegionNoiseRe) {
+    const words = new Set(Object.values(PRICE_REGIONS).flatMap((r) => [r.country, r.currencyWord, r.priceWord]).filter(Boolean))
+    purchaseRegionNoiseRe = new RegExp(`(?<![а-яёa-z])(?:${[...words].join('|')})(?![а-яёa-z])`, 'gi')
+  }
+  return purchaseRegionNoiseRe
 }
 
 function extractPurchaseAttribute(text) {
@@ -4188,10 +4236,13 @@ export function isPurchaseClarification(text, prevUserTexts = [], prevAssistant 
   const t = normPurchase(text)
   if (!t) return false
   if (isChatHistoryQuestion(t)) return false
-  // «на вайлдберриз» — уточнение площадки, а не новый ценовой вопрос
-  if (PRICE_BUY_RE.test(t) && !PURCHASE_MARKETPLACE_RE.test(t)) return false
   const product = lastPurchaseProduct(prevUserTexts, prevAssistant)
   if (!product) return false
+  // «на вайлдберриз» — уточнение площадки, а не новый ценовой вопрос.
+  // Своё название товара в реплике — новый ценовой вопрос («сколько стоит ноутбук»).
+  // А цена без товара («так покажи их цену», «а сколько стоит?») — уточнение:
+  // товар берём из контекста, иначе запрос уйдёт в бесполезное «купить товар».
+  if (PRICE_BUY_RE.test(t) && !PURCHASE_MARKETPLACE_RE.test(t)) return !extractPurchaseProduct(t)
   return PURCHASE_MARKETPLACE_RE.test(t) || PURCHASE_PROMPT_RE.test(t) || PURCHASE_ADJECTIVE_RE.test(t)
 }
 
@@ -4583,9 +4634,12 @@ export function purchaseSearchSeed(command, prevUserTexts = [], prevAssistant = 
   const parts = [product]
   if (attr) parts.push(attr)
   if (market) parts.push(market)
-  // Своя страна — регион, валюта и местные площадки, а не только РФ
+  // Своя страна — регион и валюта, а не только РФ. Готовые площадки региона
+  // сюда не идут: их добавит buildSearchQuery, иначе они дублируются в запросе.
   const region = detectPriceCountry([t, ...(Array.isArray(prevUserTexts) ? prevUserTexts : [])], { userCountry: opts?.userCountry })
-  parts.push(...(region && region !== 'RU' ? priceRegionParts(region) : ['цена']))
+  parts.push(...(region && region !== 'RU'
+    ? priceRegionParts(region).filter((p) => !/^site:/i.test(p))
+    : ['цена']))
   return tidyQuery(parts.join(' '))
 }
 
@@ -4720,14 +4774,24 @@ function budgetQueryPart({ amount, symbol, region }) {
 /** Все домены магазинов из таблицы регионов — для приоритета карточек в выдаче. */
 const SHOP_HOSTS = new Set(Object.values(PRICE_REGIONS).flatMap((r) => r.sites || []))
 
+/** Поддомены площадок, где живут обсуждения и помощь, а не товары:
+ *  «spolecznosc.allegro.pl» — форум Allegro, цен там нет. */
+const SHOP_NON_PRODUCT_SUB_RE = /^(?:spolecznosc|community|forum|club|support|help|pomoc|pomoc\.|blog|news|answers|otvet|otvety|discussion|konferencja|gielda)($|\.)/i
+const SHOP_NON_PRODUCT_PATH_RE = /\/(?:t\d+\/|topic|thread|forum|community|blog|news|pomoc|support|help|otvety?|discussions?)(?:\/|$)/i
+
 /** Ссылка ведёт на карточку/каталог магазина, а не на статью или форум. */
 export function isShopUrl(url) {
   try {
-    const host = new URL(String(url || '')).hostname.replace(/^www\./i, '').toLowerCase()
+    const u = new URL(String(url || ''))
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase()
     if (!host) return false
-    if (SHOP_HOSTS.has(host)) return true
-    for (const d of SHOP_HOSTS) if (host.endsWith(`.${d}`)) return true
-    return false
+    let base = ''
+    if (SHOP_HOSTS.has(host)) base = host
+    else base = [...SHOP_HOSTS].find((d) => host.endsWith(`.${d}`)) || ''
+    if (!base || base === host) return !!base && !SHOP_NON_PRODUCT_PATH_RE.test(u.pathname)
+    // Поддомен должен быть товарным: форумы/помощь/блоги цен не содержат
+    if (SHOP_NON_PRODUCT_SUB_RE.test(host.slice(0, host.length - base.length - 1))) return false
+    return !SHOP_NON_PRODUCT_PATH_RE.test(u.pathname)
   } catch { return false }
 }
 
