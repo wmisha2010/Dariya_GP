@@ -300,7 +300,8 @@ const BUDGET_CURRENCIES = [
   [/(?:₴|\buah\b|гривн[а-яё]*)/, '₴', 'UA'],
   [/(?:₺|\btry\b|лир(?:[аыуе]|ах|ами|ов)?)/, '₺', 'TR'],
   [/(?:zł|\bpln\b|злот[а-яё]*)/, 'zł', 'PL'],
-  [/(?:₼|\bazn\b|манат[а-яё]*)/, '₼', 'AZ'],
+  // Манат: своего региона в PRICE_REGIONS нет — регион не выдумываем
+  [/(?:₼|\bazn\b|манат[а-яё]*)/, '₼', ''],
 ]
 /** Все валюты одной строкой — и для поиска символа, и для триггера цены,
  *  и для вычищения валюты из запроса */
@@ -1077,7 +1078,7 @@ export function buildSearchQuery(command, opts = {}) {
     const englishHead = !!en && ['US', 'CA', 'UK'].includes(region)
     const parts = [englishHead ? en : (tidyQuery(essence) || 'купить товар')]
     if (!englishHead && en && !new RegExp(`\\b${en}\\b`, 'i').test(essence)) parts.push(en)
-    if (budget) parts.push(budgetQueryPart(budget))
+    if (budget) parts.push(budgetQueryPart(budget, region))
     if (foreign) {
       // Хвост регионального запроса; site: собеседник мог задать сам
       const tail = priceRegionParts(region)
@@ -4972,9 +4973,12 @@ function budgetLabel({ min, max, symbol }) {
 }
 
 /** Бюджет в запросе: английские площадки понимают «under $200», остальные —
- *  «до 2000 ₽». Число без ограничителя движок принимает за модель. */
-function budgetQueryPart(budget) {
-  const { min, max, symbol, region } = budget
+ *  «до 2000 ₽». Число без ограничителя движок принимает за модель.
+ *  Язык — по итоговому региону запроса, а не по валюте: «в Москве за 200
+ *  долларов» ищется русскими площадками, значит и «до 200 $». */
+function budgetQueryPart(budget, queryRegion) {
+  const { min, max, symbol } = budget
+  const region = queryRegion ?? budget.region
   const en = ['US', 'CA', 'UK'].includes(region)
   if (min !== null && max !== null) return en
     ? `from ${symbol}${min} to ${symbol}${max}`
