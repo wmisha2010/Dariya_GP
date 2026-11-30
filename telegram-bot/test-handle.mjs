@@ -2237,7 +2237,7 @@ console.log('\n── список треков: три кнопки, «Ещё»
       && sentAudio.slice(pickBefore)[0].audio === `audio-beach-${title23}`)
 }
 
-console.log('\n── список авторов: кнопка «Треки по номеру» ──')
+console.log('\n── список авторов: кнопка «Авторы по номеру» ──')
 {
   const musicChat = -1002565914866
   const musicThread = 821
@@ -2276,7 +2276,7 @@ console.log('\n── список авторов: кнопка «Треки п�
   check('авторы: одна кнопка выбора по номеру',
     authorButtons.length === 1
       && authorButtons[0]?.callback_data === 'ma:ask'
-      && authorButtons[0]?.text === '👤 Треки по номеру (1–3)')
+      && authorButtons[0]?.text === '👤 Авторы по номеру (1–3)')
   const authorsMessageId = 500 + before + 1
 
   const askBefore = sentMessages.length
@@ -2290,18 +2290,45 @@ console.log('\n── список авторов: кнопка «Треки п�
     /Напиши номер автора \(1–3\)/.test(sentMessages[askBefore] || '')
       && sentMarkups[askBefore]?.force_reply === true)
 
-  // Набранный номер идёт тем же путём, что и просто «3» после списка.
-  const pickBefore = sentAudio.length
+  // После списка авторов успел появиться более новый список треков:
+  // ответ на подсказку бота всё равно означает автора, а не трек.
+  db.settings.set('music_list:42', JSON.stringify({
+    kind: 'search', term: 'чужой', author: 'чужой', track_ids: [1, 2, 3],
+    total: 3, next_index: 4, message_id: 0, saved_at: Date.now() + 1000,
+  }))
+  const promptMessageId = 500 + askBefore + 1
+  const pickBefore = sentMessages.length
   await handleMessage({
     message_id: 4202,
     date: Math.floor(Date.now() / 1000),
     chat: { id: 42, type: 'private' },
     from: { id: 42, is_bot: false, first_name: 'Даниил' },
     text: '3',
+    reply_to_message: {
+      message_id: promptMessageId,
+      from: { id: 1, is_bot: true, first_name: 'Дария' },
+      text: sentMessages[askBefore],
+    },
   }, musicEnv, ctx)
-  check('авторы: номер 3 прислал трек третьего автора',
-    sentAudio.slice(pickBefore).length === 1
-      && sentAudio.slice(pickBefore)[0].audio === 'audio-7103-1')
+  const authorTracksText = sentMessages[pickBefore] || ''
+  check('авторы: номер 3 даёт именно список треков автора',
+    /Треки автора «[^»]*Бульба[^»]*»/.test(authorTracksText)
+      && /\n1\. /.test(authorTracksText))
+  check('авторы: у списка этого автора есть кнопки треков',
+    (sentMarkups[pickBefore]?.inline_keyboard?.[0] || [])[0]?.callback_data === 'ml:ask')
+
+  // Свежее теперь список треков автора — «1» выбирает уже трек из него.
+  const trackBefore = sentAudio.length
+  await handleMessage({
+    message_id: 4203,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 42, type: 'private' },
+    from: { id: 42, is_bot: false, first_name: 'Даниил' },
+    text: '1',
+  }, musicEnv, ctx)
+  check('треки автора: номер 1 прислал первый трек списка',
+    sentAudio.slice(trackBefore).length === 1
+      && sentAudio.slice(trackBefore)[0].audio === 'audio-7103-1')
 
   // Устаревшее сообщение: список уже другой, номер брать неоткуда.
   const staleBefore = sentMessages.length

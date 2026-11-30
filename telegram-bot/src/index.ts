@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.69 (brain v4.31) — кнопка выбора автора под /tracks'
+const VERSION = 'v0.6.70 (brain v4.31) — номер в списке авторов открывает его треки'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1673,11 +1673,11 @@ function musicListKeyboard(hasMore: boolean): unknown {
   return { inline_keyboard: [row] }
 }
 
-/** Кнопка под списком авторов. Здесь выбирают автора, а не песню,
- *  поэтому кнопка одна и называется иначе, чем у списка треков. */
+/** Кнопка под списком авторов. Здесь выбирают автора, а не песню: номер
+ *  открывает список его треков, поэтому и надпись про авторов. */
 function musicAuthorListKeyboard(count: number): unknown {
   return {
-    inline_keyboard: [[{ text: `👤 Треки по номеру (1–${count})`, callback_data: 'ma:ask' }]],
+    inline_keyboard: [[{ text: `👤 Авторы по номеру (1–${count})`, callback_data: 'ma:ask' }]],
   }
 }
 
@@ -2619,8 +2619,11 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         Boolean(authorListState?.message_id) && Number(msg.reply_to_message?.message_id) === Number(authorListState?.message_id)
         || /\n1\.[^\n]*—\s*\d+\s+трек/i.test(String(msg.reply_to_message?.text || ''))
       )
+      // Ответ на наш вопрос «Напиши номер автора» — точно про авторов, даже
+      // если после списка успел появиться более новый список треков.
+      const repliedToAuthorPrompt = /^Напиши номер автора/.test(String(msg.reply_to_message?.text || ''))
       const authorListFresh = Boolean(authorListState) && (
-        repliedToAuthorList || Date.now() - Number(authorListState?.saved_at || 0) < 10 * 60 * 1000
+        repliedToAuthorList || repliedToAuthorPrompt || Date.now() - Number(authorListState?.saved_at || 0) < 10 * 60 * 1000
       )
       const authorNum = authorListFresh ? parseMusicAuthorListPick(command) : null
       let authorPick: { name: string; userId: string; count: number } | null = null
@@ -2632,10 +2635,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         // Новее — значит актуальнее: трековый список мог остаться от прошлого раза.
         const trackList = await loadMusicListState(db, chatId)
         const authorNewer = !trackList || Number(authorListState?.saved_at || 0) >= Number(trackList.saved_at || 0)
-        if (authorNewer || !authorNum) {
+        if (authorNewer || !authorNum || repliedToAuthorPrompt) {
           const wantsStats = /сколько|скока/i.test(command)
           const wantsList = /список|покажи|показать|какие|что там|все|всех/i.test(command)
-          const kind = wantsStats ? 'stats' : wantsList ? 'list' : 'performer'
+          // Просто номер из списка авторов — это выбор автора: отдаём его
+          // треки списком с нумерацией, чтобы дальше выбрать трек по номеру.
+          // «Кинь 2» — явная просьба прислать, там остаётся выдача аудио.
+          const bareNumber = /^[№#]?\s*\d{1,3}$/.test(command.trim())
+          const kind = wantsStats ? 'stats' : (wantsList || bareNumber || repliedToAuthorPrompt) ? 'list' : 'performer'
           await handleMusicAuthorTracks(token, db, chatId, requestThread, authorPick.name, kind, env, isPrivate ? undefined : msg.message_id, authorPick.userId)
           stopTyping()
           return
