@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.88 (brain v4.46) — язык бюджета следует итоговому региону запроса; у ₼ нет выдуманного региона'
+const VERSION = 'v0.6.89 (brain v4.46) — авторы с одинаковым именем, но разными аккаунтами, не склеиваются'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1248,27 +1248,11 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
     // 4. Иначе оставляем отдельным автором — лучше, чем приписать чужое.
     entries.push({ name: group.name, count: group.count, userId: '' })
   }
-  // Аккаунты одного человека (одинаковое каноническое имя, например «Юлия» и
-  // «Yulia» — это один автор): суммируем их треки в одну строку.
-  const grouped: Array<{ name: string; count: number; userId: string }> = []
-  const byPerson = new Map<string, Array<{ name: string; count: number; userId: string }>>()
-  for (const entry of entries) {
-    const key = entry.userId ? musicAuthorPersonKey(byId.get(entry.userId)) : ''
-    if (!key) { grouped.push(entry); continue }
-    const list = byPerson.get(key)
-    if (list) list.push(entry)
-    else byPerson.set(key, [entry])
-  }
-  for (const list of byPerson.values()) {
-    if (list.length === 1) { grouped.push(list[0]); continue }
-    const ranked = [...list].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
-    const names = [...new Set(ranked.map((e) => e.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'))
-    grouped.push({
-      name: names.join(' + '),
-      count: ranked.reduce((sum, e) => sum + e.count, 0),
-      userId: ranked[0].userId,
-    })
-  }
+  // Аккаунты с разными user_id — разные люди, даже если имя совпадает
+  // («YurievnaJulia» и «yuliyasneg» — обе «Юлия», но это два автора).
+  // Склеиваем только записи без id, уже привязанные к профилю выше; отдельные
+  // аккаунты остаются отдельными строками.
+  const grouped: Array<{ name: string; count: number; userId: string }> = [...entries]
   const sorted = grouped.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
   return limit > 0 ? sorted.slice(0, limit) : sorted
 }

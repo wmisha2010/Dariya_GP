@@ -1989,11 +1989,14 @@ console.log('\n── handleMessage: точные счётчики авторо�
   // Треки удалённого аккаунта склеены с нынешним автором (DJ Froglet), а не
   // висят отдельной строкой «Deleted Account».
   check('/tracks: Deleted Account — не отдельный автор', !byName.has('Deleted Account') && byName.get('DJ Froglet') === 2)
-  const juliaMerged = parsed.find((a) => a.count === 4 && a.name.includes('@yuliyasneg') && a.name.includes('@YurievnaJulia'))
-  check('/tracks: аккаунты одной Юли склеены в одного автора — 4 трека',
-    Boolean(juliaMerged))
-  check('/tracks: отдельных строк «Юлия» и «Yulia -» больше нет',
-    !byName.has('Юлия') && !byName.has('Юлия (@YurievnaJulia)') && !byName.has('Yulia - (@yuliyasneg)'))
+  check('/tracks: Yulia - (@yuliyasneg) — отдельный автор, 1 трек',
+    byName.get('Yulia - (@yuliyasneg)') === 1)
+  check('/tracks: Юлия (@YurievnaJulia) — отдельный автор, 3 трека (uid + legacy)',
+    byName.get('Юлия (@YurievnaJulia)') === 3)
+  check('/tracks: аккаунты с одинаковым именем не склеены',
+    !parsed.some((a) => a.name.includes('@yuliyasneg') && a.name.includes('@YurievnaJulia')))
+  check('/tracks: отдельных строк «Юлия» и «YurievnaJulia» больше нет',
+    !byName.has('Юлия') && !byName.has('YurievnaJulia'))
   check('/tracks: legacy-ник «YurievnaJulia» привязан к профилю Юли', !byName.has('YurievnaJulia'))
   check('/tracks: August Septemberov — 1', byName.get('August Septemberov') === 1)
   check('/tracks: сумма счётчиков равна числу строк каталога',
