@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.92 (brain v4.46) — при неоднозначном имени просит выбрать автора, а не склеивает треки'
+const VERSION = 'v0.6.93 (brain v4.46) — выбор автора не подтягивает чужие аккаунты по совпадению имени'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1562,8 +1562,11 @@ function musicUploaderIds(rows: any[], term: string, participantIds: string[], a
   const ids = new Set<string>()
   if (authorUserId) ids.add(String(authorUserId))
   for (const id of participantIds) if (id) ids.add(String(id))
+  // Имя/ник в shared_by ищем только при поиске по имени (authorUserId пуст):
+  // для явно выбранного автора подтягивать чужие аккаунты по совпадению имени
+  // нельзя — «Юлия» не должна тянуть треки «Yulia -».
   const termKey = musicUploaderKey(term)
-  if (termKey) {
+  if (!authorUserId && termKey) {
     for (const track of Array.isArray(rows) ? rows : []) {
       const uid = String(track?.shared_by_user_id || '').trim()
       if (uid && musicUploaderNameMatches(track?.shared_by, [termKey])) ids.add(uid)
