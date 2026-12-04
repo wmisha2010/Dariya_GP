@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.91 (brain v4.46) — при выборе автора показываются только его треки, @YurievnaJulia и @yuliyasneg расклеены'
+const VERSION = 'v0.6.92 (brain v4.46) — при неоднозначном имени просит выбрать автора, а не склеивает треки'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1976,6 +1976,24 @@ async function handleMusicAuthorTracks(
   const catalogChats = await musicCatalogChatIds(db, chatId, env)
   const participants = await loadMusicParticipants(db, catalogChats)
   const ownerAlias = isOwnerMusicAlias(term, env)
+  // Если имя подошло нескольким разным людям (не один человек с двумя
+  // аккаунтами) — не склеиваем их треки в одну кучу, а просим выбрать автора
+  // из /tracks по номеру. Иначе «Юлия» покажет 25 треков двух разных людей.
+  if (!authorUserId) {
+    const matchedIds = matchingParticipantIds(participants, term)
+    const matchedProfiles = matchedIds.map((id) => participants.find((p: any) => String(p?.user_id ?? p?.userId ?? '') === id)).filter(Boolean)
+    const groups: any[][] = []
+    for (const p of matchedProfiles) {
+      const g = groups.find((cl) => cl.some((q: any) => musicSamePerson(q, p)))
+      if (g) g.push(p)
+      else groups.push([p])
+    }
+    if (groups.length > 1) {
+      const lines = groups.map((g, i) => `${i + 1}. ${g.map((p: any) => String(p?.display || p?.username || '').trim()).join(' + ')}`).join('\n')
+      await sendMessage(token, chatId, `Нашлось несколько разных авторов с именем «${term}»:\n${lines}\n\nВыбери номер из /tracks, чтобы показать треки одного автора.`, replyTo)
+      return true
+    }
+  }
   // Явно выбранный автор — только его аккаунты; иначе все, чьё имя подошло.
   const knownIds = musicAuthorAccountIds(participants, authorUserId ? [authorUserId] : matchingParticipantIds(participants, term))
   if (ownerAlias && env?.OWNER_USER_ID && !knownIds.includes(String(env.OWNER_USER_ID))) knownIds.unshift(String(env.OWNER_USER_ID))

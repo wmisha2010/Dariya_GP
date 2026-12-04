@@ -2012,11 +2012,11 @@ console.log('\n── handleMessage: точные счётчики авторо�
     reply_to_message: { message_id: botListId, from: { id: BOT_ID, is_bot: true }, text: out },
   }, env2, ctx)
   const askReply = sentMessages.slice(askBefore).join('\n')
-  check('/tracks: «покажи треки Юли» — те же 4 трека по обоим аккаунтам',
-    /Треки автора/.test(askReply) && /\(4\)/.test(askReply)
+  check('/tracks: «покажи треки Юли» — просит выбрать автора (разные люди)',
+    /Нашлось несколько разных авторов/.test(askReply)
     && askReply.includes('@yuliyasneg') && askReply.includes('@YurievnaJulia'))
-  check('/tracks: выдача по имени не теряет трек второго аккаунта',
-    /Осень/.test(askReply) || /Трек 6/.test(askReply))
+  check('/tracks: при неоднозначном имени треки не выдаются одной кучей',
+    !/Треки автора/.test(askReply))
 }
 
 console.log('\n── handleMessage: bilingual-склейка одного человека ──')
