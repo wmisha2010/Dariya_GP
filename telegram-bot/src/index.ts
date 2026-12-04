@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.90 (brain v4.46) — склейка авторов по сигналам (фамилия, ник, bilingual-корень), а не только по имени'
+const VERSION = 'v0.6.91 (brain v4.46) — при выборе автора показываются только его треки, @YurievnaJulia и @yuliyasneg расклеены'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1640,16 +1640,20 @@ function musicSamePerson(a: any, b: any): boolean {
 function musicAuthorAccountIds(participants: any[], seedIds: string[]): string[] {
   const list = Array.isArray(participants) ? participants : []
   const seeds = new Set((seedIds || []).map((v) => String(v || '').trim()).filter(Boolean))
-  const keys = new Set<string>()
-  for (const p of list) {
-    if (!seeds.has(String(p?.user_id ?? p?.userId ?? ''))) continue
-    const key = musicAuthorPersonKey(p)
-    if (key) keys.add(key)
-  }
-  if (!keys.size) return [...seeds]
+  if (!seeds.size) return []
   const ids = new Set(seeds)
+  // Склеиваем аккаунты только если musicSamePerson доказывает, что это один
+  // человек. Разные люди с одинаковым именем («YurievnaJulia» и «yuliyasneg»)
+  // не склеиваются — при выборе автора покажутся только его треки.
+  const seedProfiles = [...seeds].map((sid) => list.find((p: any) => String(p?.user_id ?? p?.userId ?? '') === sid)).filter(Boolean)
   for (const p of list) {
-    if (keys.has(musicAuthorPersonKey(p))) ids.add(String(p?.user_id ?? p?.userId ?? ''))
+    const pid = String(p?.user_id ?? p?.userId ?? '').trim()
+    if (!pid || seeds.has(pid)) continue
+    if (seedProfiles.some((sp: any) => musicSamePerson(sp, p))) ids.add(pid)
+  }
+  // Сиды, которых нет в participants (например, owner-alias), сохраняем как есть.
+  for (const sid of seeds) {
+    if (!list.some((p: any) => String(p?.user_id ?? p?.userId ?? '') === sid)) ids.add(sid)
   }
   ids.delete('')
   return [...ids]
