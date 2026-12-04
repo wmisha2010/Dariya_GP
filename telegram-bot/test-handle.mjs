@@ -2019,6 +2019,49 @@ console.log('\n── handleMessage: точные счётчики авторо�
     /Осень/.test(askReply) || /Трек 6/.test(askReply))
 }
 
+console.log('\n── handleMessage: bilingual-склейка одного человека ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  const participant = (userId, username, display, firstName = display) => db.participants.set(`${musicChat}:${userId}`, {
+    chat_id: String(musicChat), user_id: String(userId), username, first_name: firstName, last_name: '',
+    display, updated_at: Date.now(),
+  })
+  // Один человек, два аккаунта: латинское и кириллическое имя, общий корень ника.
+  participant('7201', 'yuliasinger', 'Yulia (@yuliasinger)', 'Yulia')
+  participant('7202', 'yuliasinger_ru', 'Юлия (@yuliasinger_ru)', 'Юлия')
+  const addTrack = (id, audio, uid, sharedBy) => db.tracks.push({
+    id, chat_id: String(musicChat), thread_id: String(musicThread),
+    file_id: audio, file_unique_id: `uniq-${audio}`, title: `Трек ${id}`, performer: '',
+    file_name: `${audio}.mp3`, caption: '', shared_by: sharedBy, shared_by_user_id: String(uid),
+    created_at: 7000 + id,
+  })
+  addTrack(1, 'audio-bi-1', '7201', 'Yulia - (@yuliasinger)')
+  addTrack(2, 'audio-bi-2', '7202', '[TG: Юлия (@yuliasinger_ru)]')
+
+  const env2 = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  const msg = (id) => ({
+    message_id: id, date: Math.floor(Date.now() / 1000),
+    chat: { id: musicChat, type: 'supergroup', is_forum: true },
+    from: { id: 501, is_bot: false, first_name: 'Вася' },
+    message_thread_id: 9000,
+    text: '/tracks',
+  })
+  const before = sentMessages.length
+  await handleMessage(msg(9251), env2, ctx)
+  const out = sentMessages.slice(before).join('\n')
+  const parsed = [...out.matchAll(/^\d+\.\s+(.+?)\s+—\s+(\d+)\s+трек(?:а|ов)?/gm)]
+    .map((m) => ({ name: m[1].trim(), count: Number(m[2]) }))
+  const byName = new Map(parsed.map((a) => [a.name, a.count]))
+  check('/tracks: bilingual-аккаунты склеены в одного автора — 2 трека',
+    parsed.some((a) => a.count === 2 && a.name.includes('@yuliasinger') && a.name.includes('@yuliasinger_ru')))
+  check('/tracks: отдельных строк по никам больше нет',
+    !byName.has('Yulia (@yuliasinger)') && !byName.has('Юлия (@yuliasinger_ru)'))
+  check('/tracks: сумма счётчиков равна числу строк каталога',
+    parsed.reduce((sum, a) => sum + a.count, 0) === db.tracks.length)
+}
+
 console.log('\n── handleMessage: /tracks не угадывает при неоднозначном имени ──')
 {
   const musicChat = -1002565914866

@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.89 (brain v4.46) — авторы с одинаковым именем, но разными аккаунтами, не склеиваются'
+const VERSION = 'v0.6.90 (brain v4.46) — склейка авторов по сигналам (фамилия, ник, bilingual-корень), а не только по имени'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -1248,11 +1248,38 @@ function topMusicAuthors(tracks: any[], participants: any[], limit = 0): Array<{
     // 4. Иначе оставляем отдельным автором — лучше, чем приписать чужое.
     entries.push({ name: group.name, count: group.count, userId: '' })
   }
-  // Аккаунты с разными user_id — разные люди, даже если имя совпадает
-  // («YurievnaJulia» и «yuliyasneg» — обе «Юлия», но это два автора).
-  // Склеиваем только записи без id, уже привязанные к профилю выше; отдельные
-  // аккаунты остаются отдельными строками.
-  const grouped: Array<{ name: string; count: number; userId: string }> = [...entries]
+  // Склеиваем аккаунты одного человека: только если musicSamePerson доказывает,
+  // что это один человек. Разные люди с одинаковым именем остаются раздельно.
+  // Pairwise-слияние: entries с uid проверяем попарно через профили.
+  const merged = new Set<number>()
+  const grouped: Array<{ name: string; count: number; userId: string }> = []
+  for (let i = 0; i < entries.length; i++) {
+    if (merged.has(i)) continue
+    const cluster: number[] = [i]
+    for (let j = i + 1; j < entries.length; j++) {
+      if (merged.has(j)) continue
+      const a = entries[i].userId ? byId.get(entries[i].userId) : null
+      const b = entries[j].userId ? byId.get(entries[j].userId) : null
+      // Записи без uid уже привязаны к профилю выше (или отдельные) —
+      // не склеиваем их с чужими аккаунтами автоматически.
+      if (a && b && musicSamePerson(a, b)) {
+        cluster.push(j)
+        merged.add(j)
+      }
+    }
+    merged.add(i)
+    if (cluster.length === 1) {
+      grouped.push(entries[cluster[0]])
+      continue
+    }
+    const ranked = cluster.map((idx) => entries[idx]).sort((x, y) => y.count - x.count || x.name.localeCompare(y.name, 'ru'))
+    const names = [...new Set(ranked.map((e) => e.name).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'ru'))
+    grouped.push({
+      name: names.join(' + '),
+      count: ranked.reduce((sum, e) => sum + e.count, 0),
+      userId: ranked[0].userId,
+    })
+  }
   const sorted = grouped.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
   return limit > 0 ? sorted.slice(0, limit) : sorted
 }
@@ -1566,6 +1593,47 @@ function musicTracksByUploader(rows: any[], term: string, ids: string[], partici
 /** Каноническое имя человека по профилю — для склейки его аккаунтов. */
 function musicAuthorPersonKey(profile: any): string {
   return musicUploaderKey(profile?.first_name || profile?.display || '')
+}
+
+/** Длина общего префикса двух строк (нижний регистр). */
+function musicCommonPrefixLength(a: string, b: string): number {
+  const x = String(a || '').toLowerCase()
+  const y = String(b || '').toLowerCase()
+  let i = 0
+  while (i < x.length && i < y.length && x[i] === y[i]) i++
+  return i
+}
+
+/** Два аккаунта — один человек? Склеиваем только при сильном сигнале,
+ *  иначе разные люди с одинаковым именем остаются раздельными. */
+function musicSamePerson(a: any, b: any): boolean {
+  const keyA = musicUploaderKey(a?.first_name || a?.display || '')
+  const keyB = musicUploaderKey(b?.first_name || b?.display || '')
+  if (!keyA || keyA !== keyB) return false
+  // Фамилия совпадает — сильный сигнал.
+  const lastA = musicUploaderKey(a?.last_name || '')
+  const lastB = musicUploaderKey(b?.last_name || '')
+  if (lastA && lastA === lastB) return true
+  // Подтверждённое имя совпадает.
+  const confA = String(a?.confirmed || '').trim().toLowerCase()
+  const confB = String(b?.confirmed || '').trim().toLowerCase()
+  if (confA && confA === confB) return true
+  const uA = String(a?.username || '').toLowerCase().replace(/^@/, '')
+  const uB = String(b?.username || '').toLowerCase().replace(/^@/, '')
+  // Явная привязка: один ник — подстрока другого или встречается в display.
+  if (uA && uB && (uA.includes(uB) || uB.includes(uA))) return true
+  const dispA = String(a?.display || '').toLowerCase()
+  const dispB = String(b?.display || '').toLowerCase()
+  if (uA && dispB.includes(`@${uA}`)) return true
+  if (uB && dispA.includes(`@${uB}`)) return true
+  // Bilingual: имена в разных скриптах и ники имеют общий корень (>= 4).
+  const aHasLatin = /[a-z]/.test(keyA)
+  const aHasCyr = /[а-яё]/.test(keyA)
+  const bHasLatin = /[a-z]/.test(keyB)
+  const bHasCyr = /[а-яё]/.test(keyB)
+  const scriptsDiffer = (aHasLatin !== bHasLatin) || (aHasCyr !== bHasCyr)
+  if (scriptsDiffer && uA && uB && musicCommonPrefixLength(uA, uB) >= 4) return true
+  return false
 }
 
 /** Все аккаунты одного автора: профили с тем же каноническим именем. */
