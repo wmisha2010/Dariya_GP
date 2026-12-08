@@ -3765,7 +3765,11 @@ export async function workersAiImage(prompt, opts = {}) {
     const r = await Promise.race([
       // v0.3.38b: схема биндинга больше не принимает num_steps/max_sequence_length
       // («5006: Additional or unevaluated properties not allowed») — только prompt
-      ai.run('@cf/black-forest-labs/flux-1-schnell', { prompt: String(prompt || '').slice(0, 900) }),
+      // flux-1-schnell кормится через CLIP/T5; длинный промпт (>~250 символов)
+      // отвергается биндингом или даёт мусор — режем до безопасной длины.
+      // Полный промпт всё равно уходит в Pollinations (там длинные ок),
+      // а flux работает запасным стабильным художником без ключей.
+      ai.run('@cf/black-forest-labs/flux-1-schnell', { prompt: String(prompt || '').slice(0, 250) }),
       new Promise((_, rej) => setTimeout(() => rej(new Error('flux >20с')), 20000)),
     ])
     const b64 = typeof r === 'string' ? r : (r?.image || '')
