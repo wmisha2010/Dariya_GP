@@ -3726,10 +3726,10 @@ export async function geminiImage(prompt, opts = {}) {
 /** Pollinations.ai — бесплатный генератор без ключей. Промпт можно по-русски
  *  (бэкенд сам переводит), flux → turbo как запасной. Возвращает webp? —
  *  пропускаем (Telegram sendPhoto хочет jpeg/png), идём к следующей модели. */
-const POLLINATIONS_MODELS = ['flux', 'turbo', 'gptimage']
+const POLLINATIONS_MODELS = ['gptimage', 'flux', 'sdxl', 'turbo']
 
 export async function pollinationsImage(prompt, opts = {}) {
-  const deadline = Date.now() + (opts.paintTimeoutMs || 22000)
+  const deadline = Date.now() + (opts.paintTimeoutMs || 28000)
   const tried = []
   for (const model of POLLINATIONS_MODELS) {
     if (Date.now() > deadline) break

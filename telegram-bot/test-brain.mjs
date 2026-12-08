@@ -2019,7 +2019,7 @@ console.log('── generateImage: художники без ключей ──
       return { ok: false, status: 400, text: async () => '{"error":{"message":"API key not valid"}}', arrayBuffer: async () => new ArrayBuffer(0) }
     }
     const r1 = await generateImage('кот в берете', { geminiKey: 'протухший' })
-    check('Gemini 400 → pollinations рисует (jpeg 1024px)', !!r1.image && r1.image.model === 'pollinations-flux' && r1.image.mime === 'image/jpeg' && String(r1.image.b64).length > 100)
+    check('Gemini 400 → pollinations рисует (jpeg 1024px)', !!r1.image && r1.image.model === 'pollinations-gptimage' && r1.image.mime === 'image/jpeg' && String(r1.image.b64).length > 100)
     // pollinations тоже умер → flux из биндинга спасает
     globalThis.fetch = async (url) => (String(url).includes('pollinations')
       ? { ok: false, status: 500, arrayBuffer: async () => new ArrayBuffer(0), headers: { get: () => null }, text: async () => '' }
@@ -2037,7 +2037,7 @@ console.log('── generateImage: художники без ключей ──
       return { ok: false, status: 400, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) }
     }
     const r3 = await generateImage('кот', { geminiKey: 'x', aiBinding: aiFlux })
-    check('pollinations вернул webp → пропустили и взяли flux', !!r3.image && r3.image.model === 'flux-1-schnell' && webpCalls === 3)
+    check('pollinations вернул webp → пропустили и взяли flux', !!r3.image && r3.image.model === 'flux-1-schnell' && webpCalls === 4)
     // ничего не работает → честная ошибка со списком попыток
     const r4 = await generateImage('кот', { geminiKey: 'x' })
     // tried-элементы дополнены суффиксами («HTTP 400», «mime ... — мимо») — сравниваем как подстроку
