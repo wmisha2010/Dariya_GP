@@ -20,6 +20,9 @@ import {
   mentionsBotName,
   weatherIntentCity,
   weatherCityReply,
+  isTimerRequest,
+  resolveTimezone,
+  newYearCountdownText,
   purchaseSearchSeed,
   threadSearchSeed,
   subscriptionBrandQuery,
@@ -173,7 +176,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.99 (brain v4.52) — ответы не обрываются: max_tokens 1536/2048 вместо 1024/1600'
+const VERSION = 'v0.7.00 (brain v4.53) — таймер до Нового года по часовому поясу пользователя'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -192,6 +195,8 @@ const memoryFactsFallback = new Map<string, string[]>()
 const weatherCityCache = new Map<string, string>()
 /** Ожидание ответа на вопрос «В каком городе смотреть погоду?» (in-memory, живёт минуты) — по пользователю */
 const weatherAskPending = new Map<string, number>()
+const timerAskPending = new Map<string, number>()
+const timerCityCache = new Map<string, string>()
 /** Названия топиков форума: chatId:threadId → имя (кэш поверх D1) */
 const forumTopicNames = new Map<string, string>()
 const HISTORY_MAX_TURNS = 8
@@ -282,6 +287,35 @@ async function saveWeatherCity(chatId: number, userId: number, city: string, env
     await db.prepare("DELETE FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'weather'").bind(String(chatId), String(userId)).run()
     await db.prepare('INSERT INTO ChatMemory (chatId, userId, content, source, createdAt) VALUES (?,?,?,?,?)').bind(String(chatId), String(userId), `__weather_city__:${c}`, 'weather', new Date().toISOString()).run()
   } catch (e) { console.error('saveWeatherCity error', e) }
+}
+
+async function loadTimerCity(chatId: number, userId: number, env: Env): Promise<string | null> {
+  const scope = `${chatId}:${userId}`
+  if (timerCityCache.has(scope)) return timerCityCache.get(scope)!
+  const db = await ensureSchema(env)
+  if (!db) return null
+  try {
+    let res = await db.prepare("SELECT content FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'timer' ORDER BY id DESC LIMIT 1").bind(String(chatId), String(userId)).all()
+    let raw = res?.results?.[0]?.content
+    if (raw) {
+      const city = String(raw).replace(/^__timer_city__:/, '').trim()
+      if (city) { timerCityCache.set(scope, city); return city }
+    }
+  } catch (e) { console.error('loadTimerCity error', e) }
+  return null
+}
+
+async function saveTimerCity(chatId: number, userId: number, city: string, env: Env): Promise<void> {
+  const c = String(city || '').trim().slice(0, 60)
+  if (!c) return
+  const scope = `${chatId}:${userId}`
+  timerCityCache.set(scope, c)
+  const db = await ensureSchema(env)
+  if (!db) return
+  try {
+    await db.prepare("DELETE FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'timer'").bind(String(chatId), String(userId)).run()
+    await db.prepare('INSERT INTO ChatMemory (chatId, userId, content, source, createdAt) VALUES (?,?,?,?,?)').bind(String(chatId), String(userId), `__timer_city__:${c}`, 'timer', new Date().toISOString()).run()
+  } catch (e) { console.error('saveTimerCity error', e) }
 }
 
 /** Постоянная страна для ценовых запросов пользователя (D1, переживает деплой). */
@@ -2911,6 +2945,24 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }
   }
 
+  // Ответ на вопрос «В каком городе/стране ты?» для таймера: запоминаем город
+  // и сразу показываем отсчёт.
+  const timerScope = `${chatId}:${userId}`
+  const timerPending = timerAskPending.get(timerScope)
+  if (timerPending && Date.now() - timerPending < 5 * 60 * 1000) {
+    const city = weatherCityReply(command) || command.trim()
+    if (city && resolveTimezone(city)) {
+      await saveTimerCity(chatId, userId, city, env)
+      timerAskPending.delete(timerScope)
+      const tz = resolveTimezone(city)!
+      const reply = newYearCountdownText(tz, city)
+      if (!(await maybeVoiceReply(reply))) await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+      await appendMessage(chatId, userId, 'user', command, env)
+      await appendMessage(chatId, userId, 'assistant', reply, env)
+      return
+    }
+  }
+
   // Подтверждённое имя закрепляем за (chat_id, user_id): даже тёзки в одной
   // группе остаются разными людьми, а имя из профиля не считается подтверждённым.
   const confirmedNow = confirmedNameFromText(command)
@@ -3024,6 +3076,24 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       ? `Не вышло нарисовать 😅 Попробовала: ${tried.join('; ')}.${r?.lastError ? ' Последняя ошибка: ' + r.lastError : ''}`
       : NO_PAINT[Math.floor(Math.random() * NO_PAINT.length)]
     if (!(await maybeVoiceReply(paintReply))) await sendMessageStopped(token, chatId, paintReply, isPrivate ? undefined : msg.message_id)
+    return
+  }
+
+  // Таймер до Нового года по часовому поясу пользователя.
+  if (!isMedia && isTimerRequest(command)) {
+    const storedCity = await loadTimerCity(chatId, userId, env)
+    if (storedCity && resolveTimezone(storedCity)) {
+      const tz = resolveTimezone(storedCity)!
+      const reply = newYearCountdownText(tz, storedCity)
+      if (!(await maybeVoiceReply(reply))) await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+      await appendMessage(chatId, userId, 'user', userStoredText, env)
+      await appendMessage(chatId, userId, 'assistant', reply, env)
+      return
+    }
+    const ask = 'В каком городе или стране ты? Скажи — посчитаю таймер по твоему времени 😏'
+    timerAskPending.set(timerScope, Date.now())
+    if (!(await maybeVoiceReply(ask))) await sendMessageStopped(token, chatId, ask, isPrivate ? undefined : msg.message_id)
+    await appendMessage(chatId, userId, 'assistant', ask, env)
     return
   }
 

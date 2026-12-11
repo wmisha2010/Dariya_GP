@@ -7214,3 +7214,117 @@ export function isBotDirectedHostility(text, opts = {}) {
   }
   return isBareInsultAtBot(t, opts)
 }
+
+
+// ── Таймер до Нового года по часовому поясу пользователя ──────────────────
+export function isTimerRequest(text) {
+  const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
+  return /таймер|обратн(?:ый|ого)\s*отсч[её]т|сколько\s+(?:до|осталось)\s+до\s+нового\s+года|до\s+нового\s+года|новый\s+год.*таймер/i.test(t)
+}
+
+const CITY_TIMEZONE = {
+  'москва': 'Europe/Moscow', 'питер': 'Europe/Moscow', 'спб': 'Europe/Moscow',
+  'санкт-петербург': 'Europe/Moscow', 'новосибирск': 'Asia/Novosibirsk',
+  'екатеринбург': 'Asia/Yekaterinburg', 'казань': 'Europe/Moscow',
+  'нижний новгород': 'Europe/Moscow', 'челябинск': 'Asia/Yekaterinburg',
+  'самара': 'Europe/Samara', 'омск': 'Asia/Omsk', 'ростов-на-дону': 'Europe/Moscow',
+  'уфа': 'Asia/Yekaterinburg', 'красноярск': 'Asia/Krasnoyarsk',
+  'пермь': 'Asia/Yekaterinburg', 'воронеж': 'Europe/Moscow', 'волгоград': 'Europe/Volgograd',
+  'краснодар': 'Europe/Moscow', 'саратов': 'Europe/Saratov', 'тюмень': 'Asia/Yekaterinburg',
+  'тольятти': 'Europe/Samara', 'ижевск': 'Asia/Yekaterinburg', 'барнаул': 'Asia/Barnaul',
+  'иркутск': 'Asia/Irkutsk', 'хабаровск': 'Asia/Khabarovsk', 'владивосток': 'Asia/Vladivostok',
+  'якутск': 'Asia/Yakutsk', 'магадан': 'Asia/Magadan', 'камчатка': 'Asia/Kamchatka',
+  'сочи': 'Europe/Moscow', 'астрахань': 'Europe/Astrakhan', 'ульяновск': 'Europe/Ulyanovsk',
+  'калининград': 'Europe/Kaliningrad', 'томск': 'Asia/Tomsk', 'кемерово': 'Asia/Novokuznetsk',
+  'новокузнецк': 'Asia/Novokuznetsk', 'чебоксары': 'Europe/Moscow', 'ставрополь': 'Europe/Moscow',
+  'махачкала': 'Europe/Moscow', 'симферополь': 'Europe/Simferopol', 'севастополь': 'Europe/Simferopol',
+  'алматы': 'Asia/Almaty', 'астана': 'Asia/Almaty', 'нур-султан': 'Asia/Almaty',
+  'караганда': 'Asia/Almaty', 'шымкент': 'Asia/Almaty', 'актобе': 'Asia/Aqtobe',
+  'павлодар': 'Asia/Almaty', 'усть-каменогорск': 'Asia/Almaty',
+  'минск': 'Europe/Minsk', 'киев': 'Europe/Kiev', 'одесса': 'Europe/Kiev',
+  'харьков': 'Europe/Kiev', 'львов': 'Europe/Kiev', 'днепр': 'Europe/Kiev',
+  'баку': 'Asia/Baku', 'ереван': 'Asia/Yerevan', 'тбилиси': 'Asia/Tbilisi',
+  'ташкент': 'Asia/Tashkent', 'самарканд': 'Asia/Tashkent', 'бухара': 'Asia/Tashkent',
+  'бишкек': 'Asia/Bishkek', 'душанбе': 'Asia/Dushanbe', 'ашхабад': 'Asia/Ashgabat',
+  'кишинёв': 'Europe/Chisinau', 'кишинев': 'Europe/Chisinau',
+  'лондон': 'Europe/London', 'берлин': 'Europe/Berlin', 'париж': 'Europe/Paris',
+  'рим': 'Europe/Rome', 'мадрид': 'Europe/Madrid', 'варшава': 'Europe/Warsaw',
+  'прага': 'Europe/Prague', 'вена': 'Europe/Vienna', 'амстердам': 'Europe/Amsterdam',
+  'брюссель': 'Europe/Brussels', 'стокгольм': 'Europe/Stockholm', 'осло': 'Europe/Oslo',
+  'хельсинки': 'Europe/Helsinki', 'копенгаген': 'Europe/Copenhagen', 'афины': 'Europe/Athens',
+  'истанбул': 'Europe/Istanbul', 'анкара': 'Europe/Istanbul', 'дубай': 'Asia/Dubai',
+  'абу-даби': 'Asia/Dubai', 'тель-авив': 'Asia/Jerusalem', 'иерусалим': 'Asia/Jerusalem',
+  'токио': 'Asia/Tokyo', 'пекин': 'Asia/Shanghai', 'шанхай': 'Asia/Shanghai',
+  'гонконг': 'Asia/Hong_Kong', 'сингапур': 'Asia/Singapore', 'сеул': 'Asia/Seoul',
+  'бангкок': 'Asia/Bangkok', 'нью-йорк': 'America/New_York', 'вашингтон': 'America/New_York',
+  'лос-анджелес': 'America/Los_Angeles', 'чикаго': 'America/Chicago',
+  'торонто': 'America/Toronto', 'вancouver': 'America/Vancouver', 'ванкувер': 'America/Vancouver',
+  'сан-франциско': 'America/Los_Angeles', 'майами': 'America/New_York',
+  'сидней': 'Australia/Sydney', 'мелбурн': 'Australia/Melbourne',
+  'каир': 'Africa/Cairo', 'йоханнесбург': 'Africa/Johannesburg',
+}
+
+const COUNTRY_TIMEZONE = {
+  'россия': 'Europe/Moscow', 'казахстан': 'Asia/Almaty', 'украина': 'Europe/Kiev',
+  'беларусь': 'Europe/Minsk', 'белоруссия': 'Europe/Minsk', 'узбекистан': 'Asia/Tashkent',
+  'азербайджан': 'Asia/Baku', 'армения': 'Asia/Yerevan', 'грузия': 'Asia/Tbilisi',
+  'киргизия': 'Asia/Bishkek', 'кыргызстан': 'Asia/Bishkek', 'таджикистан': 'Asia/Dushanbe',
+  'туркменистан': 'Asia/Ashgabat', 'молдова': 'Europe/Chisinau',
+  'германия': 'Europe/Berlin', 'франция': 'Europe/Paris', 'великобритания': 'Europe/London',
+  'англия': 'Europe/London', 'сша': 'America/New_York', 'америка': 'America/New_York',
+  'япония': 'Asia/Tokyo', 'китай': 'Asia/Shanghai', 'турция': 'Europe/Istanbul',
+  'израиль': 'Asia/Jerusalem', 'оаэ': 'Asia/Dubai', 'эмираты': 'Asia/Dubai',
+  'австралия': 'Australia/Sydney', 'египет': 'Africa/Cairo', 'италия': 'Europe/Rome',
+  'испания': 'Europe/Madrid', 'польша': 'Europe/Warsaw', 'чехия': 'Europe/Prague',
+  'австрия': 'Europe/Vienna', 'нидерланды': 'Europe/Amsterdam', 'швеция': 'Europe/Stockholm',
+  'норвегия': 'Europe/Oslo', 'финляндия': 'Europe/Helsinki', 'дания': 'Europe/Copenhagen',
+  'греция': 'Europe/Athens', 'канада': 'America/Toronto', 'бразилия': 'America/Sao_Paulo',
+  'индия': 'Asia/Kolkata', 'тайланд': 'Asia/Bangkok', 'корея': 'Asia/Seoul',
+  'южная корея': 'Asia/Seoul',
+}
+
+export function resolveTimezone(city) {
+  const c = String(city || '').toLowerCase().replace(/ё/g, 'е').trim()
+  if (!c) return null
+  if (CITY_TIMEZONE[c]) return CITY_TIMEZONE[c]
+  if (COUNTRY_TIMEZONE[c]) return COUNTRY_TIMEZONE[c]
+  // «в москве» / «город москва»
+  const stripped = c.replace(/^(?:в|во|на|город)\s+/i, '').trim()
+  if (stripped !== c && (CITY_TIMEZONE[stripped] || COUNTRY_TIMEZONE[stripped]))
+    return CITY_TIMEZONE[stripped] || COUNTRY_TIMEZONE[stripped]
+  return null
+}
+
+function tzOffsetMs(tz, ms) {
+  try {
+    const local = new Date(new Date(ms).toLocaleString('en-US', { timeZone: tz }))
+    return local.getTime() - ms
+  } catch (e) {
+    return 0
+  }
+}
+
+export function newYearCountdown(tz) {
+  const now = Date.now()
+  const offset = tzOffsetMs(tz, now)
+  const nowLocal = new Date(now + offset)
+  const year = nowLocal.getUTCFullYear()
+  let targetYear = year
+  const jan1This = Date.UTC(targetYear, 0, 1, 0, 0, 0) - offset
+  if (now >= jan1This) targetYear = year + 1
+  const targetUtc = Date.UTC(targetYear, 0, 1, 0, 0, 0) - offset
+  const diff = targetUtc - now
+  if (diff <= 0) return { days: 0, hours: 0, minutes: 0, seconds: 0, done: true, targetYear }
+  const days = Math.floor(diff / 86400000)
+  const hours = Math.floor((diff % 86400000) / 3600000)
+  const minutes = Math.floor((diff % 3600000) / 60000)
+  const seconds = Math.floor((diff % 60000) / 1000)
+  return { days, hours, minutes, seconds, done: false, targetYear }
+}
+
+export function newYearCountdownText(tz, city) {
+  const c = newYearCountdown(tz)
+  const place = city ? ` (${city})` : ''
+  if (c.done) return `С Новым ${c.targetYear} годом!${place} 🎄`
+  return `🎄 До Нового года${place}: ${c.days} дн ${c.hours} ч ${c.minutes} мин ${c.seconds} сек`
+}
