@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.98 (brain v4.51) — мозг: длинные запросы не молчат — gemini-3-8-flash первым, таймауты 12 с, контекст обрезан до 4000 символов, бюджет 25 с, фолбэк по контексту'
+const VERSION = 'v0.6.99 (brain v4.52) — ответы не обрываются: max_tokens 1536/2048 вместо 1024/1600'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'

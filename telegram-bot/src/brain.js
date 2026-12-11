@@ -3470,10 +3470,10 @@ export function captionFitsTelegram(text, limit = TG_CAPTION_LIMIT) {
 }
 
 /** Лимит выходных токенов модели: разбор одной истории длиннее обзорной сводки */
-export const DETAIL_MAX_TOKENS = 1600
+export const DETAIL_MAX_TOKENS = 2048
 
 export function replyMaxTokens(detail) {
-  return detail ? DETAIL_MAX_TOKENS : 1024
+  return detail ? DETAIL_MAX_TOKENS : 1536
 }
 
 /** Экранирование под parse_mode: HTML — иначе Telegram ругается на < и & */

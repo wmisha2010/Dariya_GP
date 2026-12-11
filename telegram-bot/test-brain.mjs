@@ -3041,8 +3041,8 @@ console.log('\n── Telegram: формат и разбивка ──')
   check('strip: в цитате ** остаются', stripBoldMarkers('[В ответ на сообщение от Ира: "**цитата**"]') === '[В ответ на сообщение от Ира: "**цитата**"]')
   check('caption: 1024 влезает', captionFitsTelegram('а'.repeat(1024)))
   check('caption: 1025 не влезает', !captionFitsTelegram('а'.repeat(1025)))
-  check('tokens: обычный ответ 1024', replyMaxTokens(false) === 1024)
-  check('tokens: разбор 1600', replyMaxTokens(true) === DETAIL_MAX_TOKENS && DETAIL_MAX_TOKENS === 1600)
+  check('tokens: обычный ответ 1536', replyMaxTokens(false) === 1536)
+  check('tokens: разбор 2048', replyMaxTokens(true) === DETAIL_MAX_TOKENS && DETAIL_MAX_TOKENS === 2048)
   check('split html: куски влезают', splitTelegramHtml('**жирный** '.repeat(60), 200).every((c) => c.length <= 200))
 }
 
