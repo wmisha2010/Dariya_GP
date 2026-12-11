@@ -2263,7 +2263,7 @@ export function normalizeIncomingMessage(msg, botId) {
   const quotedAttachmentMarker = attachmentMarker(quotedAttachmentType)
   const quotedContextText = quotedText || quotedAttachmentMarker
   const replyToBot = Boolean(botId) && Number(replyToMessage?.from?.id) === Number(botId)
-  const hasBotMention = /(?:^|\s)@daria_wm_bot(?:\s|$)/i.test(originalText || caption)
+  const hasBotMention = /@daria_wm_bot\b/i.test(originalText || caption)
   // Имя может стоять где угодно: «Дашулька, привет», «ты как, Дашенька?», «спасибо, Даш».
   const directNameAddress = mentionsBotName(originalText || caption)
   const isAddressedToBot = Boolean(replyToBot || hasBotMention || directNameAddress)
