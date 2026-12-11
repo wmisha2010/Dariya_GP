@@ -1769,7 +1769,7 @@ console.log('── askLLM: Coarena — главный мозг (v0.3.16) ──
   globalThis.fetch = async (url) => {
     if (String(url).includes('coarena')) {
       coarenaCalls++
-      return new Response('{"error":{"code":429,"message":"daily limit"}}', { status: 429 })
+      return new Response('{"error":{"code":500,"message":"server error"}}', { status: 500 })
     }
     return new Response(
       JSON.stringify({ choices: [{ message: { content: 'Запаска' } }] }),

@@ -173,7 +173,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.6.95 (brain v4.48) — рисование: flux не падает на длинных промптах (обрезка до 250 символов под лимит CLIP), стабильная отдача картинки'
+const VERSION = 'v0.6.97 (brain v4.50) — мозг: Coarena не глушится на 3 мин при 429 (rate limit) — только при реальных сбоях; cooldown 60 с'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'

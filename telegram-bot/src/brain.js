@@ -6605,7 +6605,7 @@ export const COARENA_CHAIN = ['gemini-3-8-flash', 'gpt-6-luna']
 // запасные провайдеры (состояние живёт в изоляте воркера, защита best effort).
 const coarenaBreaker = { fails: 0, skipUntil: 0 }
 const COARENA_BREAKER_AFTER = 2
-const COARENA_BREAKER_COOLDOWN_MS = 3 * 60 * 1000
+const COARENA_BREAKER_COOLDOWN_MS = 60 * 1000
 
 /** Сброс предохранителя Coarena — для тестов (test-brain.mjs). */
 export function resetCoarenaBreaker() {
@@ -6717,6 +6717,7 @@ export async function askLLM(history, opts = {}) {
   const coarenaKey = opts.coarenaKey || ''
   if (coarenaKey && Date.now() >= coarenaBreaker.skipUntil) {
     const models = [...new Set([opts.coarenaModel || 'deepseek-v4-1-flash-1017', ...COARENA_CHAIN])]
+    let rateLimited = false
     for (const model of models) {
       if (timeLeft() < 2000) break
       try {
@@ -6735,8 +6736,9 @@ export async function askLLM(history, opts = {}) {
             // 2–4 абзаца + ссылки + «💡 От себя:» не влезали и обрывались
             max_tokens: maxTokens,
           }),
-          // 20 с на модель, но не больше остатка общего бюджета
-          signal: timeoutFor(20000),
+          // 8 с на модель: primary (DeepSeek) бывает медленным, но не должен
+          // съедать весь бюджет — запасные (Gemini/OpenRouter) должны успеть.
+          signal: timeoutFor(8000),
         })
         if (res.ok) {
           const data = await res.json()
@@ -6753,6 +6755,7 @@ export async function askLLM(history, opts = {}) {
           const err = await res.text().catch(() => '')
           opts.debug?.push({ brain: 'coarena', model, ok: false, why: `HTTP ${res.status}` })
           console.error(`[coarena] ${model}: HTTP ${res.status} ${err.slice(0, 200)}`)
+          if (res.status === 429) rateLimited = true
         }
       } catch (e) {
         opts.debug?.push({ brain: 'coarena', model, ok: false, why: 'сеть/таймаут' })
@@ -6762,8 +6765,10 @@ export async function askLLM(history, opts = {}) {
     // Дошли до конца цикла — ни одна модель не ответила, учитываем провал.
     // Фото — исключение (v0.3.24): модели арены могут просто не уметь vision,
     // это не значит, что текстовый мозг умер, — «автомат» не включаем.
-    if (!opts.photo) coarenaBreaker.fails += 1
-    if (coarenaBreaker.fails >= COARENA_BREAKER_AFTER) {
+    // 429 (rate limit) — транзиентный, не глушим арену на cooldown: следующий
+    // запрос всё равно попробует снова.
+    if (!opts.photo && !rateLimited) coarenaBreaker.fails += 1
+    if (!rateLimited && coarenaBreaker.fails >= COARENA_BREAKER_AFTER) {
       console.error(
         `[coarena] ${COARENA_BREAKER_AFTER} провала подряд — ${COARENA_BREAKER_COOLDOWN_MS / 1000} с отвечаем через запасных`,
       )
@@ -6807,8 +6812,9 @@ export async function askLLM(history, opts = {}) {
               // с 500 токенами ответ мог обрезаться до пустоты
               generationConfig: { temperature: 0.9, maxOutputTokens: 2048 },
             }),
-            // 20 с на модель, но не больше остатка общего бюджета
-            signal: timeoutFor(20000),
+            // 10 с на модель — Gemini flash обычно отвечает за ~1 с, но держим
+            // запас; не позволяем одной модели съесть весь бюджет.
+            signal: timeoutFor(10000),
           },
         )
         if (res.ok) {
