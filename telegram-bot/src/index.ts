@@ -176,7 +176,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.00 (brain v4.53) — таймер до Нового года по часовому поясу пользователя'
+const VERSION = 'v0.7.01 (brain v4.54) — команда /timer (и /timer Город)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -3081,16 +3081,26 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   // Таймер до Нового года по часовому поясу пользователя.
   if (!isMedia && isTimerRequest(command)) {
+    let inlineCity = weatherCityReply(command)
+    if (!inlineCity || !resolveTimezone(inlineCity)) {
+      for (const w of String(command || '').split(/\s+/)) {
+        const cand = w.replace(/^\/+/, '').trim()
+        if (resolveTimezone(cand)) { inlineCity = cand; break }
+      }
+    }
     const storedCity = await loadTimerCity(chatId, userId, env)
-    if (storedCity && resolveTimezone(storedCity)) {
-      const tz = resolveTimezone(storedCity)!
-      const reply = newYearCountdownText(tz, storedCity)
+    const city = (inlineCity && resolveTimezone(inlineCity)) ? inlineCity
+      : (storedCity && resolveTimezone(storedCity)) ? storedCity : ''
+    if (city && resolveTimezone(city)) {
+      if (city !== storedCity) await saveTimerCity(chatId, userId, city, env)
+      const tz = resolveTimezone(city)!
+      const reply = newYearCountdownText(tz, city)
       if (!(await maybeVoiceReply(reply))) await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
       await appendMessage(chatId, userId, 'user', userStoredText, env)
       await appendMessage(chatId, userId, 'assistant', reply, env)
       return
     }
-    const ask = 'В каком городе или стране ты? Скажи — посчитаю таймер по твоему времени 😏'
+    const ask = 'В каком городе или стране ты? Скажи — посчитаю таймер по твоему времени 😏 (или /timer Москва)'
     timerAskPending.set(timerScope, Date.now())
     if (!(await maybeVoiceReply(ask))) await sendMessageStopped(token, chatId, ask, isPrivate ? undefined : msg.message_id)
     await appendMessage(chatId, userId, 'assistant', ask, env)

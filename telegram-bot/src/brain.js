@@ -7219,6 +7219,7 @@ export function isBotDirectedHostility(text, opts = {}) {
 // ── Таймер до Нового года по часовому поясу пользователя ──────────────────
 export function isTimerRequest(text) {
   const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
+  if (/^\/?timer\b/.test(t)) return true
   return /таймер|обратн(?:ый|ого)\s*отсч[её]т|сколько\s+(?:до|осталось)\s+до\s+нового\s+года|до\s+нового\s+года|новый\s+год.*таймер/i.test(t)
 }
 
