@@ -6736,9 +6736,9 @@ export async function askLLM(history, opts = {}) {
             // 2–4 абзаца + ссылки + «💡 От себя:» не влезали и обрывались
             max_tokens: maxTokens,
           }),
-          // 8 с на модель: primary (DeepSeek) бывает медленным, но не должен
-          // съедать весь бюджет — запасные (Gemini/OpenRouter) должны успеть.
-          signal: timeoutFor(8000),
+          // 12 с на модель: бесплатные модели Coarena медленные на длинных
+          // промптах; 8 с не хватало — все три таймаутили и мозг молчал.
+          signal: timeoutFor(12000),
         })
         if (res.ok) {
           const data = await res.json()
@@ -6812,9 +6812,9 @@ export async function askLLM(history, opts = {}) {
               // с 500 токенами ответ мог обрезаться до пустоты
               generationConfig: { temperature: 0.9, maxOutputTokens: 2048 },
             }),
-            // 10 с на модель — Gemini flash обычно отвечает за ~1 с, но держим
+            // 12 с на модель — Gemini flash обычно отвечает за ~1 с, но держим
             // запас; не позволяем одной модели съесть весь бюджет.
-            signal: timeoutFor(10000),
+            signal: timeoutFor(12000),
           },
         )
         if (res.ok) {
