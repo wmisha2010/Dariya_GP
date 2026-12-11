@@ -176,7 +176,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.01 (brain v4.54) — команда /timer (и /timer Город)'
+const VERSION = 'v0.7.02 (brain v4.55) — /timer в меню команд'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -689,6 +689,7 @@ async function ensureBotCommands(token: string): Promise<void> {
     { command: 'help', description: 'Что умеет Дария' },
     { command: 'reset', description: 'Очистить мой контекст в этом чате' },
     { command: 'new', description: 'Новая тема (очистить контекст)' },
+    { command: 'timer', description: 'Таймер до Нового года' },
   ]
   const privateMusicCommands = [
     { command: 'music', description: 'Шпаргалка по музыкальному каталогу' },
@@ -3769,6 +3770,7 @@ async function handleBotCommands(env: Env): Promise<Response> {
     { command: 'help', description: 'Что умеет Дария' },
     { command: 'reset', description: 'Очистить мой контекст в этом чате' },
     { command: 'new', description: 'Новая тема (очистить контекст)' },
+    { command: 'timer', description: 'Таймер до Нового года' },
   ]
   const privateMusicCommands = [
     { command: 'music', description: 'Шпаргалка по музыкальному каталогу' },
