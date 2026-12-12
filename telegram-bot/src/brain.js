@@ -7243,9 +7243,16 @@ export function isBotDirectedHostility(text, opts = {}) {
 
 // ── Таймер до Нового года по часовому поясу пользователя ──────────────────
 export function isTimerRequest(text) {
-  const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
+  const t = String(text || '').toLowerCase().replace(/ё/g, 'е').trim()
   if (/^\/?timer\b/.test(t)) return true
-  return /таймер|обратн(?:ый|ого)\s*отсч[её]т|сколько\s+(?:до|осталось)\s+до\s+нового\s+года|до\s+нового\s+года|новый\s+год.*таймер/i.test(t)
+  // Запрос таймера: явные слова или короткая фраза-команда.
+  if (/таймер|обратн(?:ый|ого)\s*отсч[её]т/i.test(t)) return true
+  if (/сколько\s+(?:до|осталось|времени|дней|часов)/i.test(t) && /нов(?:ый|ого)\s+год/i.test(t)) return true
+  if (/когда\s+.*нов(?:ый|ого)\s+год/i.test(t)) return true
+  if (/нов(?:ый|ого)\s+год.*таймер/i.test(t)) return true
+  // Короткая фраза целиком: «до нового года», «новый год».
+  if (/^(?:до\s+)?нов(?:ый|ого)\s+год[а]?[!?.\s]*$/i.test(t)) return true
+  return false
 }
 
 const CITY_TIMEZONE = {
