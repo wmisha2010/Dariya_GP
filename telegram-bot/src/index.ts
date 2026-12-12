@@ -176,7 +176,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.03 (brain v4.56) — /timer@daria_wm_bot работает в группах'
+const VERSION = 'v0.7.04 (brain v4.57) — фолбэк на Workers AI, бот не молчит'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2994,6 +2994,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         openrouterModel: env.OPENROUTER_MODEL || '',
         geminiKey: env.GEMINI_API_KEY || '',
         geminiBaseUrl: env.GEMINI_BASE_URL || '',
+        aiBinding: env.AI,
         geminiModel: env.GEMINI_MODEL || '',
         webContext: '',
         memory: qFacts,
@@ -3374,7 +3375,6 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         firecrawlBaseUrl: env.FIRECRAWL_BASE_URL || '',
         braveBaseUrl: env.BRAVE_BASE_URL || '',
         serperBaseUrl: env.SERPER_BASE_URL || '',
-        aiBinding: env.AI,
         ctx,
         fallbackQuery,
         brandQuery,
@@ -3589,6 +3589,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     openrouterModel: env.OPENROUTER_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
+    aiBinding: env.AI,
     geminiModel: env.GEMINI_MODEL || '',
     webContext,
     // Отговорку про «точных цифр нет» второй раз в треде не повторяем
@@ -3928,6 +3929,7 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
     openrouterModel: env.OPENROUTER_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
+    aiBinding: env.AI,
     geminiModel: env.GEMINI_MODEL || '',
     creatorQuestion,
     tz: env.TIMEZONE || 'Europe/Moscow',
@@ -4265,6 +4267,7 @@ async function handleVisionTest(url: URL, env: Env): Promise<Response> {
       openrouterModel: env.OPENROUTER_MODEL || '',
       geminiKey: env.GEMINI_API_KEY || '',
       geminiBaseUrl: env.GEMINI_BASE_URL || '',
+      aiBinding: env.AI,
       geminiModel: env.GEMINI_MODEL || '',
       photo: { b64: TEST_PNG_B64, mime: 'image/png' },
       debug: attempts,
@@ -4289,11 +4292,11 @@ async function handleVoiceTest(url: URL, env: Env): Promise<Response> {
   const attempts: any[] = []
   const t0 = Date.now()
   const r = await transcribeAudio(TEST_VOICE_B64, 'audio/ogg', {
-    aiBinding: env.AI,
     coarenaKey: env.COARENA_API_KEY || '',
     openrouterKey: env.OPENROUTER_API_KEY || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
+    aiBinding: env.AI,
     geminiModel: env.GEMINI_MODEL || '',
     debug: attempts,
   })
@@ -4541,6 +4544,7 @@ async function handleLlmTest(url: URL, env: Env): Promise<Response> {
         openrouterModel: env.OPENROUTER_MODEL || '',
         geminiKey,
         geminiBaseUrl: env.GEMINI_BASE_URL || '',
+        aiBinding: env.AI,
         geminiModel: env.GEMINI_MODEL || '',
         tz: env.TIMEZONE || 'Europe/Moscow',
       },
