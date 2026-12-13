@@ -6895,47 +6895,6 @@ export async function askLLM(history, opts = {}) {
     }
   }
 
-  // UnoRouter — ещё один запасной мозг (бесплатные модели с суффиксом :free,
-  // ~1 запрос/мин на модель). OpenAI-совместимый: POST /v1/chat/completions.
-  // По умолчанию mercury-3:free (Inception): 100% доступность, ~74% успешность.
-  const unorouterKey = opts.unorouterKey || ''
-  if (unorouterKey && timeLeft() > 2000) {
-    const model = opts.unorouterModel || 'mercury-3:free'
-    try {
-      const res = await fetch('https://api.unorouter.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${unorouterKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          messages: [{ role: 'system', content: system }, ...withImageParts(history, opts.photo)],
-          temperature: 0.9,
-          max_tokens: maxTokens,
-        }),
-        signal: timeoutFor(20000),
-      })
-      if (res.ok) {
-        const data = await res.json()
-        const raw = data?.choices?.[0]?.message?.content?.trim()
-        const text = stripToolCallMarkup(raw)
-        if (text) {
-          opts.debug?.push({ brain: 'unorouter', model: data?.model || model, ok: true })
-          return text
-        }
-        opts.debug?.push({ brain: 'unorouter', model, ok: false, why: 'пустой ответ' })
-      } else {
-        const err = await res.text().catch(() => '')
-        opts.debug?.push({ brain: 'unorouter', model, ok: false, why: `HTTP ${res.status}` })
-        console.error(`[unorouter] ${model}: HTTP ${res.status} ${err.slice(0, 200)}`)
-      }
-    } catch (e) {
-      opts.debug?.push({ brain: 'unorouter', model, ok: false, why: 'сеть/таймаут' })
-      console.error(`[unorouter] ${model}: ${e?.message || e}`)
-    }
-  }
-
   // Workers AI — последний фолбэк (без ключей, на биндинге env.AI): если все
   // внешние мозги упали, отвечаем локальной моделью, чтобы бот не молчал.
   const aiBinding = opts.aiBinding
