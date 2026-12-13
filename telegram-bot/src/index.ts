@@ -148,6 +148,8 @@ export interface Env {
   COARENA_MODEL?: string
   OPENROUTER_API_KEY?: string
   OPENROUTER_MODEL?: string
+  UNOROUTER_API_KEY?: string
+  UNOROUTER_MODEL?: string
   GEMINI_API_KEY?: string
   GEMINI_BASE_URL?: string
   GEMINI_MODEL?: string
@@ -176,7 +178,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.05 (brain v4.58) — таймер не срабатывает на упоминания'
+const VERSION = 'v0.7.06 (brain v4.59) — запасной мозг UnoRouter (mercury-3:free)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2371,6 +2373,8 @@ function sttOptions(env: Env) {
     aiBinding: env.AI,
     coarenaKey: env.COARENA_API_KEY || '',
     openrouterKey: env.OPENROUTER_API_KEY || '',
+    unorouterKey: env.UNOROUTER_API_KEY || '',
+    unorouterModel: env.UNOROUTER_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     geminiModel: env.GEMINI_MODEL || '',
@@ -2991,6 +2995,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         coarenaKey: env.COARENA_API_KEY || '',
         coarenaModel: env.COARENA_MODEL || '',
         openrouterKey: env.OPENROUTER_API_KEY || '',
+     unorouterKey: env.UNOROUTER_API_KEY || '',
+     unorouterModel: env.UNOROUTER_MODEL || '',
         openrouterModel: env.OPENROUTER_MODEL || '',
         geminiKey: env.GEMINI_API_KEY || '',
         geminiBaseUrl: env.GEMINI_BASE_URL || '',
@@ -3586,6 +3592,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     coarenaKey: env.COARENA_API_KEY || '',
     coarenaModel: env.COARENA_MODEL || '',
     openrouterKey: env.OPENROUTER_API_KEY || '',
+    unorouterKey: env.UNOROUTER_API_KEY || '',
+    unorouterModel: env.UNOROUTER_MODEL || '',
     openrouterModel: env.OPENROUTER_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
@@ -3831,6 +3839,7 @@ async function handleStatus(env: Env): Promise<Response> {
     const backups: string[] = []
     if (env.GEMINI_API_KEY) backups.push(/^sk-/.test(env.GEMINI_API_KEY) ? 'Gemini-мост' : 'Gemini')
     if (env.OPENROUTER_API_KEY) backups.push('OpenRouter')
+    if (env.UNOROUTER_API_KEY) backups.push('UnoRouter')
     brainLine =
       `<p>Мозг: подключён ✅ <small>(Coarena — главный: ${env.COARENA_MODEL || 'gemini-3-8-flash'}` +
       `${backups.length ? ' + запасные: ' + backups.join(', ') : ''})</small></p>`
@@ -3926,6 +3935,8 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
     coarenaKey: env.COARENA_API_KEY || '',
     coarenaModel: env.COARENA_MODEL || '',
     openrouterKey: env.OPENROUTER_API_KEY || '',
+    unorouterKey: env.UNOROUTER_API_KEY || '',
+    unorouterModel: env.UNOROUTER_MODEL || '',
     openrouterModel: env.OPENROUTER_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
@@ -4264,6 +4275,8 @@ async function handleVisionTest(url: URL, env: Env): Promise<Response> {
       coarenaKey: env.COARENA_API_KEY || '',
       coarenaModel: env.COARENA_MODEL || '',
       openrouterKey: env.OPENROUTER_API_KEY || '',
+     unorouterKey: env.UNOROUTER_API_KEY || '',
+     unorouterModel: env.UNOROUTER_MODEL || '',
       openrouterModel: env.OPENROUTER_MODEL || '',
       geminiKey: env.GEMINI_API_KEY || '',
       geminiBaseUrl: env.GEMINI_BASE_URL || '',
@@ -4294,6 +4307,8 @@ async function handleVoiceTest(url: URL, env: Env): Promise<Response> {
   const r = await transcribeAudio(TEST_VOICE_B64, 'audio/ogg', {
     coarenaKey: env.COARENA_API_KEY || '',
     openrouterKey: env.OPENROUTER_API_KEY || '',
+    unorouterKey: env.UNOROUTER_API_KEY || '',
+    unorouterModel: env.UNOROUTER_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     aiBinding: env.AI,
@@ -4541,6 +4556,8 @@ async function handleLlmTest(url: URL, env: Env): Promise<Response> {
         coarenaKey: env.COARENA_API_KEY || '',
         coarenaModel: env.COARENA_MODEL || '',
         openrouterKey: env.OPENROUTER_API_KEY || '',
+     unorouterKey: env.UNOROUTER_API_KEY || '',
+     unorouterModel: env.UNOROUTER_MODEL || '',
         openrouterModel: env.OPENROUTER_MODEL || '',
         geminiKey,
         geminiBaseUrl: env.GEMINI_BASE_URL || '',
