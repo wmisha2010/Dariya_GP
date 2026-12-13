@@ -6654,6 +6654,9 @@ export function withImageParts(messages, photo) {
 
 export async function askLLM(history, opts = {}) {
   const openrouterKey = opts.openrouterKey || ''
+  const seekKey = opts.seekKey || ''
+  const seekBaseUrl = (opts.seekBaseUrl || 'https://100milionseek.top/v1').replace(/\/+$/, '')
+  const seekModel = opts.seekModel || 'deepseek-v4.1-flash-free'
   const geminiKey = opts.geminiKey || ''
   const primary = opts.openrouterModel || OPENROUTER_CHAIN[0]
   const webContext = opts.webContext || ''
@@ -6892,6 +6895,43 @@ export async function askLLM(history, opts = {}) {
     } catch (e) {
       opts.debug?.push({ brain: 'openrouter', model: '', ok: false, why: 'сеть/таймаут/разбор' })
       console.error(`[openrouter] ${e?.message || e}`)
+    }
+  }
+
+  // 100milionseek — запасной мозг (OpenAI-совместимый, deepseek и др.).
+  if (seekKey && timeLeft() > 2000) {
+    try {
+      const res = await fetch(`${seekBaseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${seekKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: seekModel,
+          messages: [{ role: 'system', content: system }, ...withImageParts(history, opts.photo)],
+          temperature: 0.9,
+          max_tokens: maxTokens,
+        }),
+        signal: timeoutFor(25000),
+      })
+      if (res.ok) {
+        const data = await res.json()
+        const raw = data?.choices?.[0]?.message?.content?.trim()
+        const text = stripToolCallMarkup(raw)
+        if (text) {
+          opts.debug?.push({ brain: 'seek', model: data?.model || seekModel, ok: true })
+          return text
+        }
+        opts.debug?.push({ brain: 'seek', model: seekModel, ok: false, why: 'пустой ответ' })
+      } else {
+        const err = await res.text().catch(() => '')
+        opts.debug?.push({ brain: 'seek', model: seekModel, ok: false, why: `HTTP ${res.status}` })
+        console.error(`[seek] ${seekModel}: HTTP ${res.status} ${err.slice(0, 200)}`)
+      }
+    } catch (e) {
+      opts.debug?.push({ brain: 'seek', model: seekModel, ok: false, why: 'сеть/таймаут' })
+      console.error(`[seek] ${seekModel}: ${e?.message || e}`)
     }
   }
 
