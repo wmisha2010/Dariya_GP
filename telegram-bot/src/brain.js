@@ -6898,6 +6898,56 @@ export async function askLLM(history, opts = {}) {
     }
   }
 
+  // TokenHarbor — запасной мозг (OpenAI-совместимый, бесплатные модели:
+  // DeepSeek V4.1 Flash, MiMo V2.6 Flash). Бесплатная квота rolling 7 дней,
+  // лимиты 60 запросов/мин на аккаунт — для группы из 20 человек хватает.
+  const tokenharborKey = opts.tokenharborKey || ''
+  const tokenharborBaseUrl = (opts.tokenharborBaseUrl || 'https://tokenharbor.ai/v1').replace(/\/+$/, '')
+  const tokenharborModels = [...new Set([
+    opts.tokenharborModel || 'deepseek-v4.1-flash:free',
+    'deepseek-v4.1-flash:free',
+    'mimo-v2.6-flash:free',
+    'th-rudder',
+  ])]
+  if (tokenharborKey && timeLeft() > 2000) {
+    for (const model of tokenharborModels) {
+      if (timeLeft() < 2000) break
+      try {
+        const res = await fetch(`${tokenharborBaseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokenharborKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'system', content: system }, ...withImageParts(history, opts.photo)],
+            temperature: 0.9,
+            max_tokens: maxTokens,
+          }),
+          signal: timeoutFor(20000),
+        })
+        if (res.ok) {
+          const data = await res.json()
+          const raw = data?.choices?.[0]?.message?.content?.trim()
+          const text = stripToolCallMarkup(raw)
+          if (text) {
+            opts.debug?.push({ brain: 'tokenharbor', model: data?.model || model, ok: true })
+            return text
+          }
+          opts.debug?.push({ brain: 'tokenharbor', model, ok: false, why: 'пустой ответ' })
+        } else {
+          const err = await res.text().catch(() => '')
+          opts.debug?.push({ brain: 'tokenharbor', model, ok: false, why: `HTTP ${res.status}` })
+          console.error(`[tokenharbor] ${model}: HTTP ${res.status} ${err.slice(0, 200)}`)
+        }
+      } catch (e) {
+        opts.debug?.push({ brain: 'tokenharbor', model, ok: false, why: 'сеть/таймаут' })
+        console.error(`[tokenharbor] ${model}: ${e?.message || e}`)
+      }
+    }
+  }
+
   // 100milionseek — запасной мозг (OpenAI-совместимый, deepseek и др.).
   if (seekKey && timeLeft() > 2000) {
     try {
@@ -6913,7 +6963,7 @@ export async function askLLM(history, opts = {}) {
           temperature: 0.9,
           max_tokens: maxTokens,
         }),
-        signal: timeoutFor(25000),
+        signal: timeoutFor(8000),
       })
       if (res.ok) {
         const data = await res.json()
