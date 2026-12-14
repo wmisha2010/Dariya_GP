@@ -186,7 +186,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.14 (brain v4.65) — ответ на вопросы про дни рождения'
+const VERSION = 'v0.7.15 (brain v4.65) — дни рождения в личке для участников группы'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2401,6 +2401,17 @@ function isBirthdayQuestion(text: string): boolean {
   return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|кто\s+(?:следующ|скоро|был|отмечал|именин)/i.test(t)
 }
 
+async function isGroupMember(token: string, chatId: string | number, userId: number): Promise<boolean> {
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/getChatMember?chat_id=${encodeURIComponent(String(chatId))}&user_id=${userId}`)
+    const j: any = await r.json()
+    const status = String(j?.result?.status || '')
+    return ['creator', 'administrator', 'member', 'restricted'].includes(status)
+  } catch {
+    return false
+  }
+}
+
 async function loadBirthdays(db: any, chatId: number | string): Promise<any[]> {
   if (!db) return []
   try {
@@ -3008,8 +3019,18 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   // 0) Вопросы про дни рождения — отдаём список из базы
   if (isBirthdayQuestion(command)) {
+    let targetChatId: string | number = chatId
+    if (isPrivate) {
+      const groupChatId = env.MUSIC_CHAT_ID || '-1002565914866'
+      const ok = await isGroupMember(token, groupChatId, userId)
+      if (!ok) {
+        await sendMessage(token, chatId, 'Список дней рождения доступен только участникам группы.', undefined)
+        return
+      }
+      targetChatId = groupChatId
+    }
     const bdb = await ensureSchema(env)
-    const brows = await loadBirthdays(bdb, chatId)
+    const brows = await loadBirthdays(bdb, targetChatId)
     if (!brows.length) {
       await sendMessage(token, chatId, 'Список дней рождения пока пуст.', isPrivate ? undefined : msg.message_id)
       return
