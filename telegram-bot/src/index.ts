@@ -179,13 +179,14 @@ export interface Env {
   SERPER_BASE_URL?: string
   MUSIC_CHAT_ID?: string
   MUSIC_THREAD_ID?: string
+  BIRTHDAY_THREAD_ID?: string
   OWNER_USER_ID?: string
   OWNER_USERNAME?: string
 }
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.12 (brain v4.65) — порядок и таймауты запасных мозгов'
+const VERSION = 'v0.7.13 (brain v4.65) — авто-поздравления с ДР по расписанию'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -222,7 +223,8 @@ CREATE TABLE IF NOT EXISTS bot_settings ("key" TEXT PRIMARY KEY, "value" TEXT NO
 CREATE TABLE IF NOT EXISTS forum_topics ("chat_id" TEXT NOT NULL, "thread_id" TEXT NOT NULL, "name" TEXT NOT NULL, "updated_at" INTEGER NOT NULL, PRIMARY KEY(chat_id, thread_id));
 CREATE TABLE IF NOT EXISTS chat_participants ("chat_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "username" TEXT NOT NULL DEFAULT '', "first_name" TEXT NOT NULL DEFAULT '', "last_name" TEXT NOT NULL DEFAULT '', "display" TEXT NOT NULL DEFAULT '', "updated_at" INTEGER NOT NULL, PRIMARY KEY(chat_id, user_id));
 CREATE INDEX IF NOT EXISTS chat_participants_chat_idx ON chat_participants(chat_id);
-CREATE TABLE IF NOT EXISTS news_snapshots ("chat_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "message_id" INTEGER NOT NULL, "created_at" INTEGER NOT NULL, "content" TEXT NOT NULL, PRIMARY KEY(chat_id, user_id, message_id));`
+CREATE TABLE IF NOT EXISTS news_snapshots ("chat_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "message_id" INTEGER NOT NULL, "created_at" INTEGER NOT NULL, "content" TEXT NOT NULL, PRIMARY KEY(chat_id, user_id, message_id));
+CREATE TABLE IF NOT EXISTS birthdays ("chat_id" TEXT NOT NULL, "username" TEXT NOT NULL, "name" TEXT NOT NULL DEFAULT '', "month" INTEGER NOT NULL, "day" INTEGER NOT NULL, "sent_year" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, username));`
 
 async function migrateSchema(db: any): Promise<void> {
   for (const sql of [
@@ -4768,6 +4770,47 @@ export async function handleWebhook(request: Request, env: Env, ctx: ExecutionCo
   return new Response('ok')
 }
 
+async function handleBirthdayCron(env: Env): Promise<void> {
+  const db = await ensureSchema(env)
+  if (!db) return
+  const token = env.TELEGRAM_BOT_TOKEN || ''
+  if (!token) return
+  const now = new Date()
+  const msk = new Date(now.getTime() + 3 * 60 * 60 * 1000)
+  const month = msk.getUTCMonth() + 1
+  const day = msk.getUTCDate()
+  const year = msk.getUTCFullYear()
+  let rows: any[] = []
+  try {
+    const r = await db.prepare('SELECT chat_id, username, name FROM birthdays WHERE month = ? AND day = ? AND sent_year != ?').bind(month, day, year).all()
+    rows = r?.results || []
+  } catch (e) {
+    console.error('birthday select failed', e)
+    return
+  }
+  const threadId = Number(env.BIRTHDAY_THREAD_ID || '37888') || undefined
+  for (const row of rows) {
+    const chatId = String(row.chat_id)
+    const username = String(row.username || '').trim()
+    const name = String(row.name || '').trim()
+    const mention = username.startsWith('@') ? username : (username ? '@' + username : '')
+    const who = mention ? `${mention}${name ? ` (${name})` : ''}` : name
+    const text = `🎂 Сегодня день рождения у ${who}! Поздравляю! Желаю здоровья, счастья, удачи и исполнения желаний. С днём рождения! 🎉`
+    try {
+      const payload: any = { chat_id: chatId, text }
+      if (threadId) payload.message_thread_id = threadId
+      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      await db.prepare('UPDATE birthdays SET sent_year = ? WHERE chat_id = ? AND username = ?').bind(year, chatId, username).run()
+    } catch (e) {
+      console.error('birthday send failed', e)
+    }
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url)
@@ -4785,5 +4828,8 @@ export default {
     if (url.pathname === '/tts-test' && request.method === 'GET') return handleTtsTest(url, env)
     if (url.pathname === '/telegram-webhook' && request.method === 'POST') return handleWebhook(request, env, ctx)
     return new Response('not found', { status: 404 })
+  },
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(handleBirthdayCron(env))
   },
 }
