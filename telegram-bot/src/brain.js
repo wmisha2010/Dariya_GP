@@ -6988,25 +6988,49 @@ export async function askLLM(history, opts = {}) {
   // Workers AI — последний фолбэк (без ключей, на биндинге env.AI): если все
   // внешние мозги упали, отвечаем локальной моделью, чтобы бот не молчал.
   const aiBinding = opts.aiBinding
-  if (aiBinding?.run && !opts.photo && timeLeft() > 2000) {
-    try {
-      const r = await Promise.race([
-        aiBinding.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
-          messages: [{ role: 'system', content: system }, ...history.map((m) => ({ role: m.role, content: m.content }))],
-          max_tokens: Math.min(maxTokens, 1024),
-        }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('workers-ai >15с')), 15000)),
-      ])
-      const raw = typeof r === 'string' ? r : String(r?.response || '')
-      const text = stripToolCallMarkup(raw.trim())
-      if (text) {
-        opts.debug?.push({ brain: 'workers-ai', model: 'llama-3.3-70b', ok: true })
-        return text
+  if (aiBinding?.run && timeLeft() > 2000) {
+    // Фото: vision-модель Workers AI.
+    if (opts.photo?.b64) {
+      try {
+        const bytes = Uint8Array.from(atob(String(opts.photo.b64)), (c) => c.charCodeAt(0))
+        const r = await Promise.race([
+          aiBinding.run('@cf/meta/llama-3.2-11b-vision-instruct', {
+            image: [...bytes],
+            prompt: `${system}\n\nВопрос пользователя: ${history.map((m) => m.content).join('\n')}`,
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('workers-ai vision >15с')), 15000)),
+        ])
+        const raw = typeof r === 'string' ? r : String(r?.response || r?.description || '')
+        const text = stripToolCallMarkup(raw.trim())
+        if (text) {
+          opts.debug?.push({ brain: 'workers-ai', model: 'llama-3.2-11b-vision', ok: true })
+          return text
+        }
+        opts.debug?.push({ brain: 'workers-ai', model: 'llama-3.2-11b-vision', ok: false, why: 'пустой ответ' })
+      } catch (e) {
+        opts.debug?.push({ brain: 'workers-ai', ok: false, why: 'сеть/таймаут' })
+        console.error(`[workers-ai vision] ${e?.message || e}`)
       }
-      opts.debug?.push({ brain: 'workers-ai', model: 'llama-3.3-70b', ok: false, why: 'пустой ответ' })
-    } catch (e) {
-      opts.debug?.push({ brain: 'workers-ai', ok: false, why: 'сеть/таймаут' })
-      console.error(`[workers-ai] ${e?.message || e}`)
+    } else if (timeLeft() > 2000) {
+      try {
+        const r = await Promise.race([
+          aiBinding.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
+            messages: [{ role: 'system', content: system }, ...history.map((m) => ({ role: m.role, content: m.content }))],
+            max_tokens: Math.min(maxTokens, 1024),
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('workers-ai >15с')), 15000)),
+        ])
+        const raw = typeof r === 'string' ? r : String(r?.response || '')
+        const text = stripToolCallMarkup(raw.trim())
+        if (text) {
+          opts.debug?.push({ brain: 'workers-ai', model: 'llama-3.3-70b', ok: true })
+          return text
+        }
+        opts.debug?.push({ brain: 'workers-ai', model: 'llama-3.3-70b', ok: false, why: 'пустой ответ' })
+      } catch (e) {
+        opts.debug?.push({ brain: 'workers-ai', ok: false, why: 'сеть/таймаут' })
+        console.error(`[workers-ai] ${e?.message || e}`)
+      }
     }
   }
 
