@@ -186,7 +186,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.13 (brain v4.65) — авто-поздравления с ДР по расписанию'
+const VERSION = 'v0.7.14 (brain v4.65) — ответ на вопросы про дни рождения'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2396,6 +2396,21 @@ function sttOptions(env: Env) {
 
 // ── Обработка апдейта ────────────────────────────────────────────────────
 
+function isBirthdayQuestion(text: string): boolean {
+  const t = String(text || '').toLowerCase()
+  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|кто\s+(?:следующ|скоро|был|отмечал|именин)/i.test(t)
+}
+
+async function loadBirthdays(db: any, chatId: number | string): Promise<any[]> {
+  if (!db) return []
+  try {
+    const r = await db.prepare('SELECT username, name, month, day FROM birthdays WHERE chat_id = ?').bind(String(chatId)).all()
+    return r?.results || []
+  } catch {
+    return []
+  }
+}
+
 type MessageDeps = { search?: typeof webSearch }
 
 /** Обработчик одного сообщения. deps.search — точка подмены для тестов;
@@ -2990,6 +3005,40 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   const tz = env.TIMEZONE || 'Europe/Moscow'
   const webAppUrl = env.WEB_APP_URL || DEFAULT_WEB_APP_URL
+
+  // 0) Вопросы про дни рождения — отдаём список из базы
+  if (isBirthdayQuestion(command)) {
+    const bdb = await ensureSchema(env)
+    const brows = await loadBirthdays(bdb, chatId)
+    if (!brows.length) {
+      await sendMessage(token, chatId, 'Список дней рождения пока пуст.', isPrivate ? undefined : msg.message_id)
+      return
+    }
+    const now = new Date()
+    const msk = new Date(now.getTime() + 3 * 60 * 60 * 1000)
+    const todayMonth = msk.getUTCMonth() + 1
+    const todayDay = msk.getUTCDate()
+    const todayYear = msk.getUTCFullYear()
+    const todayUTC = Date.UTC(todayYear, todayMonth - 1, todayDay)
+    const items = brows.map((r: any) => {
+      const m = Number(r.month)
+      const d = Number(r.day)
+      let next = new Date(Date.UTC(todayYear, m - 1, d))
+      if (next.getTime() < todayUTC) next = new Date(Date.UTC(todayYear + 1, m - 1, d))
+      const diff = Math.round((next.getTime() - todayUTC) / 86400000)
+      const username = String(r.username || '').trim()
+      const name = String(r.name || '').trim()
+      const mention = username ? (username.startsWith('@') ? username : '@' + username) : ''
+      const who = mention ? `${mention}${name ? ` (${name})` : ''}` : name
+      const dateStr = `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}`
+      const when = diff === 0 ? 'сегодня' : diff === 1 ? 'завтра' : `через ${diff} дн.`
+      return { who, dateStr, diff, when }
+    }).sort((a: any, b: any) => a.diff - b.diff)
+    const lines = items.map((x: any) => `${x.dateStr} — ${x.who} (${x.when})`)
+    const reply = `🎂 Дни рождения:\n${lines.join('\n')}`
+    await sendMessage(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+    return
+  }
 
   // 1) Быстрые ответы без ИИ
   const quick = resolveCommand(command, { tz, webAppUrl })
