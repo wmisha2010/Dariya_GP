@@ -65,6 +65,9 @@ globalThis.fetch = async (url, init = {}) => {
     if (u.includes('/getChatMember')) {
       let payload = {}
       try { payload = JSON.parse(String(init.body || '{}')) } catch { payload = {} }
+      if (!payload.user_id) {
+        try { payload = Object.fromEntries(new URL(u).searchParams.entries()) } catch { payload = {} }
+      }
       const configured = chatMemberStatuses.get(String(payload.user_id))
       chatMemberCalls.push({ chat_id: String(payload.chat_id), user_id: String(payload.user_id) })
       if (configured === 'error') return json({ ok: false, description: 'Bad Request: chat not found' })
@@ -2497,6 +2500,71 @@ console.log('\n── webhook: подписка сама включает callba
   check('webhook: подписка включает callback_query', Boolean(sync?.allowed_updates?.includes('callback_query')))
   check('webhook: подписка сохраняет message', Boolean(sync?.allowed_updates?.includes('message')))
   check('webhook: адрес и секрет на месте', sync?.url === 'https://daria-bot.example/telegram-webhook' && sync?.secret_token === secret)
+}
+
+console.log('\n── handleMessage: дни рождения ──')
+{
+  const groupChat = -1002565914866
+  const db = {
+    exec: async () => ({}),
+    prepare(sql) {
+      const q = String(sql)
+      return {
+        bind(...args) {
+          return {
+            async run() { return { success: true, meta: { changes: 1 } } },
+            async all() {
+              if (/SELECT username, name, month, day FROM birthdays WHERE chat_id = \?/i.test(q)) {
+                return { results: [
+                  { username: '@Ramiroww', name: 'Костя', month: 12, day: 14 },
+                  { username: '@SPK_410', name: 'Сергей', month: 1, day: 13 },
+                ] }
+              }
+              return { results: [] }
+            },
+          }
+        },
+      }
+    },
+  }
+  const groupEnv = { ...env, DB: db, MUSIC_CHAT_ID: String(groupChat), MUSIC_THREAD_ID: '821', BIRTHDAY_THREAD_ID: '37888' }
+  const beforeGroup = sentMessages.length
+  await handleMessage({
+    message_id: 9101,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: groupChat, type: 'supergroup', is_forum: true },
+    from: { id: 501, is_bot: false, first_name: 'Вася' },
+    text: 'Дария, у кого скоро день рождения?',
+  }, groupEnv, ctx)
+  const groupReply = sentMessages.slice(beforeGroup).join('\n')
+  check('ДР: в группе ответ содержит список', /Дни рождения/.test(groupReply))
+  check('ДР: в группе есть Костя', /Костя/.test(groupReply))
+  check('ДР: в группе есть Сергей', /Сергей/.test(groupReply))
+
+  chatMemberStatuses.set('7001', 'member')
+  const privateEnv = { ...env, DB: db, MUSIC_CHAT_ID: String(groupChat), MUSIC_THREAD_ID: '821', BIRTHDAY_THREAD_ID: '37888' }
+  const beforePrivate = sentMessages.length
+  await handleMessage({
+    message_id: 9102,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 7001, type: 'private' },
+    from: { id: 7001, is_bot: false, first_name: 'Тест' },
+    text: 'дни рождения',
+  }, privateEnv, ctx)
+  const privateReply = sentMessages.slice(beforePrivate).join('\n')
+  check('ДР: в личке участник видит список', /Дни рождения/.test(privateReply))
+
+  chatMemberStatuses.set('7002', 'left')
+  const beforeNonMember = sentMessages.length
+  await handleMessage({
+    message_id: 9103,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 7002, type: 'private' },
+    from: { id: 7002, is_bot: false, first_name: 'Чужой' },
+    text: 'дни рождения',
+  }, privateEnv, ctx)
+  const nonMemberReply = sentMessages.slice(beforeNonMember).join('\n')
+  check('ДР: не участник не видит список', /доступен только участникам группы/.test(nonMemberReply))
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
