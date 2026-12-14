@@ -186,7 +186,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.15 (brain v4.65) — дни рождения в личке для участников группы'
+const VERSION = 'v0.7.16 (brain v4.65) — день рождения по запросу: свой/чужой/список'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2396,10 +2396,76 @@ function sttOptions(env: Env) {
 
 // ── Обработка апдейта ────────────────────────────────────────────────────
 
-function isBirthdayQuestion(text: string): boolean {
+function isBirthdayMention(text: string): boolean {
   const t = String(text || '').toLowerCase()
   return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|кто\s+(?:следующ|скоро|был|отмечал|именин)/i.test(t)
 }
+
+// Разговорные просьбы (поздравить, подарок и т.п.) — не перехватываем,
+// отдаём в LLM.
+function isBirthdayConversational(text: string): boolean {
+  const t = String(text || '').toLowerCase()
+  return /поздрав|подар|отмет|праздн|что\s+делать|как\s+отмет/i.test(t)
+}
+
+function isBirthdayListIntent(text: string): boolean {
+  const t = String(text || '').toLowerCase()
+  if (isBirthdayConversational(t)) return false
+  return /список|у\s*кого|кто\s+(?:следующ|скоро|был|отмечал|именин|родил|ближайш)|все\s*дн|ближайш|дни\s*рождени/i.test(t)
+}
+
+function isBirthdayPersonalIntent(text: string): boolean {
+  const t = String(text || '').toLowerCase()
+  if (isBirthdayConversational(t)) return false
+  return /у\s*меня|мой\s+день|моя\s+дата|когда\s+мой|когда\s+у\s*меня|дата\s*мо/i.test(t)
+}
+
+// Поиск дня рождения по имени/нику из списка.
+function findNamedBirthdayRows(text: string, birthdays: any[]): any[] {
+  const t = String(text || '').toLowerCase()
+  if (isBirthdayConversational(t)) return []
+  const out: any[] = []
+  for (const r of birthdays || []) {
+    const name = String(r?.name || '').trim()
+    const username = String(r?.username || '').trim().replace(/^@+/, '')
+    let hit = false
+    if (name && name.length >= 2) {
+      const low = name.toLowerCase()
+      if (t.includes(low)) hit = true
+      else {
+        // падежные формы: «Кости», «Сергея», «Юли» — сравниваем по префиксу,
+        // отбрасывая служебные слова запроса.
+        const stops = new Set(['когда','у','день','дня','дней','рождения','рождение','дни','мой','моя','моё','меня','кто','кого','какого','какая','дата','число','скоро','следующий','ближайший','список','все','и','а','ли','же','ты','вы','он','она','про','где'])
+        const words = t.split(/[^а-яёa-z0-9@]+/i).filter((w) => w && !stops.has(w))
+        const prefixLen = low.length <= 3 ? 2 : 3
+        const prefix = low.slice(0, prefixLen)
+        if (words.some((w) => w.startsWith(prefix))) hit = true
+      }
+    }
+    if (!hit && username && username.length >= 3) {
+      if (t.includes(username.toLowerCase())) hit = true
+    }
+    if (hit) out.push(r)
+  }
+  // Если совпало больше половины списка — это не «по имени», а общий запрос
+  if (out.length > 0 && out.length >= Math.ceil((birthdays || []).length / 2)) return []
+  return out
+}
+
+// Совпадение строки дня рождения с отправителем.
+function matchesBirthdaySender(row: any, sender: any, msgFrom: any): boolean {
+  const username = String(row?.username || '').trim().replace(/^@+/, '').toLowerCase()
+  const name = String(row?.name || '').trim().toLowerCase()
+  const fromUsername = String(sender?.username || msgFrom?.username || '').toLowerCase()
+  const fromName = String(sender?.firstName || msgFrom?.first_name || '').toLowerCase()
+  if (username && fromUsername && username === fromUsername) return true
+  if (name && fromName && name === fromName) return true
+  // имя может совпадать по основе («Миша» vs «Михаил» не совпадёт — ок)
+  return false
+}
+
+// Оставляем старое имя для совместимости
+function isBirthdayQuestion(text: string): boolean { return isBirthdayMention(text) }
 
 async function isGroupMember(token: string, chatId: string | number, userId: number): Promise<boolean> {
   try {
@@ -3017,8 +3083,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const tz = env.TIMEZONE || 'Europe/Moscow'
   const webAppUrl = env.WEB_APP_URL || DEFAULT_WEB_APP_URL
 
-  // 0) Вопросы про дни рождения — отдаём список из базы
-  if (isBirthdayQuestion(command)) {
+  // 0) Вопросы про дни рождения — отдаём из базы: свой, чужой или полный список.
+  // Разговорные упоминания (поздравить, подарок) не перехватываем — идут в LLM.
+  if (isBirthdayMention(command) && !isBirthdayConversational(command)) {
     let targetChatId: string | number = chatId
     if (isPrivate) {
       const groupChatId = env.MUSIC_CHAT_ID || '-1002565914866'
@@ -3035,13 +3102,25 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       await sendMessage(token, chatId, 'Список дней рождения пока пуст.', isPrivate ? undefined : msg.message_id)
       return
     }
+    const personal = isBirthdayPersonalIntent(command)
+    const named = findNamedBirthdayRows(command, brows)
+    let subset = brows
+    if (personal) {
+      subset = brows.filter((r: any) => matchesBirthdaySender(r, senderProfile, msg.from))
+      if (subset.length === 0) {
+        await sendMessage(token, chatId, 'Я не нашла тебя в списке дней рождения.', isPrivate ? undefined : msg.message_id)
+        return
+      }
+    } else if (named.length > 0) {
+      subset = named
+    }
     const now = new Date()
     const msk = new Date(now.getTime() + 3 * 60 * 60 * 1000)
     const todayMonth = msk.getUTCMonth() + 1
     const todayDay = msk.getUTCDate()
     const todayYear = msk.getUTCFullYear()
     const todayUTC = Date.UTC(todayYear, todayMonth - 1, todayDay)
-    const items = brows.map((r: any) => {
+    const items = subset.map((r: any) => {
       const m = Number(r.month)
       const d = Number(r.day)
       let next = new Date(Date.UTC(todayYear, m - 1, d))
@@ -3056,7 +3135,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       return { who, dateStr, diff, when }
     }).sort((a: any, b: any) => a.diff - b.diff)
     const lines = items.map((x: any) => `${x.dateStr} — ${x.who} (${x.when})`)
-    const reply = `🎂 Дни рождения:\n${lines.join('\n')}`
+    const header = subset.length === 1 ? '🎂 День рождения:' : '🎂 Дни рождения:'
+    const reply = `${header}\n${lines.join('\n')}`
     await sendMessage(token, chatId, reply, isPrivate ? undefined : msg.message_id)
     return
   }
