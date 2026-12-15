@@ -6653,6 +6653,9 @@ export function withImageParts(messages, photo) {
 }
 
 export async function askLLM(history, opts = {}) {
+  const groqKey = opts.groqKey || ''
+  const groqModel = opts.groqModel || 'openai/gpt-oss-120b'
+  const groqBaseUrl = (opts.groqBaseUrl || 'https://api.groq.com/openai/v1').replace(/\/+$/, '')
   const openrouterKey = opts.openrouterKey || ''
   const seekKey = opts.seekKey || ''
   const seekBaseUrl = (opts.seekBaseUrl || 'https://100milionseek.top/v1').replace(/\/+$/, '')
@@ -6982,6 +6985,44 @@ export async function askLLM(history, opts = {}) {
     } catch (e) {
       opts.debug?.push({ brain: 'seek', model: seekModel, ok: false, why: 'сеть/таймаут' })
       console.error(`[seek] ${seekModel}: ${e?.message || e}`)
+    }
+  }
+
+  // Groq — быстрый фолбэк (OpenAI-совместимый API). Работает только для текста;
+  // фото идёт дальше в Workers AI vision.
+  if (groqKey && !opts.photo?.b64 && timeLeft() > 2000) {
+    try {
+      const res = await fetch(`${groqBaseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${groqKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: groqModel,
+          messages: [{ role: 'system', content: system }, ...history.map((m) => ({ role: m.role, content: m.content }))],
+          temperature: 0.9,
+          max_tokens: maxTokens,
+        }),
+        signal: timeoutFor(20000),
+      })
+      if (res.ok) {
+        const data = await res.json()
+        const raw = data?.choices?.[0]?.message?.content?.trim()
+        const text = stripToolCallMarkup(raw)
+        if (text) {
+          opts.debug?.push({ brain: 'groq', model: groqModel, ok: true })
+          return text
+        }
+        opts.debug?.push({ brain: 'groq', model: groqModel, ok: false, why: 'пустой ответ' })
+      } else {
+        const err = await res.text().catch(() => '')
+        opts.debug?.push({ brain: 'groq', model: groqModel, ok: false, why: `HTTP ${res.status}` })
+        console.error(`[groq] HTTP ${res.status} ${err.slice(0, 200)}`)
+      }
+    } catch (e) {
+      opts.debug?.push({ brain: 'groq', ok: false, why: 'сеть/таймаут' })
+      console.error(`[groq] ${e?.message || e}`)
     }
   }
 
