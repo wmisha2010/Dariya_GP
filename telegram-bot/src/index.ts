@@ -161,9 +161,6 @@ export interface Env {
   GEMINI_API_KEY?: string
   GEMINI_BASE_URL?: string
   GEMINI_MODEL?: string
-  GROQ_API_KEY?: string
-  GROQ_BASE_URL?: string
-  GROQ_MODEL?: string
   AI?: AiBinding
   DB?: any
   TIMEZONE?: string
@@ -190,7 +187,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.20 (brain v4.67) — добавлен Groq фолбэк'
+const VERSION = 'v0.7.21 (brain v4.66) — убрали нерабочий Groq, оставили Coarena+TokenHarbor+Workers AI'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2397,9 +2394,6 @@ function sttOptions(env: Env) {
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     geminiModel: env.GEMINI_MODEL || '',
-    groqKey: env.GROQ_API_KEY || '',
-    groqBaseUrl: env.GROQ_BASE_URL || '',
-    groqModel: env.GROQ_MODEL || '',
   }
 }
 
@@ -3206,9 +3200,6 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         geminiBaseUrl: env.GEMINI_BASE_URL || '',
         aiBinding: env.AI,
         geminiModel: env.GEMINI_MODEL || '',
-    groqKey: env.GROQ_API_KEY || '',
-    groqBaseUrl: env.GROQ_BASE_URL || '',
-    groqModel: env.GROQ_MODEL || '',
         webContext: '',
         memory: qFacts,
         senderContext,
@@ -3810,9 +3801,6 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     aiBinding: env.AI,
     geminiModel: env.GEMINI_MODEL || '',
-    groqKey: env.GROQ_API_KEY || '',
-    groqBaseUrl: env.GROQ_BASE_URL || '',
-    groqModel: env.GROQ_MODEL || '',
     webContext,
     // Отговорку про «точных цифр нет» второй раз в треде не повторяем
     repeatRefusal: hasPriceRefusal(prevAssistantText) && !!(searchDone || followUp || threadSearch || subscriptionSeed),
@@ -4163,9 +4151,6 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     aiBinding: env.AI,
     geminiModel: env.GEMINI_MODEL || '',
-    groqKey: env.GROQ_API_KEY || '',
-    groqBaseUrl: env.GROQ_BASE_URL || '',
-    groqModel: env.GROQ_MODEL || '',
     creatorQuestion,
     tz: env.TIMEZONE || 'Europe/Moscow',
     ...extra,
@@ -4510,9 +4495,6 @@ async function handleVisionTest(url: URL, env: Env): Promise<Response> {
       geminiBaseUrl: env.GEMINI_BASE_URL || '',
       aiBinding: env.AI,
       geminiModel: env.GEMINI_MODEL || '',
-    groqKey: env.GROQ_API_KEY || '',
-    groqBaseUrl: env.GROQ_BASE_URL || '',
-    groqModel: env.GROQ_MODEL || '',
       photo: { b64: TEST_PNG_B64, mime: 'image/png' },
       debug: attempts,
     },
@@ -4548,9 +4530,6 @@ async function handleVoiceTest(url: URL, env: Env): Promise<Response> {
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     aiBinding: env.AI,
     geminiModel: env.GEMINI_MODEL || '',
-    groqKey: env.GROQ_API_KEY || '',
-    groqBaseUrl: env.GROQ_BASE_URL || '',
-    groqModel: env.GROQ_MODEL || '',
     debug: attempts,
   })
   return json({ ok: !!r.text, text: r.text || '', model: r.model || '', tried: r.tried, lastError: r.lastError || '', attempts, ms: Date.now() - t0 })
@@ -4872,9 +4851,6 @@ async function handleLlmTest(url: URL, env: Env): Promise<Response> {
         geminiBaseUrl: env.GEMINI_BASE_URL || '',
         aiBinding: env.AI,
         geminiModel: env.GEMINI_MODEL || '',
-    groqKey: env.GROQ_API_KEY || '',
-    groqBaseUrl: env.GROQ_BASE_URL || '',
-    groqModel: env.GROQ_MODEL || '',
         tz: env.TIMEZONE || 'Europe/Moscow',
         debug: brains,
       },
