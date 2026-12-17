@@ -6948,6 +6948,46 @@ export async function askLLM(history, opts = {}) {
     }
   }
 
+  // dl.new — запасной мозг (OpenAI-совместимый, DeepSeek V4.1 Flash free).
+  const dlKey = opts.dlKey || ''
+  const dlBaseUrl = (opts.dlBaseUrl || 'https://api.dl.new/v1').replace(/\/+$/, '')
+  const dlModel = opts.dlModel || 'deepseek/deepseek-v4.1-flash-1017'
+  if (dlKey && timeLeft() > 2000) {
+    try {
+      const res = await fetch(`${dlBaseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${dlKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: dlModel,
+          messages: [{ role: 'system', content: system }, ...withImageParts(history, opts.photo)],
+          temperature: 0.9,
+          max_tokens: maxTokens,
+        }),
+        signal: timeoutFor(20000),
+      })
+      if (res.ok) {
+        const data = await res.json()
+        const raw = data?.choices?.[0]?.message?.content?.trim()
+        const text = stripToolCallMarkup(raw)
+        if (text) {
+          opts.debug?.push({ brain: 'dl', model: data?.model || dlModel, ok: true })
+          return text
+        }
+        opts.debug?.push({ brain: 'dl', model: dlModel, ok: false, why: 'пустой ответ' })
+      } else {
+        const err = await res.text().catch(() => '')
+        opts.debug?.push({ brain: 'dl', model: dlModel, ok: false, why: `HTTP ${res.status}` })
+        console.error(`[dl] ${dlModel}: HTTP ${res.status} ${err.slice(0, 200)}`)
+      }
+    } catch (e) {
+      opts.debug?.push({ brain: 'dl', ok: false, why: 'сеть/таймаут' })
+      console.error(`[dl] ${dlModel}: ${e?.message || e}`)
+    }
+  }
+
   // 100milionseek — запасной мозг (OpenAI-совместимый, deepseek и др.).
   if (seekKey && timeLeft() > 2000) {
     try {

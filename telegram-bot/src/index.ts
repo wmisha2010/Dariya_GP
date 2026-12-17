@@ -155,6 +155,9 @@ export interface Env {
    TOKENHARBOR_API_KEY?: string
    TOKENHARBOR_BASE_URL?: string
    TOKENHARBOR_MODEL?: string
+   DL_API_KEY?: string
+   DL_BASE_URL?: string
+   DL_MODEL?: string
 
   UNOROUTER_API_KEY?: string
   UNOROUTER_MODEL?: string
@@ -187,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.21 (brain v4.66) — убрали нерабочий Groq, оставили Coarena+TokenHarbor+Workers AI'
+const VERSION = 'v0.7.22 (brain v4.67) — добавили dl.new (DeepSeek V4.1 Flash free)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2391,6 +2394,9 @@ function sttOptions(env: Env) {
     tokenharborKey: env.TOKENHARBOR_API_KEY || '',
     tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
     tokenharborModel: env.TOKENHARBOR_MODEL || '',
+    dlKey: env.DL_API_KEY || '',
+    dlBaseUrl: env.DL_BASE_URL || '',
+    dlModel: env.DL_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     geminiModel: env.GEMINI_MODEL || '',
@@ -3195,6 +3201,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     tokenharborKey: env.TOKENHARBOR_API_KEY || '',
     tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
     tokenharborModel: env.TOKENHARBOR_MODEL || '',
+    dlKey: env.DL_API_KEY || '',
+    dlBaseUrl: env.DL_BASE_URL || '',
+    dlModel: env.DL_MODEL || '',
         openrouterModel: env.OPENROUTER_MODEL || '',
         geminiKey: env.GEMINI_API_KEY || '',
         geminiBaseUrl: env.GEMINI_BASE_URL || '',
@@ -3796,6 +3805,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     tokenharborKey: env.TOKENHARBOR_API_KEY || '',
     tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
     tokenharborModel: env.TOKENHARBOR_MODEL || '',
+    dlKey: env.DL_API_KEY || '',
+    dlBaseUrl: env.DL_BASE_URL || '',
+    dlModel: env.DL_MODEL || '',
     openrouterModel: env.OPENROUTER_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
@@ -4146,6 +4158,9 @@ async function handleSearchTest(url: URL, env: Env, ctx?: ExecutionContext): Pro
     tokenharborKey: env.TOKENHARBOR_API_KEY || '',
     tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
     tokenharborModel: env.TOKENHARBOR_MODEL || '',
+    dlKey: env.DL_API_KEY || '',
+    dlBaseUrl: env.DL_BASE_URL || '',
+    dlModel: env.DL_MODEL || '',
     openrouterModel: env.OPENROUTER_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
@@ -4490,6 +4505,9 @@ async function handleVisionTest(url: URL, env: Env): Promise<Response> {
     tokenharborKey: env.TOKENHARBOR_API_KEY || '',
     tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
     tokenharborModel: env.TOKENHARBOR_MODEL || '',
+    dlKey: env.DL_API_KEY || '',
+    dlBaseUrl: env.DL_BASE_URL || '',
+    dlModel: env.DL_MODEL || '',
       openrouterModel: env.OPENROUTER_MODEL || '',
       geminiKey: env.GEMINI_API_KEY || '',
       geminiBaseUrl: env.GEMINI_BASE_URL || '',
@@ -4526,6 +4544,9 @@ async function handleVoiceTest(url: URL, env: Env): Promise<Response> {
     tokenharborKey: env.TOKENHARBOR_API_KEY || '',
     tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
     tokenharborModel: env.TOKENHARBOR_MODEL || '',
+    dlKey: env.DL_API_KEY || '',
+    dlBaseUrl: env.DL_BASE_URL || '',
+    dlModel: env.DL_MODEL || '',
     geminiKey: env.GEMINI_API_KEY || '',
     geminiBaseUrl: env.GEMINI_BASE_URL || '',
     aiBinding: env.AI,
@@ -4829,6 +4850,39 @@ async function handleLlmTest(url: URL, env: Env): Promise<Response> {
     out.tokenharborTest = { ok: false, error: 'секрет TOKENHARBOR_API_KEY не задан' }
   }
 
+  // dl.new жив? Проверяем ключ минимальным прогоном модели.
+  const dlKey = env.DL_API_KEY || ''
+  if (dlKey) {
+    const baseUrl = (env.DL_BASE_URL || 'https://api.dl.new/v1').replace(/\/+$/, '')
+    const model = env.DL_MODEL || 'deepseek/deepseek-v4.1-flash-1017'
+    try {
+      const t0 = Date.now()
+      const r = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${dlKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'Скажи «привет» одним словом' }],
+          max_tokens: 16,
+        }),
+        signal: AbortSignal.timeout(15000),
+      })
+      const j: any = await r.json().catch(() => ({}))
+      out.dlTest = r.ok
+        ? { ok: true, model: j?.model || model, ms: Date.now() - t0 }
+        : {
+            ok: false,
+            status: r.status,
+            message: String(j?.error?.message || JSON.stringify(j?.error ?? j)).slice(0, 300),
+            ms: Date.now() - t0,
+          }
+    } catch (e: any) {
+      out.dlTest = { ok: false, error: String(e?.message || e) }
+    }
+  } else {
+    out.dlTest = { ok: false, error: 'секрет DL_API_KEY не задан' }
+  }
+
   // Полный прогон мозга: ?text=Привет
   const text = (url.searchParams.get('text') || '').trim()
   if (text) {
@@ -4846,6 +4900,9 @@ async function handleLlmTest(url: URL, env: Env): Promise<Response> {
     tokenharborKey: env.TOKENHARBOR_API_KEY || '',
     tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
     tokenharborModel: env.TOKENHARBOR_MODEL || '',
+    dlKey: env.DL_API_KEY || '',
+    dlBaseUrl: env.DL_BASE_URL || '',
+    dlModel: env.DL_MODEL || '',
         openrouterModel: env.OPENROUTER_MODEL || '',
         geminiKey,
         geminiBaseUrl: env.GEMINI_BASE_URL || '',
