@@ -6106,7 +6106,7 @@ const NAME_CANON = new Map(Object.entries({
   dasha: 'daria', dashka: 'daria',
   nastya: 'anastasiya', nastic: 'anastasiya',
   katya: 'ekaterina', kate: 'ekaterina',
-  anya: 'anna', anechka: 'anna',
+  anya: 'anna', anechka: 'anna', ani: 'anna', anichka: 'anna',
   kolya: 'nikolay', vasya: 'vasiliy', petya: 'petr', lena: 'elena', lenka: 'elena',
 }))
 
@@ -6131,9 +6131,9 @@ export function personNameKeys(value) {
     const latin = translitNameToken(token).replace(/[^a-z0-9]/g, '')
     if (!latin) continue
     const canon = NAME_CANON.get(latin) || latin
-    if (canon.length >= 3) keys.add(canon)
+    if (canon.length >= 2) keys.add(canon)
     for (const suffix of NAME_SUFFIXES) {
-      if (canon.endsWith(suffix) && canon.length - suffix.length >= 3) {
+      if (canon.endsWith(suffix) && canon.length - suffix.length >= 2) {
         keys.add(canon.slice(0, -suffix.length))
       }
     }
@@ -6142,6 +6142,25 @@ export function personNameKeys(value) {
 }
 
 /** Насколько имя/ник похож на запрошенное: падежи, уменьшительные, транслит. */
+export function genitiveName(name) {
+  const n = String(name || '').trim()
+  if (!n) return n
+  const parts = n.split(/\s+/)
+  const last = parts[parts.length - 1]
+  const stem = parts.slice(0, -1).join(' ')
+  let gen = last
+  // Имена на -дра (Александра, Леандра) → -дры
+  if (/дра$/i.test(last)) gen = last.replace(/дра$/i, 'дры')
+  // Имена на -на (Лена, Оксана, Ирина) → -ны
+  else if (/на$/i.test(last)) gen = last.replace(/на$/i, 'ны')
+  else if (/[а]$/i.test(last)) gen = last.replace(/[а]$/i, 'и')
+  else if (/[я]$/i.test(last)) gen = last.replace(/[я]$/i, 'и')
+  else if (/[й]$/i.test(last)) gen = last.replace(/[й]$/i, 'я')
+  else if (/[ь]$/i.test(last)) gen = last.replace(/[ь]$/i, 'я')
+  else gen = last + 'а'
+  return stem ? stem + ' ' + gen : gen
+}
+
 export function personNameMatchScore(value, term) {
   const a = personNameKeys(value)
   const b = personNameKeys(term)

@@ -179,6 +179,7 @@ import {
   parseMusicPronounQuery,
   parseMusicContinueQuery,
   personNameMatchScore,
+  genitiveName,
   matchingParticipantIds,
   scoreMusicTrack,
   rankMusicTracks,
@@ -210,6 +211,24 @@ function check(name, cond, extra = '') {
   }
 }
 
+console.log('── Родительный падеж имён ──')
+check('genitiveName(Миша)=Миши', genitiveName('Миша') === 'Миши')
+check('genitiveName(Лена)=Лены', genitiveName('Лена') === 'Лены')
+check('genitiveName(Аня)=Ани', genitiveName('Аня') === 'Ани')
+check('genitiveName(Костя)=Кости', genitiveName('Костя') === 'Кости')
+check('genitiveName(Сергей)=Сергея', genitiveName('Сергей') === 'Сергея')
+check('genitiveName(Вадим)=Вадима', genitiveName('Вадим') === 'Вадима')
+check('genitiveName(Иван)=Ивана', genitiveName('Иван') === 'Ивана')
+check('genitiveName(Юля)=Юли', genitiveName('Юля') === 'Юли')
+check('genitiveName(Наташа)=Наташи', genitiveName('Наташа') === 'Наташи')
+check('genitiveName(Александра)=Александры', genitiveName('Александра') === 'Александры')
+check('genitiveName(Лена)=Лены', genitiveName('Лена') === 'Лены')
+check('genitiveName(Леша)=Леши', genitiveName('Леша') === 'Леши')
+check('genitiveName(Женя)=Жени', genitiveName('Женя') === 'Жени')
+check('genitiveName(Сережа)=Сережи', genitiveName('Сережа') === 'Сережи')
+check('genitiveName(Гюнатай)=Гюнатая', genitiveName('Гюнатай') === 'Гюнатая')
+check('genitiveName(Кривая ЛяЛя)=Кривая ЛяЛи', genitiveName('Кривая ЛяЛя') === 'Кривая ЛяЛи')
+check('genitiveName(пустое)=пустое', genitiveName('') === '')
 console.log('── Триггеры ──')
 check('levenshtein(кот, код)=1', levenshtein('кот', 'код') === 1)
 check('«дария» — триггер', isTriggerToken('дария'))
