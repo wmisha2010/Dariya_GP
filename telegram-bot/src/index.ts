@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.31 (brain v4.74) — ДР по месяцу: триггер только на короткие запросы, не на всё подряд'
+const VERSION = 'v0.7.32 (brain v4.74) — ДР: убрано добавление/удаление через бота, только просмотр списка'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2407,7 +2407,7 @@ function sttOptions(env: Env) {
 
 function isBirthdayMention(text: string): boolean {
   const t = String(text || '').toLowerCase()
-  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|в\s+этот\s+день|добав|удал|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)/i.test(t)
+  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|в\s+этот\s+день|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)/i.test(t)
 }
 
 // Разговорные просьбы (поздравить, подарок и т.п.) — не перехватываем,
@@ -2472,7 +2472,7 @@ function isBirthdayFollowup(text: string): boolean {
   // Короткие уточнения после ответа про дни рождения: «А у Юли?», «у меня?».
   if (/^(а\s+)?(когда\s+)?у\s+\S+\s*\??$/.test(t)) return true
   // «А кто первый?», «кто ближайший?» и т.п.
-  if (/первый|ближайш|скоро|следующ|родил|в\s+этот\s+день|добав|удал/i.test(t)) return true
+  if (/первый|ближайш|скоро|следующ|родил|в\s+этот\s+день/i.test(t)) return true
   return false
 }
 
@@ -3167,45 +3167,6 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       targetChatId = groupChatId
     }
     const bdb = await ensureSchema(env)
-    // Добавление дня рождения: «добавь др @user Имя ДД.ММ»
-    const addMatch = command.match(/добав(?:ить|ь)?\s+д(?:ень\s*рождения|р)\s+@?(\w+)\s+(.+?)\s+(\d{1,2})[./](\d{1,2})/i)
-    if (addMatch) {
-      const username = addMatch[1].replace(/^@/, '')
-      const name = addMatch[2].trim()
-      const day = Number(addMatch[3])
-      const month = Number(addMatch[4])
-      if (day < 1 || day > 31 || month < 1 || month > 12) {
-        await sendMessage(token, chatId, 'Неверная дата. Формат: добавь др @user Имя ДД.ММ', isPrivate ? undefined : msg.message_id)
-        return
-      }
-      const uname = username.startsWith('@') ? username : '@' + username
-      try {
-        await bdb.prepare('INSERT INTO birthdays (chat_id, username, name, month, day, sent_year) VALUES (?,?,?,?,?,0) ON CONFLICT(chat_id, username) DO UPDATE SET name=excluded.name, month=excluded.month, day=excluded.day').bind(String(targetChatId), uname, name, month, day).run()
-        const reply = `✅ День рождения добавлен: ${uname}${name ? ` (${name})` : ''} — ${String(day).padStart(2, '0')}.${String(month).padStart(2, '0')}`
-        await appendMessage(chatId, userId, 'user', command, env)
-        await appendMessage(chatId, userId, 'assistant', reply, env)
-        await sendMessage(token, chatId, reply, isPrivate ? undefined : msg.message_id)
-      } catch (e) {
-        await sendMessage(token, chatId, 'Не удалось добавить день рождения.', isPrivate ? undefined : msg.message_id)
-      }
-      return
-    }
-    // Удаление дня рождения: «удали др @user»
-    const delMatch = command.match(/удал(?:ить|и)?\s+д(?:ень\s*рождения|р)\s+@?(\w+)/i)
-    if (delMatch) {
-      const username = delMatch[1].replace(/^@/, '')
-      const uname = username.startsWith('@') ? username : '@' + username
-      try {
-        await bdb.prepare('DELETE FROM birthdays WHERE chat_id = ? AND username = ?').bind(String(targetChatId), uname).run()
-        const reply = `✅ День рождения удалён: ${uname}`
-        await appendMessage(chatId, userId, 'user', command, env)
-        await appendMessage(chatId, userId, 'assistant', reply, env)
-        await sendMessage(token, chatId, reply, isPrivate ? undefined : msg.message_id)
-      } catch (e) {
-        await sendMessage(token, chatId, 'Не удалось удалить день рождения.', isPrivate ? undefined : msg.message_id)
-      }
-      return
-    }
     const brows = await loadBirthdays(bdb, targetChatId)
     if (!brows.length) {
       await sendMessage(token, chatId, 'Список дней рождения пока пуст.', isPrivate ? undefined : msg.message_id)
@@ -3270,10 +3231,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if ((monthFilter || dayFilter) && shown.length === 0) {
       let reply = ''
       if (dayFilter && monthFilter2) {
-        reply = `🎂 В этот день (${String(dayFilter).padStart(2, '0')}.${String(monthFilter2).padStart(2, '0')}) никто из списка не родился.\n\nСкажи «добавь др @user Имя ДД.ММ», и я добавлю.`
+        reply = `🎂 В этот день (${String(dayFilter).padStart(2, '0')}.${String(monthFilter2).padStart(2, '0')}) никто из списка не родился.`
       } else {
         const monthNames = ['', 'январе', 'феврале', 'марте', 'апреле', 'мае', 'июне', 'июле', 'августе', 'сентябре', 'октябре', 'ноябре', 'декабре']
-        reply = `🎂 В ${monthNames[monthFilter2 || 1]} дней рождения ни у кого не значится.\n\nСкажи «добавь др @user Имя ДД.ММ», и я добавлю.`
+        reply = `🎂 В ${monthNames[monthFilter2 || 1]} дней рождения ни у кого не значится.`
       }
       await appendMessage(chatId, userId, 'user', command, env)
       await appendMessage(chatId, userId, 'assistant', reply, env)

@@ -2577,27 +2577,7 @@ console.log('\n── handleMessage: дни рождения ──')
   const thisReply = sentMessages.slice(beforeThis).join('\n')
   check('ДР: в этот день — есть Миша или список', /Миша|Дни рождения|День рождения/.test(thisReply))
 
-  const beforeAdd = sentMessages.length
-  await handleMessage({
-    message_id: 91022,
-    date: Math.floor(Date.now() / 1000),
-    chat: { id: groupChat, type: 'supergroup', is_forum: true },
-    from: { id: 501, is_bot: false, first_name: 'Вася' },
-    text: 'Дария, добавь др @TestUser Тест 15.03',
-  }, groupEnv, ctx)
-  const addReply = sentMessages.slice(beforeAdd).join('\n')
-  check('ДР: добавление — ok', /добавлен/i.test(addReply))
 
-  const beforeDel = sentMessages.length
-  await handleMessage({
-    message_id: 91023,
-    date: Math.floor(Date.now() / 1000),
-    chat: { id: groupChat, type: 'supergroup', is_forum: true },
-    from: { id: 501, is_bot: false, first_name: 'Вася' },
-    text: 'Дария, удали др @TestUser',
-  }, groupEnv, ctx)
-  const delReply = sentMessages.slice(beforeDel).join('\n')
-  check('ДР: удаление — ok', /удалён/i.test(delReply))
 
   chatMemberStatuses.set('7001', 'member')
   const privateEnv = { ...env, DB: db, MUSIC_CHAT_ID: String(groupChat), MUSIC_THREAD_ID: '821', BIRTHDAY_THREAD_ID: '37888' }
