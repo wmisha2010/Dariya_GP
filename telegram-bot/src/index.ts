@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.30 (brain v4.74) — «А в январе?» распознаётся как ДР по месяцу + подсказка добавить'
+const VERSION = 'v0.7.31 (brain v4.74) — ДР по месяцу: триггер только на короткие запросы, не на всё подряд'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2407,7 +2407,7 @@ function sttOptions(env: Env) {
 
 function isBirthdayMention(text: string): boolean {
   const t = String(text || '').toLowerCase()
-  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|в\s+этот\s+день|добав|удал|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)|в\s+(?:январ|феврал|март|апрел|май|июн|июл|август|сентябр|октябр|ноябр|декабр)/i.test(t)
+  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|в\s+этот\s+день|добав|удал|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)/i.test(t)
 }
 
 // Разговорные просьбы (поздравить, подарок и т.п.) — не перехватываем,
@@ -3152,7 +3152,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (lastAsst && /🎂|рождени|списке дней рождения/i.test(String(lastAsst.content || ''))) recentBirthday = true
     } catch { /* ignore */ }
   }
-  const birthdayTrigger = isBirthdayMention(command) || (recentBirthday && isBirthdayFollowup(command))
+  const monthTrigger = /в\s+(?:январ|феврал|март|апрел|май|июн|июл|август|сентябр|октябр|ноябр|декабр)/i.test(command)
+  const shortMonthQuery = monthTrigger && command.trim().length <= 40 && /^(а\s+)?(в\s+)?(январ|феврал|март|апрел|май|июн|июл|август|сентябр|октябр|ноябр|декабр)/i.test(command.trim().toLowerCase())
+  const birthdayTrigger = isBirthdayMention(command) || (recentBirthday && isBirthdayFollowup(command)) || shortMonthQuery
   if (birthdayTrigger && !isBirthdayConversational(command)) {
     let targetChatId: string | number = chatId
     if (isPrivate) {
