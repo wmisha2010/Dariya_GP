@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.32 (brain v4.74) — ДР: убрано добавление/удаление через бота, только просмотр списка'
+const VERSION = 'v0.7.33 (brain v4.74) — ДР: имена из списка сохраняются в память бота'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -3168,6 +3168,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }
     const bdb = await ensureSchema(env)
     const brows = await loadBirthdays(bdb, targetChatId)
+    // Запоминаем имена из списка ДР в память бота (facts)
+    for (const r of brows) {
+      const username = String(r.username || '').trim()
+      const name = String(r.name || '').trim()
+      if (username && name) {
+        await saveFact(chatId, userId, `${username} — ${name}`, env)
+      }
+    }
     if (!brows.length) {
       await sendMessage(token, chatId, 'Список дней рождения пока пуст.', isPrivate ? undefined : msg.message_id)
       return
