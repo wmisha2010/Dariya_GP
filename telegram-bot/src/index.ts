@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.36 (brain v4.74) — ДР: развёрнутые поздравления, 5 шаблонов'
+const VERSION = 'v0.7.37 (brain v4.74) — ДР: имя первым, username в скобках'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -5138,7 +5138,7 @@ async function handleBirthdayCron(env: Env): Promise<void> {
     const username = String(row.username || '').trim()
     const name = String(row.name || '').trim()
     const mention = username.startsWith('@') ? username : (username ? '@' + username : '')
-    const who = mention ? `${mention}${name ? ` (${name})` : ''}` : name
+    const who = name ? `${name}${mention ? ` (${mention})` : ''}` : mention
     const templates = [
       `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе крепкого здоровья, счастья, удачи и исполнения желаний. Пусть все планы сбываются, а жизнь радует новыми возможностями. С праздником! 🎈`,
       `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе море улыбок, вдохновения и гармонии. Пусть каждый день приносит что-то хорошее, а близкие всегда будут рядом. С праздником! 🌸`,
