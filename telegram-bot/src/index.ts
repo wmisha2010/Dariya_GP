@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.37 (brain v4.74) — ДР: имя первым, username в скобках'
+const VERSION = 'v0.7.38 (brain v4.74) — ДР: склонение имён + всегда разные поздравления'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -5114,6 +5114,21 @@ export async function handleWebhook(request: Request, env: Env, ctx: ExecutionCo
   return new Response('ok')
 }
 
+function genitiveName(name: string): string {
+  const n = String(name || '').trim()
+  if (!n) return n
+  const parts = n.split(/\s+/)
+  const last = parts[parts.length - 1]
+  const stem = parts.slice(0, -1).join(' ')
+  let gen = last
+  if (/[а]$/i.test(last)) gen = last.replace(/[а]$/i, 'и')
+  else if (/[я]$/i.test(last)) gen = last.replace(/[я]$/i, 'и')
+  else if (/[й]$/i.test(last)) gen = last.replace(/[й]$/i, 'я')
+  else if (/[ь]$/i.test(last)) gen = last.replace(/[ь]$/i, 'я')
+  else gen = last + 'а'
+  return stem ? stem + ' ' + gen : gen
+}
+
 async function handleBirthdayCron(env: Env): Promise<void> {
   const db = await ensureSchema(env)
   if (!db) return
@@ -5139,12 +5154,13 @@ async function handleBirthdayCron(env: Env): Promise<void> {
     const name = String(row.name || '').trim()
     const mention = username.startsWith('@') ? username : (username ? '@' + username : '')
     const who = name ? `${name}${mention ? ` (${mention})` : ''}` : mention
+    const whoGen = name ? `${genitiveName(name)}${mention ? ` (${mention})` : ''}` : mention
     const templates = [
-      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе крепкого здоровья, счастья, удачи и исполнения желаний. Пусть все планы сбываются, а жизнь радует новыми возможностями. С праздником! 🎈`,
-      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе море улыбок, вдохновения и гармонии. Пусть каждый день приносит что-то хорошее, а близкие всегда будут рядом. С праздником! 🌸`,
-      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе сил, энергии и интересных проектов. Пусть всё задуманное получается, а удача сопутствует во всём. С праздником! 🚀`,
-      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе любви, тепла и благополучия. Пусть жизнь приносит только хорошие новости, а рядом будут верные друзья. С праздником! 💐`,
-      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе крепкого здоровья, успехов в делах и исполнения мечт. Пусть каждый день будет наполнен радостью. С праздником! 🏆`,
+      `🎂 Сегодня день рождения у ${whoGen}! 🎉 С днём рождения! Желаю тебе крепкого здоровья, счастья, удачи и исполнения желаний. Пусть все планы сбываются, а жизнь радует новыми возможностями. С праздником! 🎈`,
+      `🎂 Сегодня день рождения у ${whoGen}! 🎉 С днём рождения! Желаю тебе море улыбок, вдохновения и гармонии. Пусть каждый день приносит что-то хорошее, а близкие всегда будут рядом. С праздником! 🌸`,
+      `🎂 Сегодня день рождения у ${whoGen}! 🎉 С днём рождения! Желаю тебе сил, энергии и интересных проектов. Пусть всё задуманное получается, а удача сопутствует во всём. С праздником! 🚀`,
+      `🎂 Сегодня день рождения у ${whoGen}! 🎉 С днём рождения! Желаю тебе любви, тепла и благополучия. Пусть жизнь приносит только хорошие новости, а рядом будут верные друзья. С праздником! 💐`,
+      `🎂 Сегодня день рождения у ${whoGen}! 🎉 С днём рождения! Желаю тебе крепкого здоровья, успехов в делах и исполнения мечт. Пусть каждый день будет наполнен радостью. С праздником! 🏆`,
     ]
     const text = templates[Math.floor(Math.random() * templates.length)]
     try {
