@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.33 (brain v4.74) — ДР: имена из списка сохраняются в память бота'
+const VERSION = 'v0.7.36 (brain v4.74) — ДР: развёрнутые поздравления, 5 шаблонов'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2499,15 +2499,28 @@ function findNamedBirthdayRows(text: string, birthdays: any[]): any[] {
       // Имя целиком в тексте или похоже по падежу/уменьшительному («Юли» → «Юля»/«Юлия»).
       if (t.includes(name.toLowerCase())) hit = true
       else if (personNameMatchScore(name, text) > 0) hit = true
+      // Fallback: любое слово запроса (длина >= 2) содержится в имени.
+      if (!hit) {
+        const nameLow = name.toLowerCase()
+        const qWords = t.split(/[^а-яёa-z0-9@]+/i).filter((w) => w.length >= 2)
+        const qStems = qWords.map((w) => (w.length > 3 ? w.slice(0, -1) : w))
+        if (qStems.some((w) => nameLow.startsWith(w) || nameLow.includes(w))) hit = true
+      }
     }
     if (!hit && username && username.length >= 3) {
       if (t.includes(username.toLowerCase())) hit = true
       else if (personNameMatchScore(username, text) > 0) hit = true
+      if (!hit) {
+        const userLow = username.toLowerCase()
+        const qWords = t.split(/[^а-яёa-z0-9@]+/i).filter((w) => w.length >= 2)
+        const qStems = qWords.map((w) => (w.length > 3 ? w.slice(0, -1) : w))
+        if (qStems.some((w) => userLow.startsWith(w) || userLow.includes(w))) hit = true
+      }
     }
     if (hit) out.push(r)
   }
-  // Если совпало больше половины списка — это не «по имени», а общий запрос
-  if (out.length > 0 && out.length >= Math.ceil((birthdays || []).length / 2)) return []
+  // Если совпала большая часть списка — это не «по имени», а общий запрос
+  if (out.length > 0 && (birthdays || []).length > 2 && out.length >= Math.ceil((birthdays || []).length / 2)) return []
   return out
 }
 
@@ -5126,7 +5139,14 @@ async function handleBirthdayCron(env: Env): Promise<void> {
     const name = String(row.name || '').trim()
     const mention = username.startsWith('@') ? username : (username ? '@' + username : '')
     const who = mention ? `${mention}${name ? ` (${name})` : ''}` : name
-    const text = `🎂 Сегодня день рождения у ${who}! Поздравляю! Желаю здоровья, счастья, удачи и исполнения желаний. С днём рождения! 🎉`
+    const templates = [
+      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе крепкого здоровья, счастья, удачи и исполнения желаний. Пусть все планы сбываются, а жизнь радует новыми возможностями. С праздником! 🎈`,
+      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе море улыбок, вдохновения и гармонии. Пусть каждый день приносит что-то хорошее, а близкие всегда будут рядом. С праздником! 🌸`,
+      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе сил, энергии и интересных проектов. Пусть всё задуманное получается, а удача сопутствует во всём. С праздником! 🚀`,
+      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе любви, тепла и благополучия. Пусть жизнь приносит только хорошие новости, а рядом будут верные друзья. С праздником! 💐`,
+      `🎂 Сегодня день рождения у ${who}! 🎉 С днём рождения! Желаю тебе крепкого здоровья, успехов в делах и исполнения мечт. Пусть каждый день будет наполнен радостью. С праздником! 🏆`,
+    ]
+    const text = templates[Math.floor(Math.random() * templates.length)]
     try {
       const payload: any = { chat_id: chatId, text }
       if (threadId) payload.message_thread_id = threadId
