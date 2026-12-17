@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.28 (brain v4.73) — «кто родился в …» теперь показывает список'
+const VERSION = 'v0.7.29 (brain v4.74) — «у нас кто-то в этот день?» показывает ДР по дате из контекста'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2407,7 +2407,7 @@ function sttOptions(env: Env) {
 
 function isBirthdayMention(text: string): boolean {
   const t = String(text || '').toLowerCase()
-  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)/i.test(t)
+  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|в\s+этот\s+день|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)/i.test(t)
 }
 
 // Разговорные просьбы (поздравить, подарок и т.п.) — не перехватываем,
@@ -2435,6 +2435,25 @@ function birthdayMonthFromText(text: string): number | null {
   return null
 }
 
+// Извлечь дату (день + месяц) из текста. null если не найдена.
+function extractBirthdayDateFromText(text: string): { day: number; month: number } | null {
+  const t = String(text || '').toLowerCase()
+  const months: { re: RegExp; n: number }[] = [
+    { re: /январ/i, n: 1 }, { re: /феврал/i, n: 2 }, { re: /март/i, n: 3 },
+    { re: /апрел/i, n: 4 }, { re: /ма[йя]/i, n: 5 }, { re: /июн/i, n: 6 },
+    { re: /июл/i, n: 7 }, { re: /август/i, n: 8 }, { re: /сентябр/i, n: 9 },
+    { re: /октябр/i, n: 10 }, { re: /ноябр/i, n: 11 }, { re: /декабр/i, n: 12 },
+  ]
+  for (const { re, n } of months) {
+    const m = t.match(new RegExp('(\\d{1,2})\\s*' + re.source, 'i'))
+    if (m) {
+      const day = Number(m[1])
+      if (day >= 1 && day <= 31) return { day, month: n }
+    }
+  }
+  return null
+}
+
 // Только ближайший день рождения (один), а не весь список.
 function isBirthdayFirstIntent(text: string): boolean {
   const t = String(text || '').toLowerCase()
@@ -2453,7 +2472,7 @@ function isBirthdayFollowup(text: string): boolean {
   // Короткие уточнения после ответа про дни рождения: «А у Юли?», «у меня?».
   if (/^(а\s+)?(когда\s+)?у\s+\S+\s*\??$/.test(t)) return true
   // «А кто первый?», «кто ближайший?» и т.п.
-  if (/первый|ближайш|скоро|следующ|родил/i.test(t)) return true
+  if (/первый|ближайш|скоро|следующ|родил|в\s+этот\s+день/i.test(t)) return true
   return false
 }
 
@@ -3203,7 +3222,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }
     } else if (named.length > 0) {
       subset = named
-    } else if (isNamedBirthdayQuery(command) && !isBirthdayFirstIntent(command) && birthdayMonthFromText(command) === null) {
+    } else if (isNamedBirthdayQuery(command) && !isBirthdayFirstIntent(command) && birthdayMonthFromText(command) === null && !/в\s+этот\s+день/i.test(command)) {
       await appendMessage(chatId, userId, 'user', command, env)
       await appendMessage(chatId, userId, 'assistant', 'Я не нашла этого человека в списке дней рождения.', env)
       await sendMessage(token, chatId, 'Я не нашла этого человека в списке дней рождения.', isPrivate ? undefined : msg.message_id)
@@ -3227,19 +3246,39 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       const who = mention ? `${mention}${name ? ` (${name})` : ''}` : name
       const dateStr = `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}`
       const when = diff === 0 ? 'сегодня' : diff === 1 ? 'завтра' : `через ${diff} дн.`
-      return { who, dateStr, diff, when, month: m }
+      return { who, dateStr, diff, when, month: m, day: d }
     }).sort((a: any, b: any) => a.diff - b.diff)
     const monthFilter = birthdayMonthFromText(command)
-    let shown = (monthFilter ? items.filter((x: any) => x.month === monthFilter) : items)
-    if (monthFilter && shown.length === 0) {
-      const monthNames = ['', 'январе', 'феврале', 'марте', 'апреле', 'мае', 'июне', 'июле', 'августе', 'сентябре', 'октябре', 'ноябре', 'декабре']
-      const reply = `🎂 В ${monthNames[monthFilter]} никто из списка не родился.`
+    let dayFilter: number | null = null
+    let monthFilter2: number | null = monthFilter
+    if (/в\s+этот\s+день/i.test(command)) {
+      const h = await loadHistory(chatId, userId, env)
+      const userMsgs = h.filter((m: any) => m.role === 'user').map((m: any) => String(m.content || ''))
+      for (let i = userMsgs.length - 1; i >= 0; i--) {
+        const d = extractBirthdayDateFromText(userMsgs[i])
+        if (d) { dayFilter = d.day; monthFilter2 = d.month; break }
+      }
+    }
+    let shown = items
+    if (dayFilter && monthFilter2) {
+      shown = items.filter((x: any) => x.month === monthFilter2 && x.day === dayFilter)
+    } else if (monthFilter2) {
+      shown = items.filter((x: any) => x.month === monthFilter2)
+    }
+    if ((monthFilter || dayFilter) && shown.length === 0) {
+      let reply = ''
+      if (dayFilter && monthFilter2) {
+        reply = `🎂 В этот день (${String(dayFilter).padStart(2, '0')}.${String(monthFilter2).padStart(2, '0')}) никто из списка не родился.`
+      } else {
+        const monthNames = ['', 'январе', 'феврале', 'марте', 'апреле', 'мае', 'июне', 'июле', 'августе', 'сентябре', 'октябре', 'ноябре', 'декабре']
+        reply = `🎂 В ${monthNames[monthFilter2 || 1]} никто из списка не родился.`
+      }
       await appendMessage(chatId, userId, 'user', command, env)
       await appendMessage(chatId, userId, 'assistant', reply, env)
       await sendMessage(token, chatId, reply, isPrivate ? undefined : msg.message_id)
       return
     }
-    const firstOnly = isBirthdayFirstIntent(command) && !monthFilter
+    const firstOnly = isBirthdayFirstIntent(command) && !monthFilter && !dayFilter
     if (firstOnly) shown = shown.slice(0, 1)
     const lines = shown.map((x: any) => `${x.dateStr} — ${x.who} (${x.when})`)
     const header = shown.length === 1 ? '🎂 День рождения:' : '🎂 Дни рождения:'
