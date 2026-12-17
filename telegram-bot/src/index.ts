@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.29 (brain v4.74) — «у нас кто-то в этот день?» показывает ДР по дате из контекста'
+const VERSION = 'v0.7.30 (brain v4.74) — «А в январе?» распознаётся как ДР по месяцу + подсказка добавить'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2407,7 +2407,7 @@ function sttOptions(env: Env) {
 
 function isBirthdayMention(text: string): boolean {
   const t = String(text || '').toLowerCase()
-  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|в\s+этот\s+день|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)/i.test(t)
+  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|в\s+этот\s+день|добав|удал|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)|в\s+(?:январ|феврал|март|апрел|май|июн|июл|август|сентябр|октябр|ноябр|декабр)/i.test(t)
 }
 
 // Разговорные просьбы (поздравить, подарок и т.п.) — не перехватываем,
@@ -2472,7 +2472,7 @@ function isBirthdayFollowup(text: string): boolean {
   // Короткие уточнения после ответа про дни рождения: «А у Юли?», «у меня?».
   if (/^(а\s+)?(когда\s+)?у\s+\S+\s*\??$/.test(t)) return true
   // «А кто первый?», «кто ближайший?» и т.п.
-  if (/первый|ближайш|скоро|следующ|родил|в\s+этот\s+день/i.test(t)) return true
+  if (/первый|ближайш|скоро|следующ|родил|в\s+этот\s+день|добав|удал/i.test(t)) return true
   return false
 }
 
@@ -3268,10 +3268,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if ((monthFilter || dayFilter) && shown.length === 0) {
       let reply = ''
       if (dayFilter && monthFilter2) {
-        reply = `🎂 В этот день (${String(dayFilter).padStart(2, '0')}.${String(monthFilter2).padStart(2, '0')}) никто из списка не родился.`
+        reply = `🎂 В этот день (${String(dayFilter).padStart(2, '0')}.${String(monthFilter2).padStart(2, '0')}) никто из списка не родился.\n\nСкажи «добавь др @user Имя ДД.ММ», и я добавлю.`
       } else {
         const monthNames = ['', 'январе', 'феврале', 'марте', 'апреле', 'мае', 'июне', 'июле', 'августе', 'сентябре', 'октябре', 'ноябре', 'декабре']
-        reply = `🎂 В ${monthNames[monthFilter2 || 1]} никто из списка не родился.`
+        reply = `🎂 В ${monthNames[monthFilter2 || 1]} дней рождения ни у кого не значится.\n\nСкажи «добавь др @user Имя ДД.ММ», и я добавлю.`
       }
       await appendMessage(chatId, userId, 'user', command, env)
       await appendMessage(chatId, userId, 'assistant', reply, env)
