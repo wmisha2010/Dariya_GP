@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.27 (brain v4.72) — фильтр ДР по месяцу + добавление/удаление ДР'
+const VERSION = 'v0.7.28 (brain v4.73) — «кто родился в …» теперь показывает список'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2407,7 +2407,7 @@ function sttOptions(env: Env) {
 
 function isBirthdayMention(text: string): boolean {
   const t = String(text || '').toLowerCase()
-  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)/i.test(t)
+  return /дн(?:и|ей|я)?\s*рождени|именин|день\s*рожд|родил|кто\s+(?:следующ|скоро|был|отмечал|именин|перв|ближ)/i.test(t)
 }
 
 // Разговорные просьбы (поздравить, подарок и т.п.) — не перехватываем,
@@ -2420,7 +2420,7 @@ function isBirthdayConversational(text: string): boolean {
 function isBirthdayListIntent(text: string): boolean {
   const t = String(text || '').toLowerCase()
   if (isBirthdayConversational(t)) return false
-  return /список|у\s*кого|кто\s+(?:следующ|скоро|был|отмечал|именин|родил|ближайш|перв)|все\s*дн|ближайш|дни\s*рождени/i.test(t)
+  return /список|у\s*кого|кто\s+(?:следующ|скоро|был|отмечал|именин|родил|ближайш|перв)|все\s*дн|ближайш|дни\s*рождени|родил/i.test(t)
 }
 
 // Номер месяца из текста («в январе» → 1). null если не указан.
@@ -2453,7 +2453,7 @@ function isBirthdayFollowup(text: string): boolean {
   // Короткие уточнения после ответа про дни рождения: «А у Юли?», «у меня?».
   if (/^(а\s+)?(когда\s+)?у\s+\S+\s*\??$/.test(t)) return true
   // «А кто первый?», «кто ближайший?» и т.п.
-  if (/первый|ближайш|скоро|следующ/i.test(t)) return true
+  if (/первый|ближайш|скоро|следующ|родил/i.test(t)) return true
   return false
 }
 
@@ -3203,7 +3203,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }
     } else if (named.length > 0) {
       subset = named
-    } else if (isNamedBirthdayQuery(command) && !isBirthdayFirstIntent(command)) {
+    } else if (isNamedBirthdayQuery(command) && !isBirthdayFirstIntent(command) && birthdayMonthFromText(command) === null) {
       await appendMessage(chatId, userId, 'user', command, env)
       await appendMessage(chatId, userId, 'assistant', 'Я не нашла этого человека в списке дней рождения.', env)
       await sendMessage(token, chatId, 'Я не нашла этого человека в списке дней рождения.', isPrivate ? undefined : msg.message_id)
