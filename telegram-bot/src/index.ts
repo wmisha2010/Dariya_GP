@@ -190,7 +190,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.23 (brain v4.68) — расширили extractImageIntent: нарисовать, нарисвать, вопрос «как нарисовать» остаётся вопросом'
+const VERSION = 'v0.7.24 (brain v4.69) — уточнение стиля к предыдущей картинке («а в фото стиле?»)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -3266,7 +3266,17 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   // 1б) Рисование (v0.3.22): «нарисуй …» — это image-модель, не текстовый LLM.
   // Для фото/GIF интент не проверяем: пришло вложение — его смотрим, а не рисуем.
-  const imagePrompt = isMedia ? null : extractImageIntent(command)
+  let imagePrompt = isMedia ? null : extractImageIntent(command)
+  // Уточнение стиля к предыдущей картинке: «а в фото стиле?», «в акварели» и т.п.
+  // Берём промпт прошлой картинки из истории и добавляем стиль.
+  if (!imagePrompt && !isMedia && /стил|фото|акварел|масл|скетч|аниме|3d|3д/i.test(command)) {
+    const lastDraw = [...history].reverse().find((h) => h.role === 'assistant' && /\[нарисовала картинку:\s*(.+)\]/.test(h.content))
+    if (lastDraw) {
+      const m = lastDraw.content.match(/\[нарисовала картинку:\s*(.+)\]/)
+      const prevPrompt = (m?.[1] || '').trim()
+      if (prevPrompt) imagePrompt = `${prevPrompt}, ${command.replace(/^а\s+/i, '').trim()}`
+    }
+  }
   if (imagePrompt) {
     action.current = 'upload_photo' // статус «отправляет фото» вместо «печатает»
     const r = await generateImage(imagePrompt, {
