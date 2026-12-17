@@ -2534,12 +2534,24 @@ console.log('\n── handleMessage: дни рождения ──')
     date: Math.floor(Date.now() / 1000),
     chat: { id: groupChat, type: 'supergroup', is_forum: true },
     from: { id: 501, is_bot: false, first_name: 'Вася' },
-    text: 'Дария, у кого скоро день рождения?',
+    text: 'Дария, дни рождения',
   }, groupEnv, ctx)
   const groupReply = sentMessages.slice(beforeGroup).join('\n')
   check('ДР: в группе ответ содержит список', /Дни рождения/.test(groupReply))
   check('ДР: в группе есть Костя', /Костя/.test(groupReply))
   check('ДР: в группе есть Сергей', /Сергей/.test(groupReply))
+
+  const beforeFirst = sentMessages.length
+  await handleMessage({
+    message_id: 91015,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: groupChat, type: 'supergroup', is_forum: true },
+    from: { id: 501, is_bot: false, first_name: 'Вася' },
+    text: 'Дария, у кого скоро день рождения?',
+  }, groupEnv, ctx)
+  const firstReply = sentMessages.slice(beforeFirst).join('\n')
+  check('ДР: скоро — только один (первый)', /День рождения/.test(firstReply) && !/Дни рождения/.test(firstReply))
+  check('ДР: скоро — есть Сергей', /Сергей/.test(firstReply))
 
   chatMemberStatuses.set('7001', 'member')
   const privateEnv = { ...env, DB: db, MUSIC_CHAT_ID: String(groupChat), MUSIC_THREAD_ID: '821', BIRTHDAY_THREAD_ID: '37888' }
