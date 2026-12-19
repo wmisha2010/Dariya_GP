@@ -191,7 +191,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.47 (brain v4.76) — долговременная память группы'
+const VERSION = 'v0.7.48 (brain v4.77) — персистентный cursor + тесты GroupMemory'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -233,7 +233,8 @@ CREATE INDEX IF NOT EXISTS chat_participants_chat_idx ON chat_participants(chat_
 CREATE TABLE IF NOT EXISTS news_snapshots ("chat_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "message_id" INTEGER NOT NULL, "created_at" INTEGER NOT NULL, "content" TEXT NOT NULL, PRIMARY KEY(chat_id, user_id, message_id));
 CREATE TABLE IF NOT EXISTS birthdays ("chat_id" TEXT NOT NULL, "username" TEXT NOT NULL, "name" TEXT NOT NULL DEFAULT '', "month" INTEGER NOT NULL, "day" INTEGER NOT NULL, "sent_year" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, username));
 CREATE TABLE IF NOT EXISTS "GroupMemory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "authorUserId" TEXT, "authorLabel" TEXT NOT NULL DEFAULT '', "content" TEXT NOT NULL, "category" TEXT NOT NULL DEFAULT 'fact', "createdAt" TEXT NOT NULL, "lastUsedAt" TEXT, "useCount" INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId","id");`
+CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId","id");
+CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);`
 
 async function migrateSchema(db: any): Promise<void> {
   for (const sql of [
@@ -577,13 +578,60 @@ async function saveFact(chatId: number, userId: number, fact: string, env: Env):
 // предпочтения. Отдельно от личных фактов (ChatMemory).
 
 const groupMemoryExtractedAt = new Map<number, number>() // chatId -> timestamp последнего извлечения
-const groupMemoryProcessedUpTo = new Map<number, number>() // chatId -> id последнего обработанного сообщения groupChatter
+const groupMemoryProcessedUpTo = new Map<number, number>() // chatId -> id последнего обработанного сообщения groupChatter (кэш)
+const groupMemoryCursorCache = new Map<number, number>() // chatId -> lastProcessedId (кэш D1)
+
+async function loadGroupMemoryCursor(chatId: number, env: Env): Promise<number> {
+  if (groupMemoryCursorCache.has(chatId)) return groupMemoryCursorCache.get(chatId) || 0
+  const db = await ensureSchema(env)
+  if (!db) return groupMemoryProcessedUpTo.get(chatId) || 0
+  try {
+    const res = await db.prepare("SELECT lastProcessedId FROM GroupMemoryCursor WHERE chatId = ?").bind(String(chatId)).all()
+    const val = Number(res?.results?.[0]?.lastProcessedId) || 0
+    groupMemoryCursorCache.set(chatId, val)
+    return val
+  } catch (e) {
+    console.error('loadGroupMemoryCursor error', e)
+    return groupMemoryProcessedUpTo.get(chatId) || 0
+  }
+}
+
+async function saveGroupMemoryCursor(chatId: number, oldCursor: number, newCursor: number, env: Env): Promise<boolean> {
+  const db = await ensureSchema(env)
+  if (!db) {
+    groupMemoryProcessedUpTo.set(chatId, newCursor)
+    groupMemoryCursorCache.set(chatId, newCursor)
+    return true
+  }
+  try {
+    // Optimistic lock: обновляем только если cursor не изменился
+    const res = await db.prepare("UPDATE GroupMemoryCursor SET lastProcessedId = ?, updatedAt = ? WHERE chatId = ? AND lastProcessedId = ?").bind(newCursor, new Date().toISOString(), String(chatId), oldCursor).run()
+    const changed = Number(res?.meta?.changes) || 0
+    if (changed > 0) {
+      groupMemoryProcessedUpTo.set(chatId, newCursor)
+      groupMemoryCursorCache.set(chatId, newCursor)
+      return true
+    }
+    // Если записи нет — вставляем
+    const ins = await db.prepare("INSERT OR IGNORE INTO GroupMemoryCursor (chatId, lastProcessedId, updatedAt) VALUES (?,?,?)").bind(String(chatId), newCursor, new Date().toISOString()).run()
+    const insChanged = Number(ins?.meta?.changes) || 0
+    if (insChanged > 0) {
+      groupMemoryProcessedUpTo.set(chatId, newCursor)
+      groupMemoryCursorCache.set(chatId, newCursor)
+      return true
+    }
+    return false
+  } catch (e) {
+    console.error('saveGroupMemoryCursor error', e)
+    return false
+  }
+}
 
 async function saveGroupMemory(chatId: number, authorUserId: string | null, authorLabel: string, content: string, category: string, env: Env): Promise<boolean> {
   const text = String(content || '').trim().slice(0, 300)
   if (!text || text.length < 5) return false
   // Фильтр секретов
-  if (/\b(password|пароль|token|токен|api[_-]?key|secret|секрет|bearer)\b/i.test(text)) return false
+  if (/(password|пароль|token|токен|api[_-]?key|secret|секрет|bearer)/i.test(text)) return false
   const db = await ensureSchema(env)
   if (!db) return false
   try {
@@ -656,8 +704,9 @@ async function clearGroupMemories(chatId: number, env: Env): Promise<void> {
 async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void> {
   const buf = groupChatter.get(chatId) || []
   if (buf.length < 5) return
-  const lastProcessed = groupMemoryProcessedUpTo.get(chatId) || 0
-  const newMsgs = buf.filter((m) => (m.msgId || 0) > lastProcessed)
+  // Загружаем cursor из D1 (персистентный)
+  const lastProcessed = await loadGroupMemoryCursor(chatId, env)
+  const newMsgs = buf.filter((m) => (m.msgId || m.t || 0) > lastProcessed)
   if (newMsgs.length < 5) return
   // Защита от частых LLM-вызовов: не чаще раз в 2 минуты
   const lastExtract = groupMemoryExtractedAt.get(chatId) || 0
@@ -669,11 +718,17 @@ async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void
     for (const e of extracted) {
       await saveGroupMemory(chatId, null, e.who, e.what, e.category, env)
     }
-    // Обновляем processedUpTo
-    const maxId = Math.max(...newMsgs.map((m) => m.msgId || 0))
-    if (maxId > 0) groupMemoryProcessedUpTo.set(chatId, maxId)
+    // Обновляем cursor ТОЛЬКО после успешного извлечения и сохранения
+    const maxId = Math.max(...newMsgs.map((m) => m.msgId || m.t || 0))
+    if (maxId > 0) {
+      const saved = await saveGroupMemoryCursor(chatId, lastProcessed, maxId, env)
+      if (!saved) {
+        console.error('maybeExtractGroupMemories: cursor update failed (concurrent?)')
+      }
+    }
   } catch (err) {
     console.error('maybeExtractGroupMemories error', err)
+    // Не обновляем cursor при ошибке — сообщения будут обработаны повторно
   }
 }
 
@@ -2745,6 +2800,24 @@ type MessageDeps = { search?: typeof webSearch }
 
 /** Обработчик одного сообщения. deps.search — точка подмены для тестов;
  *  в проде всегда используется webSearch из brain.js. */
+export async function saveGroupMemoryExport(chatId: number, authorUserId: string | null, authorLabel: string, content: string, category: string, env: Env): Promise<boolean> {
+  return saveGroupMemory(chatId, authorUserId, authorLabel, content, category, env)
+}
+export async function loadGroupMemoriesExport(chatId: number, env: Env, limit?: number) {
+  return loadGroupMemories(chatId, env, limit)
+}
+export async function deleteGroupMemoryExport(chatId: number, id: number, env: Env): Promise<boolean> {
+  return deleteGroupMemory(chatId, id, env)
+}
+export async function clearGroupMemoriesExport(chatId: number, env: Env): Promise<void> {
+  return clearGroupMemories(chatId, env)
+}
+export async function loadGroupMemoryCursorExport(chatId: number, env: Env): Promise<number> {
+  return loadGroupMemoryCursor(chatId, env)
+}
+export async function saveGroupMemoryCursorExport(chatId: number, oldCursor: number, newCursor: number, env: Env): Promise<boolean> {
+  return saveGroupMemoryCursor(chatId, oldCursor, newCursor, env)
+}
 export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, deps: MessageDeps = {}): Promise<void> {
   const isPrivate = msg.chat?.type === 'private'
   const isGroup = !isPrivate
