@@ -191,7 +191,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.44 (brain v4.75) — вмешательство без реплая'
+const VERSION = 'v0.7.45 (brain v4.75) — вмешательство с реплаем по номеру'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -652,7 +652,7 @@ function extractFactsRegex(text: string): string[] {
  *  (Telegram не присылает нерелевантные сообщения, флаг inert, но безвреден). */
 const GROUP_CHATTER_MAX = 15
 const GROUP_CHATTER_TTL_MS = 10 * 60 * 1000
-const groupChatter = new Map<number, Array<{ who: string; text: string; t: number }>>()
+const groupChatter = new Map<number, Array<{ who: string; text: string; t: number; msgId?: number }>>()
 const groupChatterCounter = new Map<number, number>()
 
 /** Записать реплику группы (только не адресованные боту сообщения; ботов и команды долой) */
@@ -666,7 +666,7 @@ function recordGroupChatter(chatId: number, msg: any, on: boolean): void {
   const who = from
     ? telegramSenderLabel(from)
     : `[канал: ${String(senderChat?.title || 'канал').replace(/\s+/g, ' ').trim().slice(0, 40) || 'канал'}]`
-  buf.push({ who, text: text.slice(0, 200), t: Date.now() })
+  buf.push({ who, text: text.slice(0, 200), t: Date.now(), msgId: msg?.message_id })
   while (buf.length > GROUP_CHATTER_MAX) buf.shift()
   groupChatter.set(chatId, buf)
   if (groupChatter.size > 50) {
@@ -2860,7 +2860,16 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
           // Вмешиваемся: генерируем короткую реплику через LLM
           try {
             const gHistory = await loadHistory(chatId, userId, env)
-            const gReply = await askLLM([{ role: 'user', content: '[вмешайся в разговор короткой репликой по теме разговора или [SKIP]. Отвечай по делу, не отвлекайся. Если не знаешь что сказать — [SKIP].' }], {
+            const fresh = (groupChatter.get(chatId) || []).filter((m) => Date.now() - m.t < GROUP_CHATTER_TTL_MS)
+            const idMap = new Map<number, number>()
+            const contextLines = fresh.map((m, i) => {
+              if (m.msgId) idMap.set(i + 1, m.msgId)
+              return `${i + 1}. ${m.who}: ${m.text}`
+            })
+            const groupContextText = fresh.length
+              ? ['[Свежий контекст группы — реплики участников за последние минуты, говорили между собой, не с тобой; используй как фон, если он помогает ответу]', ...contextLines].join('\n')
+              : ''
+            const gReply = await askLLM([{ role: 'user', content: '[вмешайся в разговор короткой репликой или [SKIP]. Если реплика отвечает на конкретное сообщение из контекста — верни "reply:<номер>: текст". Иначе просто текст. Отвечай по делу.]' }], {
               coarenaKey: env.COARENA_API_KEY || '',
               coarenaModel: env.COARENA_MODEL || '',
               openrouterKey: env.OPENROUTER_API_KEY || '',
@@ -2881,13 +2890,23 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
               webContext: '',
               memory: await loadFacts(chatId, userId, env),
               senderContext: '',
-              groupChatter: buildGroupContext(chatId, chatterOn),
+              groupChatter: groupContextText,
               hostileToBot: false,
               tz: env.TIMEZONE || 'Europe/Moscow',
             })
             if (gReply && gReply.trim() && gReply.trim() !== '[SKIP]') {
-              await sendMessage(token, chatId, gReply.trim())
-              await appendMessage(chatId, userId, 'assistant', gReply.trim(), env)
+              const replyMatch = gReply.trim().match(/^reply:(\d+):\s*([\s\S]+)$/i)
+              let textToSend = gReply.trim()
+              let replyTo: number | undefined
+              if (replyMatch) {
+                const num = parseInt(replyMatch[1], 10)
+                textToSend = replyMatch[2].trim()
+                replyTo = idMap.get(num)
+              }
+              if (textToSend && textToSend !== '[SKIP]') {
+                await sendMessage(token, chatId, textToSend, replyTo)
+                await appendMessage(chatId, userId, 'assistant', textToSend, env)
+              }
             }
           } catch (e) {
             console.error('group chatter reply failed', e)
