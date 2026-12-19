@@ -191,7 +191,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.40 (brain v4.75) — очеловеченный стиль общения'
+const VERSION = 'v0.7.41 (brain v4.75) — бот иногда вмешивается в разговор'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -653,6 +653,7 @@ function extractFactsRegex(text: string): string[] {
 const GROUP_CHATTER_MAX = 15
 const GROUP_CHATTER_TTL_MS = 10 * 60 * 1000
 const groupChatter = new Map<number, Array<{ who: string; text: string; t: number }>>()
+const groupChatterCounter = new Map<number, number>()
 
 /** Записать реплику группы (только не адресованные боту сообщения; ботов и команды долой) */
 function recordGroupChatter(chatId: number, msg: any, on: boolean): void {
@@ -2848,6 +2849,51 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection) {
       // не к нам обращение — но в группе это фон разговора: запоминаем как свежий контекст
       recordGroupChatter(chatId, msg, chatterOn)
+      // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся
+      if (isGroup && chatterOn) {
+        const cnt = (groupChatterCounter.get(chatId) || 0) + 1
+        groupChatterCounter.set(chatId, cnt)
+        const threshold = 6
+        const prob = 0.25
+        if (cnt >= threshold && Math.random() < prob) {
+          groupChatterCounter.set(chatId, 0)
+          // Вмешиваемся: генерируем короткую реплику через LLM
+          try {
+            const gHistory = await loadHistory(chatId, userId, env)
+            const gReply = await askLLM([{ role: 'user', content: '[вмешайся в разговор короткой репликой или [SKIP]]' }], {
+              coarenaKey: env.COARENA_API_KEY || '',
+              coarenaModel: env.COARENA_MODEL || '',
+              openrouterKey: env.OPENROUTER_API_KEY || '',
+              seekKey: env.SEEK_API_KEY || '',
+              seekBaseUrl: env.SEEK_BASE_URL || '',
+              seekModel: env.SEEK_MODEL || '',
+              tokenharborKey: env.TOKENHARBOR_API_KEY || '',
+              tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
+              tokenharborModel: env.TOKENHARBOR_MODEL || '',
+              dlKey: env.DL_API_KEY || '',
+              dlBaseUrl: env.DL_BASE_URL || '',
+              dlModel: env.DL_MODEL || '',
+              openrouterModel: env.OPENROUTER_MODEL || '',
+              geminiKey: env.GEMINI_API_KEY || '',
+              geminiBaseUrl: env.GEMINI_BASE_URL || '',
+              aiBinding: env.AI,
+              geminiModel: env.GEMINI_MODEL || '',
+              webContext: '',
+              memory: await loadFacts(chatId, userId, env),
+              senderContext: '',
+              groupChatter: buildGroupContext(chatId, chatterOn),
+              hostileToBot: false,
+              tz: env.TIMEZONE || 'Europe/Moscow',
+            })
+            if (gReply && gReply.trim() && gReply.trim() !== '[SKIP]') {
+              await sendMessage(token, chatId, gReply.trim(), msg.message_id)
+              await appendMessage(chatId, userId, 'assistant', gReply.trim(), env)
+            }
+          } catch (e) {
+            console.error('group chatter reply failed', e)
+          }
+        }
+      }
       return
     }
 
