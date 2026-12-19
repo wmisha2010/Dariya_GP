@@ -3778,7 +3778,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
   // Загрузка воспоминаний группы для контекста
   const groupMemoryList = isGroup ? await loadGroupMemories(chatId, env, 100) : []
-  const groupMemoryStrings = groupMemoryList.map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU')})`)
+  // Не повторять воспоминания, использованные за последние 24 часа
+  const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000
+  const freshMemories = groupMemoryList.filter((m) => !m.lastUsedAt || new Date(m.lastUsedAt).getTime() < oneDayAgo)
+  const groupMemoryStrings = freshMemories.map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU')})`)
 
   // 2а) Сначала интернет, потом ответ: поиск на КАЖДЫЙ вопрос (v0.3.19, не
   // только по ключевым словам — владелец попросил «хоть что спрошу — должна
@@ -4239,6 +4242,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     // бесплатные модели Coarena медленные на длинных промптах, 18 с не хватало.
     budgetMs: 25000,
   })
+  // Помечаем переданные воспоминания как использованные
+  if (isGroup && freshMemories.length) {
+    for (const m of freshMemories) void markGroupMemoryUsed(chatId, m.id, env)
+  }
 
   let reply: string
   if (newsDigest) {
