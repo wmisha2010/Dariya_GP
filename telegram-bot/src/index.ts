@@ -191,7 +191,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.45 (brain v4.75) — вмешательство с реплаем по номеру'
+const VERSION = 'v0.7.46 (brain v4.75) — вмешательство только в чате -1002565914866'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2847,10 +2847,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }
     }
     if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection) {
+      // Вмешательство — только в чате -1002565914866 (MUSIC_CHAT_ID)
+      const chatterChatId = Number(env.MUSIC_CHAT_ID || '-1002565914866')
+      const isChatterChat = chatId === chatterChatId
       // не к нам обращение — но в группе это фон разговора: запоминаем как свежий контекст
       recordGroupChatter(chatId, msg, chatterOn)
-      // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся
-      if (isGroup && chatterOn) {
+      // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся (только в нужном чате)
+      if (isGroup && chatterOn && isChatterChat) {
         const cnt = (groupChatterCounter.get(chatId) || 0) + 1
         groupChatterCounter.set(chatId, cnt)
         const threshold = 15
