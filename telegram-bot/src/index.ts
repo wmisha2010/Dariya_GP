@@ -191,7 +191,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.41 (brain v4.75) — бот иногда вмешивается в разговор'
+const VERSION = 'v0.7.42 (brain v4.75) — реже вмешивается, отвечает по делу'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2853,14 +2853,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (isGroup && chatterOn) {
         const cnt = (groupChatterCounter.get(chatId) || 0) + 1
         groupChatterCounter.set(chatId, cnt)
-        const threshold = 6
+        const threshold = 10
         const prob = 0.25
         if (cnt >= threshold && Math.random() < prob) {
           groupChatterCounter.set(chatId, 0)
           // Вмешиваемся: генерируем короткую реплику через LLM
           try {
             const gHistory = await loadHistory(chatId, userId, env)
-            const gReply = await askLLM([{ role: 'user', content: '[вмешайся в разговор короткой репликой или [SKIP]]' }], {
+            const gReply = await askLLM([{ role: 'user', content: '[вмешайся в разговор короткой репликой по теме разговора или [SKIP]. Отвечай по делу, не отвлекайся. Если не знаешь что сказать — [SKIP].' }], {
               coarenaKey: env.COARENA_API_KEY || '',
               coarenaModel: env.COARENA_MODEL || '',
               openrouterKey: env.OPENROUTER_API_KEY || '',
