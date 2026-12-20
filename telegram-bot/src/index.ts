@@ -192,7 +192,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.49 (brain v4.78) — воспоминания в личке + отладка'
+const VERSION = 'v0.7.50 (brain v4.78) — персистентный буфер чата в D1'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -235,7 +235,9 @@ CREATE TABLE IF NOT EXISTS news_snapshots ("chat_id" TEXT NOT NULL, "user_id" TE
 CREATE TABLE IF NOT EXISTS birthdays ("chat_id" TEXT NOT NULL, "username" TEXT NOT NULL, "name" TEXT NOT NULL DEFAULT '', "month" INTEGER NOT NULL, "day" INTEGER NOT NULL, "sent_year" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, username));
 CREATE TABLE IF NOT EXISTS "GroupMemory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "authorUserId" TEXT, "authorLabel" TEXT NOT NULL DEFAULT '', "content" TEXT NOT NULL, "category" TEXT NOT NULL DEFAULT 'fact', "createdAt" TEXT NOT NULL, "lastUsedAt" TEXT, "useCount" INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId","id");
-CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);`
+CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_t_idx" ON "GroupChatterBuffer"("chatId","t");`
 
 async function migrateSchema(db: any): Promise<void> {
   for (const sql of [
@@ -722,7 +724,17 @@ async function clearGroupMemories(chatId: number, env: Env): Promise<void> {
 
 /** Гибридное извлечение воспоминаний: запускается, если есть ≥5 новых реплик в буфере. */
 async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void> {
-  const buf = groupChatter.get(chatId) || []
+  let buf = groupChatter.get(chatId) || []
+  if (!buf.length) {
+    const db = await ensureSchema(env)
+    if (db) {
+      try {
+        const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+        const loaded = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: r.t, msgId: r.msgId }))
+        if (loaded.length) { buf = loaded; groupChatter.set(chatId, buf) }
+      } catch (e) { console.error('maybeExtract load error', e) }
+    }
+  }
   if (buf.length < 5) return
   // Загружаем cursor из D1 (персистентный)
   const lastProcessed = await loadGroupMemoryCursor(chatId, env)
@@ -915,32 +927,47 @@ const groupMemoryClearPending = new Map<number, number>()
 const groupMemoryOwnerList = new Map<number, Array<{ chatId: string; id: number }>>() // для удаления в личке владельца
 
 /** Записать реплику группы (только не адресованные боту сообщения; ботов и команды долой) */
-function recordGroupChatter(chatId: number, msg: any, on: boolean): void {
+async function recordGroupChatter(chatId: number, msg: any, on: boolean, env: Env): Promise<void> {
   if (!on) return
   const text = String(msg?.text || msg?.caption || '').trim()
   const from = msg?.from
   const senderChat = msg?.sender_chat
   if (!text || (!from && !senderChat) || text.startsWith('/')) return
-  const buf = groupChatter.get(chatId) || []
   const who = from
     ? telegramSenderLabel(from)
     : `[канал: ${String(senderChat?.title || 'канал').replace(/\s+/g, ' ').trim().slice(0, 40) || 'канал'}]`
-  buf.push({ who, text: text.slice(0, 200), t: Date.now(), msgId: msg?.message_id })
+  const t = Date.now()
+  const msgId = msg?.message_id
+  const entry = { who, text: text.slice(0, 200), t, msgId }
+  const buf = groupChatter.get(chatId) || []
+  buf.push(entry)
   while (buf.length > GROUP_CHATTER_MAX) buf.shift()
   groupChatter.set(chatId, buf)
-  if (groupChatter.size > 50) {
-    // чатов стало слишком много — выкидываем самые старые буферы целиком
-    const oldest = [...groupChatter.entries()]
-      .sort((a, b) => (a[1][0]?.t || 0) - (b[1][0]?.t || 0))
-      .slice(0, groupChatter.size - 50)
-    for (const [id] of oldest) groupChatter.delete(id)
+  // Персистентное сохранение в D1
+  const db = await ensureSchema(env)
+  if (db) {
+    try {
+      await db.prepare('INSERT INTO GroupChatterBuffer (chatId, msgId, who, text, t) VALUES (?,?,?,?,?)').bind(String(chatId), msgId, who, text.slice(0, 200), t).run()
+      await db.prepare('DELETE FROM GroupChatterBuffer WHERE chatId = ? AND id NOT IN (SELECT id FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t DESC LIMIT ?)').bind(String(chatId), String(chatId), GROUP_CHATTER_MAX).run()
+    } catch (e) { console.error('recordGroupChatter persist error', e) }
   }
 }
 
 /** Блок «свежий контекст группы» для промпта; протухшее подчистим. '' если тишина. */
-function buildGroupContext(chatId: number, on: boolean): string {
+async function buildGroupContext(chatId: number, on: boolean, env: Env): Promise<string> {
   if (!on) return ''
-  const fresh = (groupChatter.get(chatId) || []).filter((m) => Date.now() - m.t < GROUP_CHATTER_TTL_MS)
+  let buf = groupChatter.get(chatId) || []
+  if (!buf.length) {
+    const db = await ensureSchema(env)
+    if (db) {
+      try {
+        const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+        const loaded = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: r.t, msgId: r.msgId }))
+        if (loaded.length) { buf = loaded; groupChatter.set(chatId, buf) }
+      } catch (e) { console.error('buildGroupContext load error', e) }
+    }
+  }
+  const fresh = buf.filter((m) => Date.now() - m.t < GROUP_CHATTER_TTL_MS)
   if (fresh.length) groupChatter.set(chatId, fresh)
   else groupChatter.delete(chatId)
   if (!fresh.length) return ''
@@ -951,8 +978,19 @@ function buildGroupContext(chatId: number, on: boolean): string {
 }
 
 /** Тексты свежей болтовни группы — запасной источник города для «погода?» в группе */
-function groupChatterTexts(chatId: number): string[] {
-  return (groupChatter.get(chatId) || [])
+async function groupChatterTexts(chatId: number, env: Env): Promise<string[]> {
+  let buf = groupChatter.get(chatId) || []
+  if (!buf.length) {
+    const db = await ensureSchema(env)
+    if (db) {
+      try {
+        const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+        const loaded = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: r.t, msgId: r.msgId }))
+        if (loaded.length) { buf = loaded; groupChatter.set(chatId, buf) }
+      } catch (e) { console.error('groupChatterTexts load error', e) }
+    }
+  }
+  return buf
     .filter((m) => Date.now() - m.t < GROUP_CHATTER_TTL_MS)
     .map((m) => m.text)
 }
@@ -2885,14 +2923,36 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const groupMemoryCmdAllowed = isGroup || isOwner
   // Отладка для владельца в личке
   if (isOwner && isPrivate && /^проверь\s+память$/i.test(lowerText)) {
-    const bufInfo = [...groupChatter.entries()].map(([cid, buf]) => `чат ${cid}: ${buf.length} сообщений в буфере`)
-    const cursorInfo = [...groupMemoryCursorCache.entries()].map(([cid, cur]) => `чат ${cid}: cursor=${cur}`)
+    const db = await ensureSchema(env)
+    let bufInfo: string[] = []
+    let cursorInfo: string[] = []
+    if (db) {
+      try {
+        const res = await db.prepare('SELECT chatId, COUNT(*) as c FROM GroupChatterBuffer GROUP BY chatId').all()
+        bufInfo = (res?.results || []).map((r: any) => `чат ${r.chatId}: ${r.c} сообщений в буфере`)
+      } catch (e) { console.error('check memory buf error', e) }
+      try {
+        const res = await db.prepare('SELECT chatId, lastProcessedId FROM GroupMemoryCursor').all()
+        cursorInfo = (res?.results || []).map((r: any) => `чат ${r.chatId}: cursor=${r.lastProcessedId}`)
+      } catch (e) { console.error('check memory cursor error', e) }
+    }
+    // fallback to in-memory cache
+    if (!bufInfo.length) bufInfo = [...groupChatter.entries()].map(([cid, buf]) => `чат ${cid}: ${buf.length} сообщений в буфере (кэш)`)
+    if (!cursorInfo.length) cursorInfo = [...groupMemoryCursorCache.entries()].map(([cid, cur]) => `чат ${cid}: cursor=${cur}`)
     const lines = ['Буферы:', ...(bufInfo.length ? bufInfo : ['  (пусто)']), 'Курсоры:', ...(cursorInfo.length ? cursorInfo : ['  (пусто)'])]
     await sendMessage(token, chatId, lines.join('\n'))
     return
   }
   if (isOwner && isPrivate && /^извлеки\s+сейчас$/i.test(lowerText)) {
-    const chats = [...groupChatter.keys()]
+    const db = await ensureSchema(env)
+    let chats: number[] = []
+    if (db) {
+      try {
+        const res = await db.prepare('SELECT DISTINCT chatId FROM GroupChatterBuffer').all()
+        chats = (res?.results || []).map((r: any) => Number(r.chatId)).filter((n: number) => !isNaN(n))
+      } catch (e) { console.error('extract now list error', e) }
+    }
+    if (!chats.length) chats = [...groupChatter.keys()]
     if (!chats.length) {
       await sendMessage(token, chatId, 'Буферы пусты. Нужно, чтобы в группе пообщались.')
       return
@@ -2998,7 +3058,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       ? normalizeTelegramSender(msg.from).display
       : String(msg.sender_chat?.title || 'бот').replace(/\s+/g, ' ').trim() || 'бот'
     await appendMessage(chatId, Number(msg.from?.id ?? msg.sender_chat?.id ?? 0), 'user', `[${botAuthor}]: ${text}`, env)
-    recordGroupChatter(chatId, msg, chatterOn)
+    await recordGroupChatter(chatId, msg, chatterOn, env)
     return
   }
 
@@ -3224,7 +3284,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       const chatterChatId = Number(env.MUSIC_CHAT_ID || '-1002565914866')
       const isChatterChat = chatId === chatterChatId
       // не к нам обращение — но в группе это фон разговора: запоминаем как свежий контекст
-      recordGroupChatter(chatId, msg, chatterOn)
+      await recordGroupChatter(chatId, msg, chatterOn, env)
       // Фоновое извлечение воспоминаний каждые ~15 сообщений (в любой группе)
       if (isGroup && chatterOn) {
         const gmcnt = (groupMemoryMsgCounter.get(chatId) || 0) + 1
@@ -3759,7 +3819,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         webContext: '',
         memory: qFacts,
         senderContext,
-        groupChatter: isPrivate ? '' : buildGroupContext(chatId, chatterOn),
+        groupChatter: isPrivate ? '' : await buildGroupContext(chatId, chatterOn, env),
         hostileToBot,
         tz,
       })
@@ -3958,7 +4018,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // своя история → цитата из reply (withCityContext идёт с конца).
   const storedCity = await loadWeatherCity(chatId, userId, env)
   const cityHints = (isGroup
-    ? [...memoryFacts, ...groupChatterTexts(chatId), ...(storedCity ? [`погода в ${storedCity}`] : []), ...prevUserTexts, quotedContext]
+    ? [...memoryFacts, ...(await groupChatterTexts(chatId, env)), ...(storedCity ? [`погода в ${storedCity}`] : []), ...prevUserTexts, quotedContext]
     : [...memoryFacts, ...(storedCity ? [`погода в ${storedCity}`] : []), ...prevUserTexts]).filter(Boolean)
   // «Погугли / поищи / проверь / жду» без темы: ищем то, о чём говорили в
   // предыдущих репликах (город, тему погоды), а не само слово «погугли».
@@ -4387,7 +4447,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     memory: memoryFacts,
     groupMemory: groupMemoryStrings,
     senderContext,
-    groupChatter: isPrivate ? '' : buildGroupContext(chatId, chatterOn),
+    groupChatter: isPrivate ? '' : await buildGroupContext(chatId, chatterOn, env),
     hostileToBot,
     trackContext,
     tz,
