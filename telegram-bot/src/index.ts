@@ -184,6 +184,7 @@ export interface Env {
   SERPER_BASE_URL?: string
   MUSIC_CHAT_ID?: string
   MUSIC_THREAD_ID?: string
+  OWNER_ID?: string
   BIRTHDAY_THREAD_ID?: string
   OWNER_USER_ID?: string
   OWNER_USERNAME?: string
@@ -191,7 +192,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.48 (brain v4.77) — персистентный cursor + тесты GroupMemory'
+const VERSION = 'v0.7.49 (brain v4.78) — воспоминания в личке + отладка'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -678,6 +679,25 @@ async function loadGroupMemories(chatId: number, env: Env, limit: number = 100):
   }
 }
 
+async function loadAllGroupMemories(env: Env, limit: number = 200): Promise<Array<{ chatId: string; id: number; authorLabel: string; content: string; category: string; createdAt: string }>> {
+  const db = await ensureSchema(env)
+  if (!db) return []
+  try {
+    const res = await db.prepare("SELECT chatId, id, authorLabel, content, category, createdAt FROM GroupMemory ORDER BY chatId, id DESC LIMIT ?").bind(limit).all()
+    return (res?.results ?? []).map((r: any) => ({
+      chatId: String(r.chatId),
+      id: Number(r.id),
+      authorLabel: String(r.authorLabel || ''),
+      content: String(r.content || ''),
+      category: String(r.category || 'fact'),
+      createdAt: String(r.createdAt || ''),
+    }))
+  } catch (e) {
+    console.error('loadAllGroupMemories error', e)
+    return []
+  }
+}
+
 async function deleteGroupMemory(chatId: number, id: number, env: Env): Promise<boolean> {
   const db = await ensureSchema(env)
   if (!db) return false
@@ -707,7 +727,10 @@ async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void
   // Загружаем cursor из D1 (персистентный)
   const lastProcessed = await loadGroupMemoryCursor(chatId, env)
   const newMsgs = buf.filter((m) => (m.msgId || m.t || 0) > lastProcessed)
-  if (newMsgs.length < 5) return
+  if (newMsgs.length < 5) {
+    console.log(`[GM] chat=${chatId} buf=${buf.length} new=${newMsgs.length} lastProcessed=${lastProcessed} — мало новых, пропуск`)
+    return
+  }
   // Защита от частых LLM-вызовов: не чаще раз в 2 минуты
   const lastExtract = groupMemoryExtractedAt.get(chatId) || 0
   if (Date.now() - lastExtract < 2 * 60 * 1000) return
@@ -715,6 +738,7 @@ async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void
   try {
     const contextText = newMsgs.map((m) => `${m.who}: ${m.text}`).join('\n')
     const extracted = await extractGroupMemories(contextText, env)
+    console.log(`[GM] chat=${chatId} extracted=${extracted.length} items: ${JSON.stringify(extracted)}`)
     for (const e of extracted) {
       await saveGroupMemory(chatId, null, e.who, e.what, e.category, env)
     }
@@ -888,6 +912,7 @@ const groupChatter = new Map<number, Array<{ who: string; text: string; t: numbe
 const groupChatterCounter = new Map<number, number>()
 const groupMemoryMsgCounter = new Map<number, number>()
 const groupMemoryClearPending = new Map<number, number>()
+const groupMemoryOwnerList = new Map<number, Array<{ chatId: string; id: number }>>() // для удаления в личке владельца
 
 /** Записать реплику группы (только не адресованные боту сообщения; ботов и команды долой) */
 function recordGroupChatter(chatId: number, msg: any, on: boolean): void {
@@ -2853,21 +2878,68 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   if (!text && !isMedia && !isVoice && !incomingPlan.audioOnly) return
 
-  // Команды управления долговременной памятью группы
   const lowerText = text.toLowerCase().trim()
-  if (isGroup && /^покажи\s+воспоминания|^воспоминания\s*$|^что\s+помнишь\s*$/i.test(lowerText)) {
-    const mems = await loadGroupMemories(chatId, env, 100)
+  const isOwner = isPrivate && String(msg.from?.id ?? '') === String(env.OWNER_ID || '')
+  // Команды управления долговременной памятью группы
+  // В группе — как раньше. В личке — только для владельца (OWNER_ID), показывает все чаты.
+  const groupMemoryCmdAllowed = isGroup || isOwner
+  // Отладка для владельца в личке
+  if (isOwner && isPrivate && /^проверь\s+память$/i.test(lowerText)) {
+    const bufInfo = [...groupChatter.entries()].map(([cid, buf]) => `чат ${cid}: ${buf.length} сообщений в буфере`)
+    const cursorInfo = [...groupMemoryCursorCache.entries()].map(([cid, cur]) => `чат ${cid}: cursor=${cur}`)
+    const lines = ['Буферы:', ...(bufInfo.length ? bufInfo : ['  (пусто)']), 'Курсоры:', ...(cursorInfo.length ? cursorInfo : ['  (пусто)'])]
+    await sendMessage(token, chatId, lines.join('\n'))
+    return
+  }
+  if (isOwner && isPrivate && /^извлеки\s+сейчас$/i.test(lowerText)) {
+    const chats = [...groupChatter.keys()]
+    if (!chats.length) {
+      await sendMessage(token, chatId, 'Буферы пусты. Нужно, чтобы в группе пообщались.')
+      return
+    }
+    let total = 0
+    for (const c of chats) {
+      try { await maybeExtractGroupMemories(c, env); total++ } catch (e) { console.error('manual extract err', e) }
+    }
+    const cnt = await loadAllGroupMemories(env, 1000)
+    await sendMessage(token, chatId, `Извлечение запущено для ${chats.length} чатов. Всего воспоминаний: ${cnt.length}`)
+    return
+  }
+  if (groupMemoryCmdAllowed && /^покажи\s+воспоминания|^воспоминания\s*$|^что\s+помнишь\s*$/i.test(lowerText)) {
+    let mems: any[] = []
+    if (isOwner && isPrivate) {
+      const all = await loadAllGroupMemories(env, 200)
+      mems = all
+      // Сохраняем маппинг для удаления
+      groupMemoryOwnerList.set(chatId, all.map((m) => ({ chatId: m.chatId, id: m.id })))
+      setTimeout(() => groupMemoryOwnerList.delete(chatId), 5 * 60 * 1000)
+    } else {
+      const g = await loadGroupMemories(chatId, env, 100)
+      mems = g.map((m) => ({ chatId: String(chatId), id: m.id, authorLabel: m.authorLabel, content: m.content, category: m.category, createdAt: m.createdAt }))
+    }
     if (!mems.length) {
       await sendMessage(token, chatId, 'Пока ничего не запомнила. Общайтесь — я запомню интересное 😏', isPrivate ? undefined : msg.message_id)
       return
     }
-    const lines = mems.map((m, i) => `${i + 1}. [${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU')})`)
-    await sendMessage(token, chatId, `Воспоминания группы (${mems.length}):\n${lines.join('\n')}`, isPrivate ? undefined : msg.message_id)
+    const lines = mems.map((m, i) => `${i + 1}. [${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU')})${isOwner && isPrivate ? '  (чат ' + m.chatId + ')' : ''}`)
+    const header = isOwner && isPrivate ? `Воспоминания (${mems.length}):` : `Воспоминания группы (${mems.length}):`
+    await sendMessage(token, chatId, `${header}\n${lines.join('\n')}`, isPrivate ? undefined : msg.message_id)
     return
   }
   const delMatch = lowerText.match(/^удали\s+воспоминание\s+(\d+)/i)
-  if (isGroup && delMatch) {
+  if (groupMemoryCmdAllowed && delMatch) {
     const num = parseInt(delMatch[1], 10)
+    if (isOwner && isPrivate) {
+      const list = groupMemoryOwnerList.get(chatId)
+      if (!list || num < 1 || num > list.length) {
+        await sendMessage(token, chatId, `Нет воспоминания с номером ${num}. Сначала напиши «покажи воспоминания».`)
+        return
+      }
+      const target = list[num - 1]
+      await deleteGroupMemory(Number(target.chatId), target.id, env)
+      await sendMessage(token, chatId, `Удалила воспоминание ${num}.`)
+      return
+    }
     const mems = await loadGroupMemories(chatId, env, 100)
     if (num < 1 || num > mems.length) {
       await sendMessage(token, chatId, `Нет воспоминания с номером ${num}. Всего: ${mems.length}`, isPrivate ? undefined : msg.message_id)
@@ -2877,16 +2949,28 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     await sendMessage(token, chatId, `Удалила воспоминание ${num}.`, isPrivate ? undefined : msg.message_id)
     return
   }
-  if (isGroup && /^очисти\s+воспоминания|^забудь\s+вс[её]\s*$/i.test(lowerText)) {
-    await sendMessage(token, chatId, 'Точно очистить все воспоминания группы? Напиши «да, очистить» для подтверждения.', isPrivate ? undefined : msg.message_id)
-    // Сохраняем pending-состояние в Map
+  if (groupMemoryCmdAllowed && /^очисти\s+воспоминания|^забудь\s+вс[её]\s*$/i.test(lowerText)) {
+    if (isOwner && isPrivate) {
+      await sendMessage(token, chatId, 'Точно очистить ВСЕ воспоминания во всех чатах? Напиши «да, очистить» для подтверждения.')
+    } else {
+      await sendMessage(token, chatId, 'Точно очистить все воспоминания группы? Напиши «да, очистить» для подтверждения.', isPrivate ? undefined : msg.message_id)
+    }
     groupMemoryClearPending.set(chatId, Date.now())
     return
   }
-  if (isGroup && /^да,?\s*очистить\s*$/i.test(lowerText) && groupMemoryClearPending.has(chatId) && Date.now() - (groupMemoryClearPending.get(chatId) || 0) < 2 * 60 * 1000) {
-    await clearGroupMemories(chatId, env)
-    groupMemoryClearPending.delete(chatId)
-    await sendMessage(token, chatId, 'Все воспоминания группы очищены.', isPrivate ? undefined : msg.message_id)
+  if (groupMemoryCmdAllowed && /^да,?\s*очистить\s*$/i.test(lowerText) && groupMemoryClearPending.has(chatId) && Date.now() - (groupMemoryClearPending.get(chatId) || 0) < 2 * 60 * 1000) {
+    if (isOwner && isPrivate) {
+      // Очистить все чаты
+      const all = await loadAllGroupMemories(env, 1000)
+      const chats = [...new Set(all.map((m) => m.chatId))]
+      for (const c of chats) await clearGroupMemories(Number(c), env)
+      groupMemoryClearPending.delete(chatId)
+      await sendMessage(token, chatId, 'Все воспоминания очищены.')
+    } else {
+      await clearGroupMemories(chatId, env)
+      groupMemoryClearPending.delete(chatId)
+      await sendMessage(token, chatId, 'Все воспоминания группы очищены.', isPrivate ? undefined : msg.message_id)
+    }
     return
   }
 
