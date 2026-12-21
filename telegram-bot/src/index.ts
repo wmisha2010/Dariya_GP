@@ -192,7 +192,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.52 (brain v4.79) — улучшено качество генерации изображений (steps/negative_prompt, обогащённый промпт, отправка без сжатия)'
+const VERSION = 'v0.7.53 (brain v4.80) — генерация: Cloudflare основной (повторы при сетевых ошибках), Pollinations только при дневном лимите нейронов, логирование ошибок Cloudflare API'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'

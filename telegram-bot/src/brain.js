@@ -3801,12 +3801,24 @@ export async function workersAiImage(prompt, opts = {}) {
       ai.run(model, input),
       new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} >20с`)), 20000)),
     ])
+    // Биндинг иногда возвращает объект ошибки вместо throw — логируем точный текст.
+    if (r && typeof r === 'object' && !Array.isArray(r) && (r.error || r.message) && !(typeof r.image === 'string' && r.image.length >= 1000) && !(typeof r === 'string')) {
+      const errMsg = String(r.error || r.message)
+      console.error(`[image] ${label}: ${errMsg}`)
+      return { error: `${errLabel}: ${errMsg}`.slice(0, 200) }
+    }
     const b64 = typeof r === 'string' ? r : (r?.image || '')
-    if (!b64 || b64.length < 1000) return { error: `${errLabel}: пустой ответ` }
+    if (!b64 || b64.length < 1000) {
+      const emptyMsg = (r && (r.error || r.message)) ? String(r.error || r.message) : 'пустой ответ'
+      console.error(`[image] ${label}: ${emptyMsg}`)
+      return { error: `${errLabel}: ${emptyMsg}`.slice(0, 200) }
+    }
     const mime = workersAiImageMime(b64)
     return { image: { b64, mime, model: label } }
   } catch (e) {
-    return { error: `${errLabel}: ` + String(e?.message || e).slice(0, 160) }
+    const msg = String(e?.message || e)
+    console.error(`[image] ${label}: ${msg}`)
+    return { error: `${errLabel}: ${msg}`.slice(0, 200) }
   }
 }
 
@@ -3922,6 +3934,20 @@ export async function translateAnswerRu(text, opts = {}) {
  *  неудача: { error, en, translated, tried, lastError } — tried/lastError есть
  *  всегда (диагностика в /image-test). Общий бюджет ~50 с: рисование идёт
  *  в фоне (waitUntil после ответа Telegram), спешка не критична. */
+/** Ошибка Cloudflare Workers AI = закончился дневной лимит нейронов (4006/3036). */
+export function isDailyNeuronLimitError(err) {
+  const s = String(err || '').toLowerCase()
+  return s.includes('daily free allocation') || s.includes('4006') || s.includes('3036') || s.includes('used up your daily')
+}
+
+/** Сетевая/временная ошибка Cloudflare (таймаут, capacity, abort) — повторяем. */
+export function isNetworkImageError(err) {
+  const s = String(err || '').toLowerCase()
+  return s.includes('таймаут') || s.includes('timeout') || s.includes('capacity temporarily') ||
+    s.includes('temporarily exceeded') || s.includes('fetch failed') || s.includes('network') ||
+    s.includes('aborted') || s.includes('>20с') || s.includes('>8с') || s.includes('econnreset')
+}
+
 export async function generateImage(prompt, opts = {}) {
   const tr = await translateImagePrompt(prompt, opts)
   const en = tr.en || String(prompt || '')
@@ -3933,16 +3959,26 @@ export async function generateImage(prompt, opts = {}) {
     if (g.image) return { image: g.image, en: tr.en, translated: !!tr.translated, translateError: tr.translateError, tried: g.tried || [], lastError: g.lastError || '' }
     tried.push(...(g.tried || []))
     lastError = g.lastError || ''
-    // 2) Pollinations (несколько моделей)
-    const p = await pollinationsImage(en, opts)
-    if (p.image) return { image: p.image, en: tr.en, translated: !!tr.translated, translateError: tr.translateError, tried, lastError }
-    tried.push(...(p.tried || []))
-    lastError = p.error || lastError
-    // 3) Workers AI flux (запасной)
-    const f = await workersAiImage(en, opts)
+    // 2) Workers AI (основной художник) — с 1-2 повторами при сетевых ошибках
+    let f = await workersAiImage(en, opts)
+    if (!f.image && isNetworkImageError(f.error)) {
+      await new Promise((r) => setTimeout(r, 1000))
+      f = await workersAiImage(en, opts)
+      if (!f.image && isNetworkImageError(f.error)) {
+        await new Promise((r) => setTimeout(r, 1500))
+        f = await workersAiImage(en, opts)
+      }
+    }
     if (f.image) return { image: f.image, en: tr.en, translated: !!tr.translated, translateError: tr.translateError, tried, lastError }
     tried.push(`flux-1-schnell: ${f.error || 'неизвестная ошибка'}`)
-    lastError = lastError || f.error || ''
+    lastError = f.error || lastError
+    // 3) Pollinations — ТОЛЬКО если у Cloudflare реально закончился дневной лимит нейронов
+    if (isDailyNeuronLimitError(f.error)) {
+      const p = await pollinationsImage(en, opts)
+      if (p.image) return { image: p.image, en: tr.en, translated: !!tr.translated, translateError: tr.translateError, tried, lastError }
+      tried.push(...(p.tried || []))
+      lastError = p.error || lastError
+    }
     if (attempt === 0) await new Promise((r) => setTimeout(r, 1500))
     else return { error: 'все художники недоступны', en: tr.en, translated: !!tr.translated, translateError: tr.translateError, tried, lastError }
   }

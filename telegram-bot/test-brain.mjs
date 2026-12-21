@@ -2029,38 +2029,32 @@ console.log('── generateImage: художники без ключей ──
   try {
     const png = new Uint8Array(2200)
     png.set([137, 80, 78, 71, 13, 10, 26, 10], 0)
-    // Gemini «протух» (400 API key not valid) → pollinations рисует
+    // Gemini 400 → Workers AI (flux) рисует
+    globalThis.fetch = async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"API key not valid"}}', arrayBuffer: async () => new ArrayBuffer(0) })
+    const aiFlux = { run: async () => ({ image: 'Zmx1eA' + 'A'.repeat(2200) }) }
+    const r1 = await generateImage('кот в берете', { geminiKey: 'протухший', aiBinding: aiFlux })
+    check('Gemini 400 → flux-1-schnell рисует', !!r1.image && r1.image.model === 'flux-1-schnell' && r1.image.mime === 'image/png' && String(r1.image.b64).length > 100)
+    // Workers AI сетевая ошибка → повторы → успех
+    let fluxCalls = 0
+    const aiFlaky = { run: async () => { fluxCalls++; if (fluxCalls < 2) throw new Error('capacity temporarily exceeded, please try again.') ; return { image: 'Zmx1eA' + 'A'.repeat(2200) } } }
+    const r2 = await generateImage('кот', { geminiKey: 'x', aiBinding: aiFlaky })
+    check('Workers AI сетевая ошибка → повтор → flux рисует', !!r2.image && r2.image.model === 'flux-1-schnell' && fluxCalls >= 2)
+    // Workers AI дневной лимит нейронов → Pollinations рисует
     globalThis.fetch = async (url) => {
       const u = String(url)
       if (u.includes('pollinations')) {
         return { ok: true, status: 200, arrayBuffer: async () => png.buffer, headers: { get: (h) => (h === 'content-type' ? 'image/jpeg' : null) } }
       }
-      return { ok: false, status: 400, text: async () => '{"error":{"message":"API key not valid"}}', arrayBuffer: async () => new ArrayBuffer(0) }
-    }
-    const r1 = await generateImage('кот в берете', { geminiKey: 'протухший' })
-    check('Gemini 400 → pollinations рисует (jpeg 1024px)', !!r1.image && r1.image.model === 'pollinations-gptimage' && r1.image.mime === 'image/jpeg' && String(r1.image.b64).length > 100)
-    // pollinations тоже умер → flux из биндинга спасает
-    globalThis.fetch = async (url) => (String(url).includes('pollinations')
-      ? { ok: false, status: 500, arrayBuffer: async () => new ArrayBuffer(0), headers: { get: () => null }, text: async () => '' }
-      : { ok: false, status: 400, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) })
-    const aiFlux = { run: async () => ({ image: 'Zmx1eA' + 'A'.repeat(2200) }) }
-    const r2 = await generateImage('кот', { geminiKey: 'x', aiBinding: aiFlux })
-    check('pollinations 500 → flux-1-schnell спасает', !!r2.image && r2.image.model === 'flux-1-schnell' && r2.image.mime === 'image/png')
-    // webp от pollinations — пропускаем обе модели и берём flux
-    let webpCalls = 0
-    globalThis.fetch = async (url) => {
-      if (String(url).includes('pollinations')) {
-        webpCalls++
-        return { ok: true, status: 200, arrayBuffer: async () => png.buffer, headers: { get: (h) => (h === 'content-type' ? 'image/webp' : null) } }
-      }
       return { ok: false, status: 400, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) }
     }
-    const r3 = await generateImage('кот', { geminiKey: 'x', aiBinding: aiFlux })
-    check('pollinations вернул webp → пропустили и взяли flux', !!r3.image && r3.image.model === 'flux-1-schnell' && webpCalls === 4)
+    const aiLimit = { run: async () => { throw new Error('AiError: 4006: you have used up your daily free allocation of 10,000 neurons') } }
+    const r3 = await generateImage('кот', { geminiKey: 'x', aiBinding: aiLimit })
+    check('Workers AI дневной лимит → pollinations рисует (jpeg)', !!r3.image && r3.image.model === 'pollinations-gptimage' && r3.image.mime === 'image/jpeg' && String(r3.image.b64).length > 100)
     // ничего не работает → честная ошибка со списком попыток
+    globalThis.fetch = async () => ({ ok: false, status: 400, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) })
     const r4 = await generateImage('кот', { geminiKey: 'x' })
-    // tried-элементы дополнены суффиксами («HTTP 400», «mime ... — мимо») — сравниваем как подстроку
-    check('все художники молчат → честная ошибка', !!r4.error && r4.error.includes('все художники') && r4.tried.some((t) => t.includes('pollinations/turbo')) && r4.tried.some((t) => t.includes('flux-1-schnell')))
+    check('все художники молчат → честная ошибка', !!r4.error && r4.error.includes('все художники') && r4.tried.some((t) => t.includes('flux-1-schnell')))
+    check('flux без биндинга → честная ошибка', (await workersAiImage('кот', {})).error === 'нет биндинга AI')
     check('flux без биндинга → честная ошибка', (await workersAiImage('кот', {})).error === 'нет биндинга AI')
   } finally {
     globalThis.fetch = realFetch
