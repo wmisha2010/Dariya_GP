@@ -192,7 +192,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.50 (brain v4.78) — персистентный буфер чата в D1'
+const VERSION = 'v0.7.51 (brain v4.78) — извлечение при каждом сообщении + счётчик в D1'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -628,6 +628,24 @@ async function saveGroupMemoryCursor(chatId: number, oldCursor: number, newCurso
     console.error('saveGroupMemoryCursor error', e)
     return false
   }
+}
+
+/** Счётчик сообщений группы для вмешательства — в D1, чтобы cold start не сбрасывал. */
+async function loadGroupChatterCounterDb(chatId: number, env: Env): Promise<number> {
+  const db = await ensureSchema(env)
+  if (!db) return 0
+  try {
+    const res = await db.prepare("SELECT value FROM bot_settings WHERE key = ?").bind(`groupChatterCounter:${chatId}`).all()
+    return Number(res?.results?.[0]?.value || 0)
+  } catch (e) { console.error('loadGroupChatterCounterDb error', e); return 0 }
+}
+
+async function saveGroupChatterCounterDb(chatId: number, count: number, env: Env): Promise<void> {
+  const db = await ensureSchema(env)
+  if (!db) return
+  try {
+    await db.prepare("INSERT INTO bot_settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").bind(`groupChatterCounter:${chatId}`, String(count), Date.now()).run()
+  } catch (e) { console.error('saveGroupChatterCounterDb error', e) }
 }
 
 async function saveGroupMemory(chatId: number, authorUserId: string | null, authorLabel: string, content: string, category: string, env: Env): Promise<boolean> {
@@ -3285,22 +3303,24 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       const isChatterChat = chatId === chatterChatId
       // не к нам обращение — но в группе это фон разговора: запоминаем как свежий контекст
       await recordGroupChatter(chatId, msg, chatterOn, env)
-      // Фоновое извлечение воспоминаний каждые ~15 сообщений (в любой группе)
+      // Извлечение воспоминаний при каждом сообщении (защита 2 мин + >=5 новых внутри)
       if (isGroup && chatterOn) {
-        const gmcnt = (groupMemoryMsgCounter.get(chatId) || 0) + 1
-        groupMemoryMsgCounter.set(chatId, gmcnt)
-        if (gmcnt % 15 === 0) {
-          void maybeExtractGroupMemories(chatId, env).catch((e) => console.error('bg extract err', e))
-        }
+        void maybeExtractGroupMemories(chatId, env).catch((e) => console.error('bg extract err', e))
       }
-      // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся (только в нужном чате)
+      // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся (только в нужном чате). Счётчик в D1, чтобы cold start не сбрасывал.
       if (isGroup && chatterOn && isChatterChat) {
-        const cnt = (groupChatterCounter.get(chatId) || 0) + 1
+        let cnt = groupChatterCounter.get(chatId)
+        if (cnt === undefined) {
+          cnt = await loadGroupChatterCounterDb(chatId, env)
+        }
+        cnt = (cnt || 0) + 1
         groupChatterCounter.set(chatId, cnt)
+        void saveGroupChatterCounterDb(chatId, cnt, env).catch((e) => console.error('save counter err', e))
         const threshold = 15
         const prob = 0.25
         if (cnt >= threshold && Math.random() < prob) {
           groupChatterCounter.set(chatId, 0)
+          void saveGroupChatterCounterDb(chatId, 0, env).catch((e) => console.error('save counter err', e))
           // Вмешиваемся: генерируем короткую реплику через LLM
           try {
             const gHistory = await loadHistory(chatId, userId, env)
