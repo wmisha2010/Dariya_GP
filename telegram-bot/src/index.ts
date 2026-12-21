@@ -192,7 +192,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.54 (brain v4.80) — фикс ложного срабатывания стиля-уточнения: «год» и «давай» теперь целыми словами'
+const VERSION = 'v0.7.55 (brain v4.80) — автоизвлечение памяти чинится: чтение буфера из D1 + ctx.waitUntil'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -742,17 +742,18 @@ async function clearGroupMemories(chatId: number, env: Env): Promise<void> {
 
 /** Гибридное извлечение воспоминаний: запускается, если есть ≥5 новых реплик в буфере. */
 async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void> {
-  let buf = groupChatter.get(chatId) || []
-  if (!buf.length) {
-    const db = await ensureSchema(env)
-    if (db) {
-      try {
-        const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
-        const loaded = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: r.t, msgId: r.msgId }))
-        if (loaded.length) { buf = loaded; groupChatter.set(chatId, buf) }
-      } catch (e) { console.error('maybeExtract load error', e) }
-    }
+  // Всегда читаем буфер из D1: in-memory кэш изолята ненадёжен,
+  // иначе автоматическое извлечение не срабатывает между cold start.
+  const db0 = await ensureSchema(env)
+  let buf: any[] = []
+  if (db0) {
+    try {
+      const res = await db0.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+      buf = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: Number(r.t), msgId: r.msgId != null ? Number(r.msgId) : undefined }))
+      if (buf.length) groupChatter.set(chatId, buf)
+    } catch (e) { console.error('maybeExtract load error', e) }
   }
+  if (!buf.length) buf = groupChatter.get(chatId) || []
   if (buf.length < 5) return
   // Загружаем cursor из D1 (персистентный)
   const lastProcessed = await loadGroupMemoryCursor(chatId, env)
@@ -957,7 +958,19 @@ async function recordGroupChatter(chatId: number, msg: any, on: boolean, env: En
   const t = Date.now()
   const msgId = msg?.message_id
   const entry = { who, text: text.slice(0, 200), t, msgId }
-  const buf = groupChatter.get(chatId) || []
+  let buf = groupChatter.get(chatId)
+  if (!buf || !buf.length) {
+    const db0 = await ensureSchema(env)
+    if (db0) {
+      try {
+        const res = await db0.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+        buf = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: Number(r.t), msgId: r.msgId != null ? Number(r.msgId) : undefined }))
+      } catch (e) { console.error('recordGroupChatter load error', e); buf = [] }
+    } else {
+      buf = []
+    }
+  }
+  buf = buf || []
   buf.push(entry)
   while (buf.length > GROUP_CHATTER_MAX) buf.shift()
   groupChatter.set(chatId, buf)
@@ -3323,7 +3336,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       await recordGroupChatter(chatId, msg, chatterOn, env)
       // Извлечение воспоминаний при каждом сообщении (защита 2 мин + >=5 новых внутри)
       if (isGroup && chatterOn) {
-        void maybeExtractGroupMemories(chatId, env).catch((e) => console.error('bg extract err', e))
+        const extractPromise = maybeExtractGroupMemories(chatId, env).catch((e) => console.error('bg extract err', e))
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(extractPromise)
       }
       // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся (только в нужном чате). Счётчик в D1, чтобы cold start не сбрасывал.
       if (isGroup && chatterOn && isChatterChat) {
