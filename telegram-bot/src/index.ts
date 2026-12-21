@@ -192,7 +192,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.51 (brain v4.78) — извлечение при каждом сообщении + счётчик в D1'
+const VERSION = 'v0.7.52 (brain v4.79) — улучшено качество генерации изображений (steps/negative_prompt, обогащённый промпт, отправка без сжатия)'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -2587,9 +2587,27 @@ async function sendPhoto(token: string, chatId: number, b64: string, mime: strin
   form.append('chat_id', String(chatId))
   if (capHtml) { form.append('caption', capHtml); form.append('parse_mode', 'HTML') }
   if (replyTo) form.append('reply_to_message_id', String(replyTo))
-  form.append('photo', new Blob([bytes], { type: mime }), 'daria.png')
+  const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : 'bin'
+  form.append('photo', new Blob([bytes], { type: mime }), `daria.${ext}`)
   const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: 'POST', body: form })
   // Длинный текст не режем подписью — отдаём целиком (sendMessage сам разобьёт)
+  if (caption && !capHtml) await sendMessage(token, chatId, caption, replyTo)
+  return res
+}
+
+/** Файл без сжатия/потери разрешения (v0.7.52): sendDocument сохраняет оригинал,
+ *  в отличие от sendPhoto, который сжимает и уменьшает фото. Для сгенерированных
+ *  картинок отправляем как документ, чтобы не терять детали. */
+async function sendDocument(token: string, chatId: number, b64: string, mime: string, caption: string, replyTo?: number) {
+  const capHtml = photoCaptionHtml(caption)
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+  const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : 'bin'
+  const form = new FormData()
+  form.append('chat_id', String(chatId))
+  if (capHtml) { form.append('caption', capHtml); form.append('parse_mode', 'HTML') }
+  if (replyTo) form.append('reply_to_message_id', String(replyTo))
+  form.append('document', new Blob([bytes], { type: mime }), `daria.${ext}`)
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, { method: 'POST', body: form })
   if (caption && !capHtml) await sendMessage(token, chatId, caption, replyTo)
   return res
 }
@@ -3409,6 +3427,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const sendMessageStopped: typeof sendMessage = async (t, c, body, replyTo, markup) => { stopTyping(); return sendMessage(t, c, body, replyTo, markup) }
   const sendPhotoReplyStopped = async (t: string, c: number, body: string, url: string, replyTo?: number) => { stopTyping(); return sendPhotoReply(t, c, body, url, replyTo) }
   const sendPhotoStopped: typeof sendPhoto = async (t, c, b64, mime, cap, replyTo) => { stopTyping(); return sendPhoto(t, c, b64, mime, cap, replyTo) }
+  const sendDocumentStopped: typeof sendDocument = async (t, c, b64, mime, cap, replyTo) => { stopTyping(); return sendDocument(t, c, b64, mime, cap, replyTo) }
 
   // Зеркальный режим (v0.3.35): голосовое → голосовой ответ (aura-1 через биндинг
   // env.AI), честный откат на текст, если синтез не удался. Голос вошёл — статус
@@ -3913,7 +3932,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       pollinationsKey: env.POLLINATIONS_API_KEY || '',
     })
     if (r.image) {
-            await sendPhotoStopped(token, chatId, r.image.b64, r.image.mime, `🎨 ${imagePrompt}`, isPrivate ? undefined : msg.message_id)
+            await sendDocumentStopped(token, chatId, r.image.b64, r.image.mime, `🎨 ${imagePrompt}`, isPrivate ? undefined : msg.message_id)
       if (wantsVoice) await maybeVoiceReply('Держи, нарисовала 😏')
       history.push({ role: 'user', content: userStoredText }, { role: 'assistant', content: `[нарисовала картинку: ${imagePrompt}]` })
       while (history.length > HISTORY_MAX_TURNS * 2) history.shift()
@@ -5124,7 +5143,7 @@ async function handleImageTest(url: URL, env: Env): Promise<Response> {
   }
   const sendTo = Number(url.searchParams.get('send') || '')
   if (sendTo) {
-    const sent = await sendPhoto(env.TELEGRAM_BOT_TOKEN, sendTo, r.image.b64, r.image.mime, `🎨 Тест v0.3.22: ${prompt}`)
+    const sent = await sendDocument(env.TELEGRAM_BOT_TOKEN, sendTo, r.image.b64, r.image.mime, `🎨 Тест v0.3.22: ${prompt}`)
     return json({ ...info, sentTo: sendTo, sent: sent.ok })
   }
   return json(info)

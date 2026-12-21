@@ -3760,28 +3760,53 @@ export async function pollinationsImage(prompt, opts = {}) {
 /** Workers AI flux-1-schnell — тот же биндинг воркера, что расшифровывает
  *  голосовые (whisper). Ключей не надо; промпт понимает лучше по-английски,
  *  поэтому стоит последним рубежом. Успех: { image: {b64:'image/png'} }. */
+function workersAiImageModel(opts = {}) {
+  const raw = String(opts?.model || opts?.imageModel || opts?.workersAiModel || opts?.aiImageModel || '').trim()
+  if (/lucid/i.test(raw) || /leonardo/i.test(raw) || opts?.useLucid || opts?.lucid || opts?.lucidOrigin) {
+    return '@cf/leonardo/lucid-origin'
+  }
+  if (raw) return raw
+  return '@cf/black-forest-labs/flux-1-schnell'
+}
+
+function workersAiImageMime(b64) {
+  const s = String(b64 || '')
+  if (s.startsWith('/9j/')) return 'image/jpeg'
+  if (s.startsWith('iVBOR')) return 'image/png'
+  if (s.startsWith('R0lGOD')) return 'image/gif'
+  if (s.startsWith('UklGR')) return 'image/webp'
+  return 'image/png'
+}
+
 export async function workersAiImage(prompt, opts = {}) {
   const ai = opts.aiBinding
   if (!ai) return { error: 'нет биндинга AI' }
+  const model = workersAiImageModel(opts)
+  const isLucid = /lucid/i.test(model) || /leonardo/i.test(model)
+  const promptText = String(prompt || '').trim().slice(0, 2048)
+  const input = isLucid
+    ? {
+        prompt: promptText,
+        num_steps: 20,
+        negative_prompt: 'blurry, bad anatomy, deformed, extra limbs, low quality, plastic skin, watermark',
+      }
+    : {
+        prompt: promptText,
+        steps: 8,
+      }
+  const label = isLucid ? 'lucid-origin' : 'flux-1-schnell'
+  const errLabel = isLucid ? 'lucid-origin' : 'flux'
   try {
     const r = await Promise.race([
-      // v0.3.38b: схема биндинга больше не принимает num_steps/max_sequence_length
-      // («5006: Additional or unevaluated properties not allowed») — только prompt
-      // flux-1-schnell кормится через CLIP/T5; длинный промпт (>~250 символов)
-      // отвергается биндингом или даёт мусор — режем до безопасной длины.
-      // Полный промпт всё равно уходит в Pollinations (там длинные ок),
-      // а flux работает запасным стабильным художником без ключей.
-      ai.run('@cf/black-forest-labs/flux-1-schnell', { prompt: String(prompt || '').slice(0, 250) }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('flux >20с')), 20000)),
+      ai.run(model, input),
+      new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} >20с`)), 20000)),
     ])
     const b64 = typeof r === 'string' ? r : (r?.image || '')
-    if (!b64 || b64.length < 1000) return { error: 'flux: пустой ответ' }
-    // v0.3.38c: flux отдаёт JPEG-байты под видом PNG — определяем mime по сигнатуре
-    // ('/9j/' = FFD8FF JPEG, 'iVBOR' = 89504E47 PNG), Telegram важен честный тип
-    const mime = String(b64).startsWith('/9j/') ? 'image/jpeg' : 'image/png'
-    return { image: { b64, mime, model: 'flux-1-schnell' } }
+    if (!b64 || b64.length < 1000) return { error: `${errLabel}: пустой ответ` }
+    const mime = workersAiImageMime(b64)
+    return { image: { b64, mime, model: label } }
   } catch (e) {
-    return { error: 'flux: ' + String(e?.message || e).slice(0, 160) }
+    return { error: `${errLabel}: ` + String(e?.message || e).slice(0, 160) }
   }
 }
 
@@ -3791,7 +3816,7 @@ export async function workersAiImage(prompt, opts = {}) {
  *  как есть; перевод не удался → исходный промпт (рисуем и по-русски, просто
  *  следование деталям слабее). */
 const TRANSLATE_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
-const TRANSLATE_SYSTEM = 'You translate image-generation prompts into English. Reply with ONLY the translated prompt: a single line, no quotes, no explanations, no markdown. Keep art style words (digital painting, photo, anime, watercolor) as-is.'
+const TRANSLATE_SYSTEM = 'You are an expert prompt engineer for FLUX.1 image generation. Translate the user image prompt into English, then enrich it for FLUX.1: add concrete details about lighting (e.g. soft cinematic lighting, golden hour, rim light), composition (framing, rule of thirds, foreground/background), textures and materials (skin, fabric, metal, glass), camera angle and lens (close-up, wide shot, 85mm, low angle), and quality (high detail, sharp focus, 8k, professional photography). Keep the original subject and style. Reply with ONLY the final enriched English prompt: a single line, no quotes, no explanations, no markdown. Keep art style words (digital painting, photo, anime, watercolor) as-is.'
 
 export async function translateImagePrompt(prompt, opts = {}) {
   const text = String(prompt || '').trim()
@@ -3806,7 +3831,7 @@ export async function translateImagePrompt(prompt, opts = {}) {
           { role: 'system', content: TRANSLATE_SYSTEM },
           { role: 'user', content: text.slice(0, 900) },
         ],
-        max_tokens: 220,
+        max_tokens: 300,
       }),
       new Promise((_, rej) => setTimeout(() => rej(new Error('перевод >8с')), 8000)),
     ])
