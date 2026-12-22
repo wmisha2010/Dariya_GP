@@ -1,0 +1,27 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "daria-bot"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Владелец в личке: Telegram user id, который может тихо импортировать треки.
+OWNER_USER_ID = "1323849345"
+MUSIC_CHAT_ID = "-1002565914866"
+MUSIC_THREAD_ID = "821"
+BIRTHDAY_THREAD_ID = "37888"
+
+# Workers AI (v0.3.29): whisper для расшифровки голосовых — без ключей,
+# бесплатно в рамках нейронов воркспейса, аудио не хранится
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "daria-bot-memory"
+database_id = "2ac4736f-b217-418e-9f28-8ad33b422f0d"
+
+[observability]
+enabled = true
+
+[triggers]
+crons = ["0 6 * * *"]
