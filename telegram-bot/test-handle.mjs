@@ -2605,5 +2605,11 @@ console.log('\n── handleMessage: дни рождения ──')
   check('ДР: не участник не видит список', /доступен только участникам группы/.test(nonMemberReply))
 }
 
+const _bundleSrc = fs.readFileSync(outfile, 'utf8')
+check('chatter: порог 15 сообщений сохранён', _bundleSrc.includes('const threshold = 15'))
+check('chatter: вероятность 25% сохранена', _bundleSrc.includes('const prob = 0.25'))
+check('chatter: нет жёсткого пропуска по активному диалогу', !_bundleSrc.includes('skipDueToActiveDialog'))
+check('chatter: [SKIP] обрабатывается', _bundleSrc.includes("[SKIP]"))
+
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
 process.exit(failed === 0 ? 0 : 1)

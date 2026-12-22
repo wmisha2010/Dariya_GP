@@ -3240,6 +3240,10 @@ console.log('\n── Тон: отпор прямому буллингу без 
   check('prompt: отпор в 1–2 фразы', SYSTEM_PROMPT.includes('1–2 короткие фразы'))
   check('prompt: без мата и ответных оскорблений', SYSTEM_PROMPT.includes('без мата') && SYSTEM_PROMPT.includes('ответных оскорблений'))
   check('prompt: финальная черта', SYSTEM_PROMPT.includes('финальной чертой'))
+  check('prompt: Дария участвует при 2+/3+ участниках', SYSTEM_PROMPT.includes('даже если общаются двое, трое или больше человек'))
+  check('prompt: активный разговор не причина молчать', SYSTEM_PROMPT.includes('Активный разговор сам по себе не причина молчать'))
+  check('prompt: не перебивать серьёзный/личный/напряжённый', SYSTEM_PROMPT.includes('Не перебивай серьёзный, личный или явно напряжённый разговор'))
+  check('prompt: не писать ради активности', SYSTEM_PROMPT.includes('Не пиши ради активности'))
 }
 
 console.log('\n── Создатель: Sibiryak RU и защита внутреннего ──')

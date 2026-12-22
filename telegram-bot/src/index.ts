@@ -192,7 +192,7 @@ export interface Env {
 
 const TG_API = 'https://api.telegram.org'
 const DEFAULT_WEB_APP_URL = 'https://preview-chat-d8e654d4-40f5-415b-a16a-09dbc10c3f5d.space-z.ai/'
-const VERSION = 'v0.7.55 (brain v4.80) — автоизвлечение памяти чинится: чтение буфера из D1 + ctx.waitUntil'
+const VERSION = 'v0.7.59 (brain v4.80) — Group chat: Дария участвует в общем разговоре'
 // Музыкальный каталог: готовые ID ветки — дефолт, переопределяются env и /set_music_topic
 const DEFAULT_MUSIC_CHAT_ID = '-1002565914866'
 const DEFAULT_MUSIC_THREAD_ID = '821'
@@ -767,7 +767,9 @@ async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void
   if (Date.now() - lastExtract < 2 * 60 * 1000) return
   groupMemoryExtractedAt.set(chatId, Date.now())
   try {
-    const contextText = newMsgs.map((m) => `${m.who}: ${m.text}`).join('\n')
+    const skipTopic = /гигачат|gigachat|локс|\blox\b|новост|репост|переслан|forward/i
+    const filteredMsgs = newMsgs.filter((m: any) => !skipTopic.test(String(m.who || '') + ' ' + String(m.text || '')))
+    const contextText = filteredMsgs.map((m: any) => `${m.who}: ${m.text}`).join('\n')
     const extracted = await extractGroupMemories(contextText, env)
     console.log(`[GM] chat=${chatId} extracted=${extracted.length} items: ${JSON.stringify(extracted)}`)
     for (const e of extracted) {
@@ -802,7 +804,7 @@ async function extractGroupMemories(contextText: string, env: Env): Promise<Arra
   if (!contextText || contextText.trim().length < 30) return []
   const prompt = `Из следующего диалога участников чата извлеки полезные воспоминания.
 Сохраняй: забавные ситуации и локальные шутки, важные события и договорённости, интересные факты, которыми поделились, продолжающиеся истории, особенности общения и предпочтения участников.
-НЕ сохраняй: пароли, токены, ключи, секреты, догадки о людях, чувствительные сведения без явного согласия, банальности.
+НЕ сохраняй: пароли, токены, ключи, секреты, догадки о людях, чувствительные сведения без явного согласия, банальности, а также любые упоминания про гигачат, локс (lox), новости, репосты/пересылки чужих сообщений и ссылок.
 Верни ТОЛЬКО JSON-массив объектов {"who":"имя автора или участник", "what":"краткое описание воспоминания (до 200 символов)", "category":"joke|event|fact|agreement|story|preference"}.
 Если ничего полезного нет — верни [].
 Не добавляй текст вне JSON.
@@ -843,8 +845,10 @@ ${contextText.slice(0, 3000)}`
     if (!match) return []
     const arr = JSON.parse(match[0])
     if (!Array.isArray(arr)) return []
+    const blocked = /гигачат|gigachat|локс|\blox\b|новост|репост|переслан|forward/i
     return arr
       .filter((x: any) => x && typeof x.what === 'string' && x.what.trim().length >= 5)
+      .filter((x: any) => !blocked.test(String(x.who || '') + ' ' + String(x.what || '')))
       .map((x: any) => ({
         who: String(x.who || 'участник').slice(0, 60),
         what: String(x.what).trim().slice(0, 200),
@@ -3365,7 +3369,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
             const groupContextText = fresh.length
               ? ['[Свежий контекст группы — реплики участников за последние минуты, говорили между собой, не с тобой; используй как фон, если он помогает ответу]', ...contextLines].join('\n')
               : ''
-            const gReply = await askLLM([{ role: 'user', content: '[вмешайся в разговор короткой репликой или [SKIP]. Если реплика отвечает на конкретное сообщение из контекста — верни "reply:<номер>: текст". Иначе просто текст. Отвечай по делу.]' }], {
+            const gReply = await askLLM([{ role: 'user', content: '[вмешайся в разговор короткой репликой или [SKIP]. Дария может участвовать в разговоре, даже если общаются двое, трое или больше человек: подхватывать шутки, отвечать на забавные реплики, поддерживать общую тему, иногда начинать короткую шутливую реплику. Активный разговор сам по себе не причина молчать. Не перебивай серьёзный, личный или явно напряжённый разговор. Не пиши ради активности. Если реплика отвечает на конкретное сообщение из контекста — верни "reply:<номер>: текст". Иначе просто текст. Если нечего добавить — верни [SKIP].]' }], {
               coarenaKey: env.COARENA_API_KEY || '',
               coarenaModel: env.COARENA_MODEL || '',
               openrouterKey: env.OPENROUTER_API_KEY || '',
