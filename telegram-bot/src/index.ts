@@ -6442,6 +6442,77 @@ async function loadGroupCorrections(chatId: number, env: any, enabledOnly: boole
   } catch (e) { console.error('loadGroupCorrections error', e); return [] }
 }
 
+async function loadGroupCorrectionsGlobal(env: any, limit: number = 50, category?: string, chatId?: string): Promise<any[]> {
+  const db = await ensureSchema(env)
+  if (!db) return []
+  try {
+    const lim = Math.max(1, Math.min(200, Number(limit) || 50))
+    let sql = 'SELECT id, chatId, authorUserId, authorLabel, correctionText, category, confidence, conflictWith, enabled, createdAt, disabledAt FROM GroupCorrection'
+    const where: string[] = []
+    const binds: any[] = []
+    if (category) { where.push('category = ?'); binds.push(String(category)) }
+    if (chatId) { where.push('chatId = ?'); binds.push(String(chatId)) }
+    if (where.length) sql += ' WHERE ' + where.join(' AND ')
+    sql += ' ORDER BY id DESC LIMIT ?'
+    binds.push(lim)
+    const res = await db.prepare(sql).bind(...binds).all()
+    return (res?.results ?? []).map((r: any) => ({
+      id: Number(r.id),
+      chatId: String(r.chatId),
+      authorUserId: r.authorUserId ? String(r.authorUserId) : null,
+      authorLabel: String(r.authorLabel || ''),
+      correctionText: String(r.correctionText || ''),
+      category: String(r.category || 'fact'),
+      confidence: Number(r.confidence) || 1.0,
+      conflictWith: (() => { try { return JSON.parse(String(r.conflictWith || '[]')) } catch { return [] } })(),
+      enabled: Number(r.enabled) === 1,
+      createdAt: String(r.createdAt || ''),
+      disabledAt: r.disabledAt ? String(r.disabledAt) : null,
+    }))
+  } catch (e) { console.error('loadGroupCorrectionsGlobal error', e); return [] }
+}
+
+async function getGroupCorrectionStats(env: any): Promise<any> {
+  const db = await ensureSchema(env)
+  if (!db) return { total: 0, byCategory: {}, conflicts: 0, enabled: 0, disabled: 0, lastNew: null, appliedCount: 0 }
+  try {
+    const allRes = await db.prepare('SELECT id, chatId, category, confidence, conflictWith, enabled, createdAt FROM GroupCorrection').all()
+    const rows = allRes?.results ?? []
+    const byCategory: Record<string, number> = {}
+    let conflicts = 0
+    let enabled = 0
+    let disabled = 0
+    let lastNew: string | null = null
+    for (const r of rows) {
+      const cat = String(r?.category || 'fact')
+      byCategory[cat] = (byCategory[cat] || 0) + 1
+      const cw = String(r?.conflictWith || '[]')
+      let arr: any[] = []
+      try { arr = JSON.parse(cw) } catch { arr = [] }
+      if (Array.isArray(arr) && arr.length > 0) conflicts++
+      if (Number(r?.enabled) === 1) enabled++
+      else disabled++
+      const ca = String(r?.createdAt || '')
+      if (!lastNew || ca > lastNew) lastNew = ca
+    }
+    // appliedCount estimate: enabled records not superseded by a higher-confidence conflicting record
+    const byId = new Map<number, any>()
+    for (const r of rows) byId.set(Number(r.id), r)
+    let appliedCount = 0
+    for (const r of rows) {
+      if (Number(r?.enabled) !== 1) continue
+      const cw = (() => { try { return JSON.parse(String(r?.conflictWith || '[]')) } catch { return [] } })()
+      const conflictsWithHigher = (Array.isArray(cw) ? cw : []).some((cid: any) => {
+        const other = byId.get(Number(cid))
+        if (!other || Number(other.enabled) !== 1) return false
+        return Number(other.confidence || 0) > Number(r.confidence || 0)
+      })
+      if (!conflictsWithHigher) appliedCount++
+    }
+    return { total: rows.length, byCategory, conflicts, enabled, disabled, lastNew, appliedCount }
+  } catch (e) { console.error('getGroupCorrectionStats error', e); return { total: 0, byCategory: {}, conflicts: 0, enabled: 0, disabled: 0, lastNew: null, appliedCount: 0 } }
+}
+
 async function saveGroupCorrection(chatId: number, authorUserId: string | null, authorLabel: string, correctionText: string, category: string, confidence: number, env: any): Promise<number | null> {
   const text = String(correctionText || '').trim().slice(0, 300)
   if (!text || text.length < 5) return null
@@ -6574,6 +6645,38 @@ export function applyGroupCorrectionsToPrompt(basePrompt: string, corrections: a
   return basePrompt + '\n\n' + block
 }
 
+
+function maskChatId(id: string): string {
+  const s = String(id || '')
+  if (s.length <= 4) return s
+  return '***' + s.slice(-4)
+}
+
+async function handleGroupCorrections(url: URL, env: Env): Promise<Response> {
+  if (!isSelfDevOwner(url, env)) return new Response('forbidden', { status: 403 })
+  const limitParam = url.searchParams.get('limit')
+  const limit = limitParam === '50' ? 50 : 10
+  const category = url.searchParams.get('category') || undefined
+  const chatId = url.searchParams.get('chatId') || undefined
+  const full = url.searchParams.get('full') === '1' || url.searchParams.get('mask') === '0'
+  const stats = await getGroupCorrectionStats(env)
+  const rows = await loadGroupCorrectionsGlobal(env, limit, category, chatId)
+  const records = rows.map((r: any) => ({
+    id: r.id,
+    chatId: full ? r.chatId : maskChatId(r.chatId),
+    authorUserId: r.authorUserId,
+    authorLabel: r.authorLabel,
+    correctionText: r.correctionText,
+    category: r.category,
+    confidence: r.confidence,
+    status: r.enabled ? 'enabled' : 'disabled',
+    hasConflict: Array.isArray(r.conflictWith) && r.conflictWith.length > 0,
+    conflictWith: r.conflictWith,
+    createdAt: r.createdAt,
+    disabledAt: r.disabledAt,
+  }))
+  return new Response(JSON.stringify({ stats, filters: { limit, category: category || null, chatId: chatId || null, masked: !full }, records }, null, 2), { headers: { 'content-type': 'application/json' } })
+}
 
 async function handleSelfDevStatus(env: Env): Promise<Response> {
   const db = await ensureSchema(env)
@@ -6728,6 +6831,7 @@ export default {
     if (url.pathname === '/selfdev-experience' && request.method === 'GET') return handleExperienceList(url, env)
     if (url.pathname === '/selfdev-experience-add' && request.method === 'POST') return handleExperienceAdd(request, env)
     if (url.pathname === '/selfdev-experience-toggle' && request.method === 'POST') return handleExperienceToggle(request, env)
+    if (url.pathname === '/group-corrections' && request.method === 'GET') return handleGroupCorrections(url, env)
     return new Response('not found', { status: 404 })
   },
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
