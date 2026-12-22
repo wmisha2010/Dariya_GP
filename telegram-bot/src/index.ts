@@ -190,6 +190,7 @@ export interface Env {
   OWNER_USERNAME?: string
   SELFDEV_ENABLED?: string
   SELFDEV_MODEL?: string
+  GROUP_LEARNING_ENABLED?: string
 }
 
 const TG_API = 'https://api.telegram.org'
@@ -251,7 +252,9 @@ CREATE TABLE IF NOT EXISTS "EvalRun" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "s
 CREATE TABLE IF NOT EXISTS "EvalComparison" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "baseVersionId" INTEGER, "candidateVersionId" INTEGER, "scenarioSetHash" TEXT NOT NULL DEFAULT '', "summaryJson" TEXT NOT NULL DEFAULT '{}', "recommendation" TEXT NOT NULL DEFAULT 'insufficient_data', "createdAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "EvalBaseline" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "comparisonId" INTEGER NOT NULL, "promptText" TEXT NOT NULL, "createdAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "LearnedRule" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "title" TEXT NOT NULL DEFAULT '', "category" TEXT NOT NULL DEFAULT '', "content" TEXT NOT NULL DEFAULT '', "source" TEXT NOT NULL DEFAULT 'manual', "priority" INTEGER NOT NULL DEFAULT 0, "conflictsWith" TEXT NOT NULL DEFAULT '[]', "enabled" INTEGER NOT NULL DEFAULT 1, "createdAt" TEXT NOT NULL, "disabledAt" TEXT);
-CREATE TABLE IF NOT EXISTS "ExperienceUsage" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "messageId" INTEGER, "ruleId" INTEGER NOT NULL, "applied" INTEGER NOT NULL DEFAULT 1, "helped" INTEGER, "createdAt" TEXT NOT NULL);`
+CREATE TABLE IF NOT EXISTS "ExperienceUsage" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "messageId" INTEGER, "ruleId" INTEGER NOT NULL, "applied" INTEGER NOT NULL DEFAULT 1, "helped" INTEGER, "createdAt" TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS "GroupCorrection" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "authorUserId" TEXT, "authorLabel" TEXT NOT NULL DEFAULT '', "correctionText" TEXT NOT NULL, "category" TEXT NOT NULL DEFAULT 'fact', "confidence" REAL NOT NULL DEFAULT 1.0, "conflictWith" TEXT NOT NULL DEFAULT '[]', "enabled" INTEGER NOT NULL DEFAULT 1, "createdAt" TEXT NOT NULL, "disabledAt" TEXT);
+CREATE INDEX IF NOT EXISTS "GroupCorrection_chatId_enabled_idx" ON "GroupCorrection"("chatId","enabled");`
 
 async function migrateSchema(db: any): Promise<void> {
   for (const sql of [
@@ -2989,6 +2992,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     ctx?.waitUntil?.(recordQualityEvent(chatId, userId, msg.message_id ?? null, 'user_correction', null, text, env).catch(() => {}))
     ctx?.waitUntil?.(markRecentExperienceUnhelped(chatId, env).catch(() => {}))
   }
+  // Этап 4: обнаружение и сохранение исправлений группы
+  if (isGroup && String(env.GROUP_LEARNING_ENABLED || '').toLowerCase() === 'on') {
+    const detection = detectGroupCorrection(text)
+    if (detection.isCorrection) {
+      const authorLabel = String(msg.from?.first_name || msg.from?.username || userId)
+      ctx?.waitUntil?.(saveGroupCorrection(Number(chatId), String(userId), authorLabel, text, detection.category, detection.confidence, env).catch(() => {}))
+    }
+  }
   const isOwner = isPrivate && String(msg.from?.id ?? '') === String(env.OWNER_ID || '')
   // Команды управления долговременной памятью группы
   // В группе — как раньше. В личке — только для владельца (OWNER_ID), показывает все чаты.
@@ -4498,6 +4509,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const experienceRules = await loadLearnedRules(env, true)
   const relevantExperience = loadRelevantExperience(String(command || text || ''), experienceRules)
   const experienceStrings = relevantExperience.map((r: any) => `${r.title}: ${r.content}`)
+  // Этап 4: применение исправлений группы
+  let groupCorrectionStrings: string[] = []
+  if (isGroup && String(env.GROUP_LEARNING_ENABLED || '').toLowerCase() === 'on') {
+    const corrections = await loadGroupCorrections(Number(chatId), env, true)
+    const relevantCorrections = loadRelevantGroupCorrections(String(command || text || ''), corrections)
+    groupCorrectionStrings = relevantCorrections.map((c: any) => `Исправление: ${c.correctionText}`)
+  }
+  const allExperienceStrings = [...experienceStrings, ...groupCorrectionStrings]
   if (relevantExperience.length) {
     for (const r of relevantExperience) {
       ctx?.waitUntil?.(recordExperienceUsage(chatId, msg.message_id ?? null, r.id, true, env).catch(() => {}))
@@ -4536,7 +4555,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     groupMemory: groupMemoryStrings,
     senderContext,
     groupChatter: isPrivate ? '' : await buildGroupContext(chatId, chatterOn, env),
-    experience: experienceStrings,
+    experience: allExperienceStrings,
     hostileToBot,
     trackContext,
     tz,
@@ -6279,6 +6298,8 @@ async function compareVersions(baseId: number | null, candidateId: number, scena
 
 const EXPERIENCE_MAX_RULES = 5
 const EXPERIENCE_MAX_CHARS = 500
+const GROUP_CORRECTION_MAX = 50
+const GROUP_CORRECTION_MAX_CHARS = 1000
 
 async function loadLearnedRules(env: Env, enabledOnly: boolean = true): Promise<any[]> {
   const db = await ensureSchema(env)
@@ -6396,6 +6417,163 @@ async function markRecentExperienceUnhelped(chatId: number, env: Env): Promise<v
     await db.prepare("UPDATE ExperienceUsage SET helped = 0 WHERE chatId = ? AND helped IS NULL AND createdAt >= datetime('now', '-5 minutes')").bind(String(chatId)).run()
   } catch (e) { console.error('markRecentExperienceUnhelped error', e) }
 }
+
+async function loadGroupCorrections(chatId: number, env: any, enabledOnly: boolean = true): Promise<any[]> {
+  const db = await ensureSchema(env)
+  if (!db) return []
+  try {
+    const sql = enabledOnly
+      ? 'SELECT id, chatId, authorUserId, authorLabel, correctionText, category, confidence, conflictWith, enabled, createdAt, disabledAt FROM GroupCorrection WHERE chatId = ? AND enabled = 1 ORDER BY id DESC'
+      : 'SELECT id, chatId, authorUserId, authorLabel, correctionText, category, confidence, conflictWith, enabled, createdAt, disabledAt FROM GroupCorrection WHERE chatId = ? ORDER BY id DESC'
+    const res = await db.prepare(sql).bind(String(chatId)).all()
+    return (res?.results ?? []).map((r: any) => ({
+      id: Number(r.id),
+      chatId: String(r.chatId),
+      authorUserId: r.authorUserId ? String(r.authorUserId) : null,
+      authorLabel: String(r.authorLabel || ''),
+      correctionText: String(r.correctionText || ''),
+      category: String(r.category || 'fact'),
+      confidence: Number(r.confidence) || 1.0,
+      conflictWith: (() => { try { return JSON.parse(String(r.conflictWith || '[]')) } catch { return [] } })(),
+      enabled: Number(r.enabled) === 1,
+      createdAt: String(r.createdAt || ''),
+      disabledAt: r.disabledAt ? String(r.disabledAt) : null,
+    }))
+  } catch (e) { console.error('loadGroupCorrections error', e); return [] }
+}
+
+async function saveGroupCorrection(chatId: number, authorUserId: string | null, authorLabel: string, correctionText: string, category: string, confidence: number, env: any): Promise<number | null> {
+  const text = String(correctionText || '').trim().slice(0, 300)
+  if (!text || text.length < 5) return null
+  const db = await ensureSchema(env)
+  if (!db) return null
+  try {
+    const existing = await db.prepare('SELECT id, correctionText, category FROM GroupCorrection WHERE chatId = ? AND enabled = 1').bind(String(chatId)).all()
+    const rows = existing?.results ?? []
+    for (const r of rows) {
+      if (String(r?.correctionText || '') === text) return null
+    }
+    // Обнаружение противоречий: те же категория и пересечение ключевых слов
+    const newTextLower = text.toLowerCase()
+    const newWords = newTextLower.split(/\s+/).filter((w: string) => w.length >= 4)
+    const conflictingIds: number[] = []
+    for (const r of rows) {
+      if (String(r?.category || '') !== String(category || 'fact')) continue
+      const existingText = String(r?.correctionText || '').toLowerCase()
+      const shared = newWords.filter((w: string) => existingText.includes(w))
+      if (shared.length >= 2) conflictingIds.push(Number(r.id))
+    }
+    if (rows.length >= GROUP_CORRECTION_MAX) {
+      await db.prepare("DELETE FROM GroupCorrection WHERE chatId = ? AND id IN (SELECT id FROM GroupCorrection WHERE chatId = ? ORDER BY createdAt ASC LIMIT 5)").bind(String(chatId), String(chatId)).run()
+    }
+    const conflictJson = JSON.stringify(conflictingIds)
+    const res: any = await db.prepare('INSERT INTO GroupCorrection (chatId, authorUserId, authorLabel, correctionText, category, confidence, conflictWith, enabled, createdAt) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(String(chatId), authorUserId ? String(authorUserId) : null, String(authorLabel || '').slice(0, 60), text, String(category || 'fact').slice(0, 20), Number(confidence) || 1.0, conflictJson, 1, new Date().toISOString()).run()
+    const id = Number(res?.meta?.last_row_id)
+    if (Number.isFinite(id) && id > 0 && conflictingIds.length) {
+      // Обновить conflictWith у существующих конфликтующих записей
+      for (const cid of conflictingIds) {
+        try {
+          const row: any = await db.prepare('SELECT conflictWith FROM GroupCorrection WHERE id = ?').bind(cid).first()
+          let arr: number[] = []
+          try { arr = JSON.parse(String(row?.conflictWith || '[]')) } catch { arr = [] }
+          if (!arr.includes(id)) arr.push(id)
+          await db.prepare('UPDATE GroupCorrection SET conflictWith = ? WHERE id = ?').bind(JSON.stringify(arr), cid).run()
+        } catch { /* ignore */ }
+      }
+    }
+    return Number.isFinite(id) && id > 0 ? id : null
+  } catch (e) { console.error('saveGroupCorrection error', e); return null }
+}
+
+export function detectGroupCorrection(text: string): { isCorrection: boolean; category: string; confidence: number } {
+  const t = String(text || '').toLowerCase().trim()
+  if (!t) return { isCorrection: false, category: 'fact', confidence: 0 }
+  if (/[🤣😂😆😄]|ха-ха|хаха|прикол|шутка|тролль|лол|кек/i.test(t)) return { isCorrection: false, category: 'fact', confidence: 0 }
+  if (/не согласен|я думаю иначе|по-моему/i.test(t)) return { isCorrection: false, category: 'fact', confidence: 0 }
+  const correctionPatterns = [
+    /нет,?\s+не так/i,
+    /нет,?\s+(его|её|ее|он|она|это|там|тут)/i,
+    /ты ошиб/i,
+    /ты перепутал[аои]?/i,
+    /перепутал[аои]?/i,
+    /неверно/i,
+    /не верно/i,
+    /на самом деле/i,
+    /правильно будет/i,
+    /путаешь/i,
+    /наоборот/i,
+    /исправ/i,
+    /не так/i,
+    /зовут/i,
+    /я же говорил/i,
+    /я говорил/i,
+    /другое правило/i,
+    /другие правила/i,
+    /ошибк/i,
+    /вообще-?то/i,
+    /точнее/i,
+    /уточню/i,
+    /уточнение/i,
+    /имел в виду/i,
+    /не это/i,
+    /не то/i,
+    /другое событие/i,
+    /нет,?\s+другое/i,
+  ]
+  const isCorrection = correctionPatterns.some(p => p.test(t))
+  if (!isCorrection) return { isCorrection: false, category: 'fact', confidence: 0 }
+  let category = 'fact'
+  if (/зовут|имя|перепутал[аои]?/i.test(t)) category = 'name'
+  if (/правило|договорил|другое правило/i.test(t)) category = 'rule'
+  if (/предпочит|любит|нравится/i.test(t)) category = 'preference'
+  if (/\d{1,2}[.\-/]\d{1,2}/.test(t)) category = 'fact'
+  const strong = /на самом деле|правильно будет|ты ошиб|перепутал[аои]?|зовут|я же говорил|не так|вообще-?то|точнее|имел в виду/i.test(t)
+  const confidence = strong ? 1.0 : 0.5
+  return { isCorrection: true, category, confidence }
+}
+
+export function loadRelevantGroupCorrections(message: string, corrections: any[]): any[] {
+  const msg = String(message || '').toLowerCase()
+  const scored = corrections.map((c: any) => {
+    const haystack = (c.correctionText + ' ' + c.category).toLowerCase()
+    let score = 0
+    for (const word of msg.split(/\s+/)) {
+      if (word.length >= 3 && haystack.includes(word)) score += 1
+    }
+    return { correction: c, score }
+  }).filter((x: any) => x.score > 0 || corrections.length <= 5)
+  scored.sort((a: any, b: any) => (b.correction.confidence - a.correction.confidence) || (b.score - a.score))
+  const selected: any[] = []
+  const selectedIds = new Set<number>()
+  const result: any[] = []
+  let totalChars = 0
+  for (const s of scored) {
+    if (result.length >= 10) break
+    if (totalChars + s.correction.correctionText.length > GROUP_CORRECTION_MAX_CHARS) break
+    const c = s.correction
+    const conflicts = Array.isArray(c.conflictWith) ? c.conflictWith : []
+    if (conflicts.some((x: any) => selectedIds.has(Number(x)))) continue
+    let conflict = false
+    for (const sel of selected) {
+      const selConflicts = Array.isArray(sel.conflictWith) ? sel.conflictWith : []
+      if (selConflicts.includes(c.id) || (Array.isArray(c.conflictWith) && c.conflictWith.includes(sel.id))) { conflict = true; break }
+    }
+    if (conflict) continue
+    selected.push(c)
+    if (c.id != null) selectedIds.add(Number(c.id))
+    result.push(c)
+    totalChars += c.correctionText.length
+  }
+  return result
+}
+
+export function applyGroupCorrectionsToPrompt(basePrompt: string, corrections: any[]): string {
+  if (!corrections || !corrections.length) return basePrompt
+  const block = '[Исправления группы]\n' + corrections.map((c: any) => `- ${c.correctionText}`).join('\n')
+  return basePrompt + '\n\n' + block
+}
+
 
 async function handleSelfDevStatus(env: Env): Promise<Response> {
   const db = await ensureSchema(env)
