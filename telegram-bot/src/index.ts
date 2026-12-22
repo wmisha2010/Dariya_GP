@@ -3117,6 +3117,60 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     return
   }
 
+  // Диагностика обучения на исправлениях (только владелец в личке)
+  if (isOwner && isPrivate) {
+    const corrMatch = /^(покажи\s+)?(исправления|обучение|group\s*corrections?|groupcorrections)\b/i.test(lowerText)
+    if (corrMatch) {
+      const want50 = /\b50\b/.test(lowerText)
+      const limit = want50 ? 50 : 10
+      let category: string | undefined
+      if (/\b(имя|имена|name)\b/i.test(lowerText)) category = 'name'
+      else if (/\b(правило|правила|rule)\b/i.test(lowerText)) category = 'rule'
+      else if (/\b(факт|факты|fact)\b/i.test(lowerText)) category = 'fact'
+      else if (/\b(предпочтение|предпочтения|preference)\b/i.test(lowerText)) category = 'preference'
+      const wantConflicts = /конфликт/i.test(lowerText)
+      const wantApplied = /примен/i.test(lowerText)
+      const stats = await getGroupCorrectionStats(env)
+      let rows = await loadGroupCorrectionsGlobal(env, limit, category, undefined)
+      if (wantConflicts) rows = rows.filter((r: any) => Array.isArray(r.conflictWith) && r.conflictWith.length > 0)
+      if (wantApplied) {
+        const byId = new Map<number, any>()
+        const all = await loadGroupCorrectionsGlobal(env, 200, undefined, undefined)
+        for (const r of all) byId.set(Number(r.id), r)
+        rows = rows.filter((r: any) => {
+          if (Number(r.enabled) !== 1) return false
+          const cw = Array.isArray(r.conflictWith) ? r.conflictWith : []
+          return !cw.some((cid: any) => {
+            const other = byId.get(Number(cid))
+            return other && Number(other.enabled) === 1 && Number(other.confidence || 0) > Number(r.confidence || 0)
+          })
+        })
+      }
+      const catLines = Object.keys(stats.byCategory || {}).map((k) => `  ${k}: ${stats.byCategory[k]}`).join('\n')
+      const header = [
+        `**Обучение на исправлениях**`,
+        `Всего: ${stats.total}`,
+        `Активных: ${stats.enabled}, отключённых: ${stats.disabled}`,
+        `Конфликтующих: ${stats.conflicts}`,
+        `Применимых (оценка): ${stats.appliedCount}`,
+        `Последнее: ${stats.lastNew ? new Date(stats.lastNew).toLocaleString('ru-RU') : '—'}`,
+        catLines ? `По категориям:\n${catLines}` : 'По категориям: —',
+      ].join('\n')
+      if (!rows.length) {
+        await sendMessage(token, chatId, `${header}\n\nЗаписей не найдено.`)
+        return
+      }
+      const lines = rows.map((r: any, i: number) => {
+        const st = r.enabled ? '✅' : '⛔'
+        const cf = Array.isArray(r.conflictWith) && r.conflictWith.length ? ' ⚠️' : ''
+        return `${i + 1}. ${st} [${r.category}] ${r.correctionText}${cf} (${new Date(r.createdAt).toLocaleDateString('ru-RU')})`
+      })
+      const title = wantConflicts ? 'Конфликтующие исправления:' : wantApplied ? 'Применимые исправления:' : `Последние ${rows.length}:`
+      await sendMessage(token, chatId, `${header}\n\n${title}\n${lines.join('\n')}`)
+      return
+    }
+  }
+
   void ensureBotCommands(token)
   const chatterOn = (env.GROUP_CHATTER || '') !== 'off'
 
