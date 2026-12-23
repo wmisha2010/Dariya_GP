@@ -3129,16 +3129,16 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   // Диагностика обучения на исправлениях (только владелец в личке)
   if (isOwner && isPrivate) {
-    const corrMatch = /^(покажи\s+)?(исправления|обучение|group\s*corrections?|groupcorrections)\b/i.test(lowerText)
+    const corrMatch = /^(покажи\s+)?(исправления|обучение|group\s*corrections?|groupcorrections)(?![\p{L}])/iu.test(lowerText)
     if (corrMatch) {
       try {
       const want50 = /\b50\b/.test(lowerText)
       const limit = want50 ? 50 : 10
       let category: string | undefined
-      if (/\b(имя|имена|name)\b/i.test(lowerText)) category = 'name'
-      else if (/\b(правило|правила|rule)\b/i.test(lowerText)) category = 'rule'
-      else if (/\b(факт|факты|fact)\b/i.test(lowerText)) category = 'fact'
-      else if (/\b(предпочтение|предпочтения|preference)\b/i.test(lowerText)) category = 'preference'
+      if (/(?<![\p{L}])(имя|имена|name)(?![\p{L}])/iu.test(lowerText)) category = 'name'
+      else if (/(?<![\p{L}])(правило|правила|rule)(?![\p{L}])/iu.test(lowerText)) category = 'rule'
+      else if (/(?<![\p{L}])(факт|факты|fact)(?![\p{L}])/iu.test(lowerText)) category = 'fact'
+      else if (/(?<![\p{L}])(предпочтение|предпочтения|preference)(?![\p{L}])/iu.test(lowerText)) category = 'preference'
       const wantConflicts = /конфликт/i.test(lowerText)
       const wantApplied = /примен/i.test(lowerText)
       const stats = await getGroupCorrectionStats(env)
