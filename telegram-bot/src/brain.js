@@ -7126,7 +7126,8 @@ export async function askLLM(history, opts = {}) {
   }
 
   // MegaSeek — ещё один запасной мозг (OpenAI-совместимый, deepseek-v4.1-flash).
-  if (megaseekKey && timeLeft() > 2000) {
+  // ВРЕМЕННО ОТКЛЮЧЁН: модель возвращает tool_calls вместо текста при наличии system-промпта.
+  if (false && megaseekKey && timeLeft() > 2000) {
     try {
       const res = await fetch(`${megaseekBaseUrl}/chat/completions`, {
         method: 'POST',
