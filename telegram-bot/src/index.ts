@@ -3009,7 +3009,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       ctx?.waitUntil?.(saveGroupCorrection(Number(chatId), String(userId), authorLabel, text, detection.category, detection.confidence, env).catch(() => {}))
     }
   }
-  const isOwner = isPrivate && String(msg.from?.id ?? '') === String(env.OWNER_ID || '')
+  const ownerIds = [env.OWNER_ID, env.OWNER_USER_ID].filter((v) => v != null && String(v).trim() !== '').map((v) => String(v).trim())
+  const isOwner = isPrivate && ownerIds.includes(String(msg.from?.id ?? '').trim())
   // Команды управления долговременной памятью группы
   // В группе — как раньше. В личке — только для владельца (OWNER_ID), показывает все чаты.
   const groupMemoryCmdAllowed = isGroup || isOwner
@@ -3130,6 +3131,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   if (isOwner && isPrivate) {
     const corrMatch = /^(покажи\s+)?(исправления|обучение|group\s*corrections?|groupcorrections)\b/i.test(lowerText)
     if (corrMatch) {
+      try {
       const want50 = /\b50\b/.test(lowerText)
       const limit = want50 ? 50 : 10
       let category: string | undefined
@@ -3177,6 +3179,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       const title = wantConflicts ? 'Конфликтующие исправления:' : wantApplied ? 'Применимые исправления:' : `Последние ${rows.length}:`
       await sendMessage(token, chatId, `${header}\n\n${title}\n${lines.join('\n')}`)
       return
+      } catch (e) { console.error('group correction diag error', e); await sendMessage(token, chatId, 'Ошибка диагностики обучения.'); return }
     }
   }
 
