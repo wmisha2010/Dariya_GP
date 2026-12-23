@@ -6742,6 +6742,9 @@ export async function askLLM(history, opts = {}) {
   const seekKey = opts.seekKey || ''
   const seekBaseUrl = (opts.seekBaseUrl || 'https://100milionseek.top/v1').replace(/\/+$/, '')
   const seekModel = opts.seekModel || 'deepseek-v4.1-flash-free'
+  const megaseekKey = opts.megaseekKey || ''
+  const megaseekBaseUrl = (opts.megaseekBaseUrl || 'https://api.megaseek.dev/v1').replace(/\/+$/, '')
+  const megaseekModel = opts.megaseekModel || 'deepseek-v4.1-flash'
   const geminiKey = opts.geminiKey || ''
   const primary = opts.openrouterModel || OPENROUTER_CHAIN[0]
   const webContext = opts.webContext || ''
@@ -7119,6 +7122,43 @@ export async function askLLM(history, opts = {}) {
     } catch (e) {
       opts.debug?.push({ brain: 'seek', model: seekModel, ok: false, why: 'сеть/таймаут' })
       console.error(`[seek] ${seekModel}: ${e?.message || e}`)
+    }
+  }
+
+  // MegaSeek — ещё один запасной мозг (OpenAI-совместимый, deepseek-v4.1-flash).
+  if (megaseekKey && timeLeft() > 2000) {
+    try {
+      const res = await fetch(`${megaseekBaseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${megaseekKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: megaseekModel,
+          messages: [{ role: 'system', content: system }, ...withImageParts(history, opts.photo)],
+          temperature: 0.9,
+          max_tokens: maxTokens,
+        }),
+        signal: timeoutFor(8000),
+      })
+      if (res.ok) {
+        const data = await res.json()
+        const raw = data?.choices?.[0]?.message?.content?.trim()
+        const text = stripToolCallMarkup(raw)
+        if (text) {
+          opts.debug?.push({ brain: 'megaseek', model: data?.model || megaseekModel, ok: true })
+          return text
+        }
+        opts.debug?.push({ brain: 'megaseek', model: megaseekModel, ok: false, why: 'пустой ответ' })
+      } else {
+        const err = await res.text().catch(() => '')
+        opts.debug?.push({ brain: 'megaseek', model: megaseekModel, ok: false, why: `HTTP ${res.status}` })
+        console.error(`[megaseek] ${megaseekModel}: HTTP ${res.status} ${err.slice(0, 200)}`)
+      }
+    } catch (e) {
+      opts.debug?.push({ brain: 'megaseek', model: megaseekModel, ok: false, why: 'сеть/таймаут' })
+      console.error(`[megaseek] ${megaseekModel}: ${e?.message || e}`)
     }
   }
 
