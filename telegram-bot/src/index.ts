@@ -4290,8 +4290,22 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }
     const bareNumMatch = String(command || '').trim().match(/^[№#]?\s*(\d{1,3})\s*$/)
     const bareNum = bareNumMatch ? Number(bareNumMatch[1]) : null
+    // Контекст списка авторов важнее устаревшего internet/youtube/catalog:
+    // если номер явно выбирает автора из свежего списка авторов, не перехватываем
+    // его обработчиками других списков.
+    const bareAuthorListState = await loadMusicAuthorListState(db, chatId)
+    const bareRepliedToAuthorList = Boolean(msg?.reply_to_message) && (
+      Boolean(bareAuthorListState?.message_id) && Number(msg.reply_to_message?.message_id) === Number(bareAuthorListState?.message_id)
+      || /\n1\.[^\n]*—\s*\d+\s+трек/i.test(String(msg.reply_to_message?.text || ''))
+    )
+    const bareRepliedToAuthorPrompt = /^Напиши номер автора/.test(String(msg.reply_to_message?.text || ''))
+    const bareAuthorListFresh = Boolean(bareAuthorListState) && (
+      bareRepliedToAuthorList || bareRepliedToAuthorPrompt || Date.now() - Number(bareAuthorListState?.saved_at || 0) < 10 * 60 * 1000
+    )
+    const bareAuthorPickNum = bareAuthorListFresh ? parseMusicAuthorListPick(command) : null
+    const isBareAuthorPick = bareAuthorPickNum !== null && Boolean(bareAuthorListState?.authors?.[bareAuthorPickNum - 1])
     // Голый номер: выбираем ТОЛЬКО из последнего реально показанного списка.
-    if (bareNum !== null) {
+    if (bareNum !== null && !isBareAuthorPick) {
       const fresh = Boolean(lastShownMusicList) && (Date.now() - Number(lastShownMusicList.at || 0) <= LAST_SHOWN_MUSIC_LIST_TTL_MS)
       if (fresh && lastShownMusicList?.type === 'internet' && lastInternetMusic) {
         const results = normalizeInternetMusicResults(lastInternetMusic)
@@ -4391,7 +4405,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         // Новее — значит актуальнее: трековый список мог остаться от прошлого раза.
         const trackList = await loadMusicListState(db, chatId)
         const authorNewer = !trackList || Number(authorListState?.saved_at || 0) >= Number(trackList.saved_at || 0)
-        if (authorNewer || !authorNum || repliedToAuthorPrompt) {
+        if (authorNewer || authorNum === null || repliedToAuthorPrompt || repliedToAuthorList) {
           const wantsStats = /сколько|скока/i.test(command)
           const wantsList = /список|покажи|показать|какие|что там|все|всех/i.test(command)
           // Просто номер из списка авторов — это выбор автора: отдаём его
