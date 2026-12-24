@@ -58,6 +58,9 @@ const json = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: 
 
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url)
+  if (u.includes('mp3.mn')) {
+    return new Response('<li><button data-url="https://mn1.sunproxy.net/track1.mp3"></button><div class="playlist-name-artist"><a>Дискотеки Авария</a></div><div class="playlist-name-title"><a>Новогодняя</a></div><a href="/t/1"></a></li><li><button data-url="https://mn1.sunproxy.net/remaster.mp3"></button><div class="playlist-name-artist"><a>Дискотеки Авария</a></div><div class="playlist-name-title"><a>Новогодняя (Remastered 2012)</a></div><a href="/t/2"></a></li><li><button data-url="https://mn1.sunproxy.net/original.mp3"></button><div class="playlist-name-artist"><a>Дискотеки Авария</a></div><div class="playlist-name-title"><a>Новогодняя (Оригинал 1999)</a></div><a href="/t/3"></a></li><li><button data-url="https://mn1.sunproxy.net/unavailable.mp3"></button><div class="playlist-name-artist"><a>Дискотеки Авария</a></div><div class="playlist-name-title"><a>Новогодняя (Unavailable)</a></div><a href="/t/4"></a></li>', { status: 200 })
+  }
   if (u.includes('api.telegram.org')) {
     if (u.includes('/getMe')) {
       return json({ ok: true, result: { id: BOT_ID, is_bot: true, first_name: 'Дария', username: 'daria_wm_bot' } })
@@ -108,6 +111,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (u.includes('/sendAudio')) {
       let payload = {}
       try { payload = JSON.parse(String(init.body || '{}')) } catch { payload = {} }
+      if (String(payload.audio || '').includes('unavailable.mp3')) return json({ ok: false, description: 'Bad Request: failed to get file' })
       sentAudio.push(payload)
       return json({ ok: true, result: { message_id: 700 + sentAudio.length, chat: { id: payload.chat_id }, date: 0 } })
     }
@@ -2605,11 +2609,114 @@ console.log('\n── handleMessage: дни рождения ──')
   check('ДР: не участник не видит список', /доступен только участникам группы/.test(nonMemberReply))
 }
 
+console.log('\n── handleMessage: интернет-поиск MP3mn ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  const musicEnv = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  const msg = (text) => ({
+    message_id: 7001,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9001, type: 'private' },
+    from: { id: 9001, is_bot: false, first_name: 'Sibiryak RU', username: 'sibiryakru' },
+    text,
+  })
+  const beforeAudio = sentAudio.length
+  const beforeMsg = sentMessages.length
+  try { await handleMessage(msg('Найди песню Могну'), musicEnv, ctx) } catch (e) { throw e }
+  check('mp3mn: отправлен sendAudio', sentAudio.length > beforeAudio)
+  check('mp3mn: передан URL аудиофайла', (sentAudio.at(-1)?.audio || '') === 'https://mn1.sunproxy.net/track1.mp3')
+  check('mp3mn: контекст сохранён в D1', db.settings.get('last_internet_music:9001') !== undefined)
+  const beforeFollow = sentAudio.length
+  await handleMessage(msg('Скинь её'), musicEnv, ctx)
+  check('mp3mn followup: отправлено повторно', sentAudio.length > beforeFollow)
+}
+
+console.log('\n── handleMessage: выбор альтернативных песен ──')
+{
+  const db = fakeMusicDb()
+  const altEnv = { ...env, DB: db }
+  const msg = (text) => ({
+    message_id: 7100,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: 9002, type: 'private' },
+    from: { id: 9002, is_bot: false, first_name: 'Тест' },
+    text,
+  })
+  const audioBefore0 = sentAudio.length
+  const msgBefore0 = sentMessages.length
+  await handleMessage(msg('Найди песню Дискотеки Авария — Новогодняя'), altEnv, ctx)
+  check('alt: первый трек отправлен', sentAudio.length === audioBefore0 + 1 && (sentAudio.at(-1)?.audio || '') === 'https://mn1.sunproxy.net/track1.mp3')
+
+  const audioBefore1 = sentAudio.length
+  await handleMessage(msg('Скинь другую версию'), altEnv, ctx)
+  check('alt: другая версия отправляет второй трек', sentAudio.length === audioBefore1 + 1 && (sentAudio.at(-1)?.audio || '') === 'https://mn1.sunproxy.net/remaster.mp3')
+
+  const audioBefore2 = sentAudio.length
+  await handleMessage(msg('Скинь Remastered 2012'), altEnv, ctx)
+  check('alt: Remastered 2012 отправляет ремастер', sentAudio.length === audioBefore2 + 1 && (sentAudio.at(-1)?.audio || '') === 'https://mn1.sunproxy.net/remaster.mp3')
+
+  const audioBefore3 = sentAudio.length
+  await handleMessage(msg('Скинь второй вариант'), altEnv, ctx)
+  check('alt: второй вариант отправляет второй трек', sentAudio.length === audioBefore3 + 1 && (sentAudio.at(-1)?.audio || '') === 'https://mn1.sunproxy.net/remaster.mp3')
+
+  const audioBefore4 = sentAudio.length
+  await handleMessage(msg('Хочу оригинал'), altEnv, ctx)
+  check('alt: оригинал отправляет оригинал', sentAudio.length === audioBefore4 + 1 && (sentAudio.at(-1)?.audio || '') === 'https://mn1.sunproxy.net/original.mp3')
+
+  const audioBefore5 = sentAudio.length
+  await handleMessage(msg('Скинь её ещё раз'), altEnv, ctx)
+  check('alt: повтор отправляет последнюю выбранную версию', sentAudio.length === audioBefore5 + 1 && (sentAudio.at(-1)?.audio || '') === 'https://mn1.sunproxy.net/original.mp3')
+
+  const audioBefore6 = sentAudio.length
+  const msgBefore6 = sentMessages.length
+  await handleMessage(msg('Скинь Unavailable'), altEnv, ctx)
+  check('alt: ошибка отправки даёт ссылку', sentAudio.length === audioBefore6 && sentMessages.slice(msgBefore6).some((t) => /Не удалось отправить аудио/.test(t)))
+
+  const audioBefore7 = sentAudio.length
+  const msgBefore7 = sentMessages.length
+  await handleMessage(msg('Скинь кавер 2020'), altEnv, ctx)
+  check('alt: нет подходящего варианта показывает список', sentAudio.length === audioBefore7 && sentMessages.slice(msgBefore7).some((t) => /Нашла несколько вариантов/.test(t)))
+}
+
+console.log('GroupChatter scope tests')
+{
+  const beforeLlm = llmSystems.length
+  const beforeSent = sentMessages.length
+  const otherChat = -1009999999999
+  for (let i = 0; i < 16; i += 1) {
+    await handleMessage({
+      message_id: 9500 + i,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: otherChat, type: 'supergroup' },
+      from: { id: 500 + i, is_bot: false, first_name: 'Тестер' },
+      text: `сообщение ${i + 1}`,
+    }, env, ctx)
+  }
+  check('scope: в другой группе нет автоматической реплики', sentMessages.length === beforeSent)
+
+  const allowedChat = -1002565914866
+  const beforeAllowedLlm = llmSystems.length
+  for (let i = 0; i < 16; i += 1) {
+    await handleMessage({
+      message_id: 9600 + i,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: allowedChat, type: 'supergroup' },
+      from: { id: 600 + i, is_bot: false, first_name: 'Тестер' },
+      text: `сообщение ${i + 1}`,
+    }, env, ctx)
+  }
+  check('scope: в разрешённом чате счётчик отрабатывает без падения', llmSystems.length >= beforeAllowedLlm)
+}
+
 const _bundleSrc = fs.readFileSync(outfile, 'utf8')
 check('chatter: порог 15 сообщений сохранён', _bundleSrc.includes('const threshold = 15'))
 check('chatter: вероятность 25% сохранена', _bundleSrc.includes('const prob = 0.25'))
 check('chatter: нет жёсткого пропуска по активному диалогу', !_bundleSrc.includes('skipDueToActiveDialog'))
 check('chatter: [SKIP] обрабатывается', _bundleSrc.includes("[SKIP]"))
+check('chatter: разрешён только чат -1002565914866', _bundleSrc.includes('GROUP_CHATTER_ALLOWED_CHAT_ID = -1002565914866'))
+check('chatter: сравнение только по точному ID чата', _bundleSrc.includes('chatId === GROUP_CHATTER_ALLOWED_CHAT_ID'))
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
 process.exit(failed === 0 ? 0 : 1)
