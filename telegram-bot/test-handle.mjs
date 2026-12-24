@@ -2710,6 +2710,109 @@ console.log('GroupChatter scope tests')
   check('scope: в разрешённом чате счётчик отрабатывает без падения', llmSystems.length >= beforeAllowedLlm)
 }
 
+
+console.log('\n── handleMessage: приоритет выбора автора над устаревшим контекстом ──')
+{
+  const musicChat = -1002565914866
+  const musicThread = 821
+  const db = fakeMusicDb()
+  const participant = (userId, username, display) => db.participants.set(`${musicChat}:${userId}`, {
+    chat_id: String(musicChat), user_id: String(userId), username, first_name: display, last_name: '', display, updated_at: Date.now(),
+  })
+  participant('7002', 'LMamayka', 'Mamayka (@LMamayka)')
+  participant('7003', 'ixVadim', 'Вадим (@ixVadim)')
+  participant('7004', 'korsow', 'Korsow (@korsow)')
+  for (let i = 1; i <= 13; i += 1) {
+    participant(String(8000 + i), `author${i}`, `Author${i} (@author${i})`)
+  }
+  const addTrack = (id, audio, uid, sharedBy) => db.tracks.push({
+    id, chat_id: String(musicChat), thread_id: String(musicThread),
+    file_id: audio, file_unique_id: `uniq-${audio}`, title: `Трек ${id}`, performer: '', file_name: `${audio}.mp3`,
+    caption: '', shared_by: sharedBy, shared_by_user_id: String(uid), created_at: 3000 + id,
+  })
+  addTrack(1, 'audio-mamay-a', '7002', '[TG: Mamayka (@LMamayka)]')
+  addTrack(2, 'audio-vadim-a', '7003', 'Вадим')
+  for (let i = 1; i <= 13; i += 1) addTrack(10 + i, `audio-author${i}`, String(8000 + i), `Author${i}`)
+  for (let i = 0; i < 3; i += 1) addTrack(100 + i, `audio-vadim-extra-${i}`, '7003', 'Вадим')
+  for (let i = 0; i < 3; i += 1) addTrack(200 + i, `audio-author1-extra-${i}`, '8001', 'Author1')
+  for (let i = 0; i < 3; i += 1) addTrack(300 + i, `audio-author10-extra-${i}`, '8010', 'Author10')
+  for (let i = 0; i < 3; i += 1) addTrack(400 + i, `audio-author11-extra-${i}`, '8011', 'Author11')
+  for (let i = 0; i < 3; i += 1) addTrack(500 + i, `audio-author12-extra-${i}`, '8012', 'Author12')
+  for (let i = 0; i < 2; i += 1) addTrack(600 + i, `audio-author13-extra-${i}`, '8013', 'Author13')
+
+  const env2 = { ...env, DB: db, MUSIC_CHAT_ID: String(musicChat), MUSIC_THREAD_ID: String(musicThread) }
+  const groupMsg = (text, over = {}) => ({
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: musicChat, type: 'supergroup', is_forum: true },
+    from: { id: 8601, is_bot: false, first_name: 'Тест' },
+    message_thread_id: 9000,
+    text,
+    ...over,
+  })
+  const send = async (text, over = {}) => {
+    const before = sentMessages.length
+    await handleMessage(groupMsg(text, over), env2, ctx)
+    return sentMessages.slice(before).join('\n')
+  }
+
+  db.settings.set(`last_youtube_search:${musicChat}`, JSON.stringify({
+    term: 'test', title: 'x', performer: '', url: 'http://x', audioSrc: '',
+    selected: { title: 'x', performer: '', url: 'http://x', audioSrc: '' },
+    results: [{ title: 'x', performer: '', url: 'http://x', audioSrc: '' }],
+    pageStart: 0, pageSize: 6, at: Date.now(),
+  }))
+  db.settings.set(`last_shown_music_list:${musicChat}`, JSON.stringify({ type: 'youtube', at: Date.now() }))
+
+  const authors = await send('/tracks', { message_id: 7201 })
+  check('author priority: /tracks показывает список авторов', /Авторы:/.test(authors))
+
+  const pick6 = await send('6', { message_id: 7202 })
+  check('author priority: /tracks → 6 выбирает автора, а не старый YouTube-список',
+    /Треки автора/.test(pick6) && !/YouTube-роликов нет такого номера/.test(pick6))
+
+  const audioBefore = sentAudio.length
+  const pick3 = await send('3', { message_id: 7203 })
+  check('author priority: /tracks → 6 → 3 отправляет трек выбранного автора', sentAudio.length > audioBefore)
+
+  await send('/tracks', { message_id: 7204 })
+  const pick13 = await send('13', { message_id: 7205 })
+  check('author priority: /tracks → 13 выбирает последнего автора', /Треки автора/.test(pick13))
+
+  await send('/tracks', { message_id: 7206 })
+  const replyPick = await send('2', { message_id: 7207, reply_to_message: {
+    message_id: 9999,
+    message_thread_id: 9000,
+    chat: { id: musicChat, type: 'supergroup' },
+    from: { id: BOT_ID, is_bot: true, first_name: 'Дария' },
+    text: '🎵 Авторы каталога — 3:\n1. Mamayka (@LMamayka) — 1 трек',
+  } })
+  check('author priority: Reply на старый список авторов работает', /Треки автора/.test(replyPick))
+
+  db.settings.delete(`music_authors:${musicChat}`)
+  db.settings.set(`last_youtube_search:${musicChat}`, JSON.stringify({
+    term: 'yt', title: 'yt', performer: '', url: 'http://yt', audioSrc: '',
+    selected: { title: 'yt', performer: '', url: 'http://yt', audioSrc: '' },
+    results: [{ title: 'yt', performer: '', url: 'http://yt', audioSrc: '' }],
+    pageStart: 0, pageSize: 6, at: Date.now(),
+  }))
+  db.settings.set(`last_shown_music_list:${musicChat}`, JSON.stringify({ type: 'youtube', at: Date.now() }))
+  const ytMsgBefore = sentMessages.length
+  await send('1', { message_id: 7208 })
+  check('author priority: выбор YouTube по номеру продолжает работать',
+    sentMessages.slice(ytMsgBefore).some((t) => /http:\/\/yt/.test(String(t))))
+
+  db.settings.set(`last_internet_music:${musicChat}`, JSON.stringify({
+    term: 'net', title: 'net', performer: '', url: 'http://net', audioSrc: 'https://example.com/song.mp3',
+    selected: { title: 'net', performer: '', url: 'http://net', audioSrc: 'https://example.com/song.mp3' },
+    results: [{ title: 'net', performer: '', url: 'http://net', audioSrc: 'https://example.com/song.mp3' }],
+    pageStart: 0, pageSize: 6, at: Date.now(),
+  }))
+  db.settings.set(`last_shown_music_list:${musicChat}`, JSON.stringify({ type: 'internet', at: Date.now() }))
+  const netAudioBefore = sentAudio.length
+  await send('1', { message_id: 7209 })
+  check('author priority: выбор интернет-музыки по номеру продолжает работать', sentAudio.length > netAudioBefore)
+}
+
 const _bundleSrc = fs.readFileSync(outfile, 'utf8')
 check('chatter: порог 15 сообщений сохранён', _bundleSrc.includes('const threshold = 15'))
 check('chatter: вероятность 25% сохранена', _bundleSrc.includes('const prob = 0.25'))

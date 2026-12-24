@@ -4346,14 +4346,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       // (авторы, списки треков, проверка доступа), без перехвата.
     }
     // Не-числовые продолжения интернет-поиска — только если последний показанный список интернет.
-    if (lastInternetMusic && (lastShownMusicList?.type === 'internet' || !lastShownMusicList) && isInternetMusicFollowUp(command)) {
+    if (!isBareAuthorPick && lastInternetMusic && (lastShownMusicList?.type === 'internet' || !lastShownMusicList) && isInternetMusicFollowUp(command)) {
       const requestThread = Number(msg.message_thread_id ?? msg.reply_to_message?.message_thread_id) || undefined
       if (await handleInternetMusicFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id, replyToListMessageId || undefined)) {
         stopTyping()
         return
       }
     }
-    if (lastYouTubeSearch && (lastShownMusicList?.type === 'youtube' || !lastShownMusicList) && isYouTubeFollowUp(command)) {
+    if (!isBareAuthorPick && lastYouTubeSearch && (lastShownMusicList?.type === 'youtube' || !lastShownMusicList) && isYouTubeFollowUp(command)) {
       const requestThread = Number(msg.message_thread_id ?? msg.reply_to_message?.message_thread_id) || undefined
       if (await handleYouTubeFollowUp(token, db, chatId, requestThread, command, env, isPrivate ? undefined : msg.message_id, replyToListMessageId || undefined)) {
         stopTyping()
