@@ -5974,12 +5974,538 @@ export function isMusicRequest(text) {
   if (/случайн\w*\s+трек/i.test(s)) return true
   if (new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+\\S`, 'i').test(s)) return true
   if (/(порекомендуй|посоветуй|рекомендуй).*(?:песн|трек|музык|композиц|аудио)/i.test(s)) return true
+  if (/(?:есть|имеется).*(?:песн|трек|музык|композиц|аудио)/i.test(s)) return true
+  if (/(?:в\s+(?:каталоге|моих?\s+(?:песнях|треках)|музыкалке)|мои\s+(?:треки|песни))/i.test(s)) return true
   if (/(кто\s+(?:больше|больше\s+всех|больше\s+всего).*(?:опубликовал|выложил|загрузил|добавил|скинул|залил)|(?:топ\s+(?:авторов|участников))|(?:рейтинг\s+по\s+(?:трекам|песням|музыке)))/i.test(s)) return true
   // Короткие запросы без глагола: «трек/песня <название>» → поиск трека; «треки/песни <автор>» → список автора.
   const shortStripped = stripMusicAddress(s)
   if (/^(?:трек|песня|песню|композиция|аудио)\s+\S/i.test(shortStripped)) return true
   if (/^(?:треки|треков|песни|песен|композиции|композиций)\s+\S/i.test(shortStripped)) return true
   return MUSIC_REQUEST_RE.test(s)
+}
+
+// Поиск песни в интернете (вне личного каталога): вопросы и явные просьбы
+// найти стороннюю песню. Не путать с командами каталога («скинь трек …»).
+export function isInternetMusicQuery(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return false
+  const lower = s.toLowerCase()
+  // Явный интернет-контекст.
+  if (/в интернете|в сети|онлайн/i.test(lower) && /песн|трек|музык|композиц/i.test(lower)) return true
+  // Вопросы о песне.
+  if (/знаешь\s+(?:ли\s+)?(?:эту\s+|такую\s+)?песн/i.test(lower)) return true
+  if (/есть\s+(?:ли\s+)?(?:такая|такой)\s+песн/i.test(lower)) return true
+  if (/что\s+за\s+песн/i.test(lower)) return true
+  if (/кто\s+(?:исполняет|по[её]т|играет)/i.test(lower)) return true
+  // Явный поиск.
+  if (/(?:найди|поищи|ищи|поиск).*(?:песн|музык|композиц)/i.test(lower)) return true
+  // «Скинь/пришли песню X» с вопросительным знаком — скорее вопрос об интернет-песне.
+  if (/[?？]/.test(s) && /(?:скинь|пришли|дай).*(?:песн|музык|композиц)/i.test(lower)) return true
+  // «Скинь песню» / «Скинь музыку» без названия — уточняем, что ищем в интернете,
+  // а не выдаём случайный трек из каталога.
+  if (/^(?:скинь|пришли|дай)\s+(?:песн[\p{L}]*|музык[\p{L}]*|композиц[\p{L}]*)\s*$/iu.test(s)) return true
+  // «Скинь песню X» / «Скинь песню называется X» — новый поиск в интернете,
+  // если после слова «песня» идёт новое название/исполнитель, а не просьба о
+  // версии/оригинале/повторе.
+  const afterNoun = s.match(/^(?:скинь|пришли|дай)\s+(?:песн[\p{L}]*|музык[\p{L}]*|композиц[\p{L}]*)\s+(.+)$/iu)
+  if (afterNoun) {
+    const rest = String(afterNoun[1] || '').trim().toLowerCase()
+    if (rest && !/^(?:друг|оригинал|remaster|remastered|втор|перв|трет|четверт|\d+|е[её]|его|их|эту|этот|это|трек|песн|музык|композиц|верси|вариант|ещ[её]|снова|повтор|называ)/i.test(rest)) {
+      return true
+    }
+    // «скинь песню называется X» — тоже новый поиск.
+    if (/называ/i.test(rest)) {
+      const withoutNaz = rest.replace(/называ(?:ется|ются|ется)?\s*/gi, '').trim()
+      if (withoutNaz && !/^(?:друг|оригинал|remaster|втор|перв|трет|четверт|\d+|е[её]|его|их|эту|этот|это|трек|песн|музык|композиц|верси|вариант|ещ[её]|снова|повтор)/i.test(withoutNaz)) {
+        return true
+      }
+    }
+  }
+  // «Скинь Могну» (без слова «трек/песня») — поиск сторонней песни в интернете.
+  const bare = s.match(/^(?:скинь|пришли|дай)\s+([^\s]+)$/i)
+  if (bare && !/^(?:друг[а-яёa-z]*|оригинал[а-яёa-z]*|remaster[а-яёa-z]*|втор[а-яёa-z]*|перв[а-яёa-z]*|трет[а-яёa-z]*|четверт[а-яёa-z]*|е[её]|его|их|эту|этот|это|трек[а-яёa-z]*|песн[а-яёa-z]*|музык[а-яёa-z]*|композиц[а-яёa-z]*|верси[а-яёa-z]*|вариант[а-яёa-z]*|ещ[её]|снова|повтор|кавер[а-яёa-z]*|cover[а-яёa-z]*|unavailable|ремикс[а-яёa-z]*|remix[а-яёa-z]*|микс[а-яёa-z]*|mix[а-яёa-z]*|live|акустич[а-яёa-z]*|acoustic[а-яёa-z]*|original[а-яёa-z]*|\d+)$/i.test(bare[1]) && !/\d|трек|песн|музык|композиц|фото|картинк|файл|док|видео|автор|список/i.test(bare[1])) return true
+  // Тематический поиск песен: «посоветуй песню про любовь».
+  if (/(?:посоветуй|рекомендуй|подбери).*(?:песн|трек|музык|композиц)/i.test(lower) && /про\s+\S|о\s+\S|на\s+тему|тематич|вес[её]л|грустн|новогодн|любов/i.test(lower)) return true
+  return false
+}
+
+export function parseInternetMusicQuery(text) {
+  let s = String(text || '').replace(/\s+/g, ' ').trim()
+  s = s.replace(/[?？!]/g, '')
+  // Убираем обращение к Дарье.
+  s = s.replace(/^[\s,!.–—-]*(?:дарья|дария|даша|дашулька|дашенька|дашуня|дарьюшка|ботик)[\s,!.–—-]*/i, '')
+  // «Кто поёт/исполняет/играет (эту) (песню) X» — оставляем X.
+  s = s.replace(/^кто\s+(?:по[её]т|исполняет|играет)(?:\s+(?:эту|это|эти|такую|такой|такие))?\s*(?:песн[\p{L}]*|трек[\p{L}]*|музык[\p{L}]*|композиц[\p{L}]*)?\s*/iu, '')
+  // «Что за песня X» — оставляем X.
+  s = s.replace(/^что\s+за\s+(?:песн[\p{L}]*|трек[\p{L}]*|музык[\p{L}]*|композиц[\p{L}]*)\s*/iu, '')
+  // Убираем ведущие глаголы/вопросы (возможно несколько: «найди и скинь»).
+  s = s.replace(/^(?:(?:найди|поищи|ищи|поиск|скинь|пришли|дай|покажи|знаешь|знаете|есть)\s+(?:ли\s+)?(?:и\s+)?)+/i, '')
+  // Убираем хвост «в интернете/в сети/онлайн».
+  s = s.replace(/\s+(?:в интернете|в сети|онлайн)\s*$/i, '')
+  // «скинь песню называется Могну» — слово «называется» не часть названия.
+  s = s.replace(/называ(?:ется|ются|ется)?\s*/gi, '')
+  // Убираем определители и слово «песня/трек/...» в начале (повторяем, чтобы
+  // снять «такая песня» целиком, когда названия нет).
+  for (let i = 0; i < 3; i++) {
+    const before = s
+    s = s.replace(/^(?:(?:ли|эту|это|эти|этот|такую|такой|такие|такая|самую|самый)\s+)*(?:песн[\p{L}]*|трек[\p{L}]*|музык[\p{L}]*|композиц[\p{L}]*)\s*/iu, '')
+    if (s === before) break
+  }
+  s = s.replace(/\s+/g, ' ').trim()
+  return s
+}
+
+// ── Поиск на YouTube: распознавание и разбор запроса ─────────────────────
+export function isYouTubeQuery(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return false
+  const lower = s.toLowerCase()
+  const hasYt = /youtube|ютуб|ютюб|ютубе|ютуба/i.test(lower)
+  const hasVideo = /видео|клип|ролик/i.test(lower)
+  const hasSearch = /(найди|поищи|ищи|поиск|покажи|ищи\s+только)/i.test(lower)
+  if (hasYt && (hasSearch || hasVideo || /песн|трек|музык|композиц/i.test(lower))) return true
+  if (hasVideo && hasSearch) return true
+  if (/ищи\s+только\s+в\s+(?:youtube|ютуб)/i.test(lower)) return true
+  if (/покажи\s+видео\s+(?:этого|этот|этого\s+исполнителя|исполнителя)/i.test(lower)) return true
+  return false
+}
+
+export function isYouTubeMusicQuery(text) { return isYouTubeQuery(text) }
+
+export function parseYouTubeQuery(text) {
+  let s = String(text || '').replace(/\s+/g, ' ').trim()
+  s = s.replace(/[?？!]/g, '')
+  s = s.replace(/^[\s,!.–—-]*(?:дарья|дария|даша|дашулька|дашенька|дашуня|дарьюшка|ботик)[\s,!.–—-]*/i, '')
+  // «на/в YouTube/ютуб»
+  s = s.replace(/\s+(?:на|в)\s+(?:youtube|ютуб|ютюб)(?:е|а)?\b/gi, ' ')
+  s = s.replace(/\b(?:youtube|ютуб|ютюб)(?:е|а)?\b/gi, ' ')
+  // ведущие глаголы
+  s = s.replace(/^(?:(?:найди|поищи|ищи|поиск|покажи|скинь|пришли|дай)\s+(?:ли\s+)?(?:и\s+)?)+/i, '')
+  // слова «видео/клип/ролик» и «песни/треки/...»
+  for (let i = 0; i < 3; i++) {
+    const before = s
+    s = s.replace(/^(?:(?:на|в)\s+)?(?:видео|клип|ролик|песн[\p{L}]*|трек[\p{L}]*|музык[\p{L}]*|композиц[\p{L}]*)\s*/iu, '')
+    if (s === before) break
+  }
+  s = s.replace(/\s+/g, ' ').trim()
+  // если осталось «только» — убрать
+  s = s.replace(/^только\s+/i, '').trim()
+  return s
+}
+
+export function parseYouTubeMusicQuery(text) { return parseYouTubeQuery(text) }
+
+// ── Выбор результата интернет-поиска песни ───────────────────────────────
+const MUSIC_RESULT_DOMAINS = /youtube\.com|youtu\.be|music\.yandex|spotify\.com|vk\.com\/audio|soundcloud\.com|deezer\.com/i
+const MUSIC_SEARCH_PAGE_RE = /(?:^|\/)(search|results|find)(?:[/?#]|$)|google\.|yandex\.ru\/search|duckduckgo\.com|youtube\.com\/(?:results|search)/i
+
+export function scoreInternetMusicResult(item, term = '') {
+  const it = item || {}
+  const url = String(it.url || '')
+  const title = String(it.title || '')
+  const snippet = String(it.snippet || it.description || '')
+  const t = String(term || '').trim().toLowerCase()
+  let score = 0
+  if (MUSIC_RESULT_DOMAINS.test(url)) score += 3
+  if (MUSIC_SEARCH_PAGE_RE.test(url)) score -= 5
+  // Не-конкретные страницы YouTube: каналы, плейлисты, поиск по параметрам.
+  if (/youtube\.com\/(?:@|channel\/|c\/|user\/|playlist\?)/i.test(url)) score -= 4
+  if (/[?&](?:search_query|q|query|list)=/i.test(url)) score -= 4
+  if (t) {
+    if (title.toLowerCase().includes(t)) score += 2
+    if (snippet.toLowerCase().includes(t)) score += 1
+  }
+  // Штраф за явно служебные/общие страницы.
+  if (/поиск|search results|результаты поиска/i.test(title)) score -= 3
+  return score
+}
+
+export function rankInternetMusicResults(results, term = '') {
+  return (Array.isArray(results) ? results : [])
+    .map((item) => ({ item, score: scoreInternetMusicResult(item, term) }))
+    .sort((a, b) => b.score - a.score || 0)
+}
+
+export function pickInternetMusicResult(results, term = '') {
+  const ranked = rankInternetMusicResults(results, term)
+  if (!ranked.length) return { selected: null, ambiguous: false, alternatives: [] }
+  const top = ranked[0]
+  // Нет достаточно надёжного совпадения — не выдаём случайный результат.
+  if (top.score < 3) return { selected: null, ambiguous: false, alternatives: ranked.slice(0, 3).map((x) => x.item) }
+  const second = ranked[1]
+  const ambiguous = Boolean(
+    second && second.score >= top.score - 1 && String(second.item?.title || '') !== String(top.item?.title || '')
+  )
+  return {
+    selected: top.item,
+    ambiguous,
+    alternatives: ranked.slice(0, 3).map((x) => x.item),
+  }
+}
+
+export const LAST_YOUTUBE_SEARCH_TTL_MS = 30 * 60 * 1000
+
+export async function saveLastYouTubeSearch(db, chatId, payload) {
+  const chat = String(chatId || '')
+  if (!db || !chat || !payload) return false
+  try {
+    await db.prepare('INSERT INTO bot_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+      .bind(`last_youtube_search:${chat}`, JSON.stringify({ ...payload, at: Date.now() }), Date.now()).run()
+    return true
+  } catch (e) {
+    console.error('last youtube search save failed', e)
+    return false
+  }
+}
+
+export async function loadLastYouTubeSearch(db, chatId, now = Date.now()) {
+  const chat = String(chatId || '')
+  if (!db || !chat) return null
+  try {
+    const r = await db.prepare('SELECT value FROM bot_settings WHERE key = ?').bind(`last_youtube_search:${chat}`).all()
+    const raw = String(r?.results?.[0]?.value || '')
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || now - Number(parsed.at || 0) > LAST_YOUTUBE_SEARCH_TTL_MS) return null
+    return parsed
+  } catch { return null }
+}
+
+export const LAST_INTERNET_MUSIC_TTL_MS = 30 * 60 * 1000
+export const LAST_SHOWN_MUSIC_LIST_TTL_MS = 30 * 60 * 1000
+
+/** Сохранить тип последнего реально показанного пользователю списка треков. */
+export async function saveLastShownMusicList(db, chatId, type) {
+  const chat = String(chatId || '')
+  if (!db || !chat || (type !== 'internet' && type !== 'catalog' && type !== 'youtube')) return false
+  try {
+    await db.prepare('INSERT INTO bot_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+      .bind(`last_shown_music_list:${chat}`, JSON.stringify({ type, at: Date.now() }), Date.now()).run()
+    return true
+  } catch (e) {
+    console.error('last shown music list save failed', e)
+    return false
+  }
+}
+
+export async function loadLastShownMusicList(db, chatId, now = Date.now()) {
+  const chat = String(chatId || '')
+  if (!db || !chat) return null
+  try {
+    const r = await db.prepare('SELECT value FROM bot_settings WHERE key = ?').bind(`last_shown_music_list:${chat}`).all()
+    const raw = String(r?.results?.[0]?.value || '')
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || now - Number(parsed.at || 0) > LAST_SHOWN_MUSIC_LIST_TTL_MS) return null
+    if (parsed.type !== 'internet' && parsed.type !== 'catalog' && parsed.type !== 'youtube') return null
+    return parsed
+  } catch { return null }
+}
+
+/** Сохранить последнюю найденную в интернете песню для контекста диалога. */
+export async function saveLastInternetMusic(db, chatId, payload) {
+  const chat = String(chatId || '')
+  if (!db || !chat || !payload) return false
+  try {
+    await db.prepare('INSERT INTO bot_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+      .bind(`last_internet_music:${chat}`, JSON.stringify({ ...payload, at: Date.now() }), Date.now()).run()
+    return true
+  } catch (e) {
+    console.error('last internet music save failed', e)
+    return false
+  }
+}
+
+export async function loadLastInternetMusic(db, chatId, now = Date.now()) {
+  const chat = String(chatId || '')
+  if (!db || !chat) return null
+  try {
+    const r = await db.prepare('SELECT value FROM bot_settings WHERE key = ?').bind(`last_internet_music:${chat}`).all()
+    const raw = String(r?.results?.[0]?.value || '')
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || now - Number(parsed.at || 0) > LAST_INTERNET_MUSIC_TTL_MS) return null
+    return parsed
+  } catch { return null }
+}
+
+/** Поиск треков на mp3.mn: возвращает {title, performer, url, audioSrc}. */
+export async function searchMp3mnMusic(query, limit = 6) {
+  const q = String(query || '').trim()
+  if (!q) return []
+  try {
+    const res = await fetch(`https://mp3.mn/?song=${encodeURIComponent(q)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+        'Accept-Language': 'ru,en;q=0.8',
+      },
+      signal: AbortSignal.timeout(9000),
+    })
+    if (!res.ok) return []
+    const buf = await res.arrayBuffer()
+    let html = new TextDecoder('utf-8').decode(buf)
+    if (html.includes('\uFFFD') || /[\u00D0\u00D1][\u0080-\u00BF]/.test(html)) {
+      html = new TextDecoder('windows-1251').decode(buf)
+    }
+    const tracks = []
+    const liRe = /<li[^>]*>[\s\S]*?<\/li>/g
+    let m
+    while ((m = liRe.exec(html)) !== null && tracks.length < limit) {
+      const block = m[0]
+      const audio = /data-url="(https:\/\/[^"]+\.mp3[^"]*)"/.exec(block)?.[1]
+      if (!audio) continue
+      const artist = /playlist-name-artist[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/.exec(block)?.[1] ?? ''
+      const title = /playlist-name-title[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/.exec(block)?.[1] ?? ''
+      const page = /href="(\/t\/[^"]+)"/.exec(block)?.[1]
+      const strip = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#039;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').trim()
+      tracks.push({
+        title: (strip(title) || 'Без названия').slice(0, 120),
+        performer: strip(artist).slice(0, 80),
+        url: page ? `https://mp3.mn${page}` : 'https://mp3.mn',
+        audioSrc: audio,
+      })
+    }
+    return tracks
+  } catch {
+    return []
+  }
+}
+
+/** Маркер продолжения интернет-поиска песни: «другая версия», «оригинал». */
+export function isInternetMusicFollowUp(text) {
+  const s = String(text || '').trim()
+  if (!s) return false
+  // Новый поиск имеет приоритет: если это новый запрос — не продолжение.
+  if (isInternetMusicQuery(s)) return false
+  const lower = s.toLowerCase()
+  // Короткие реплики продолжения интернет-поиска.
+  if (/^(?:ещ[её]|еще|дальше|другие|варианты)$/i.test(lower)) return true
+  if (/^(?:другую|другой)$/i.test(lower)) return true
+  if (/покажи\s+(?:список\s+)?(?:его|её|ее|их)\s+песен/i.test(lower)) return true
+  if (/список\s+(?:его|её|ее|их)\s+песен/i.test(lower)) return true
+  // «другая версия», «оригинал», «версия/вариант/remaster» с глаголом отправки.
+  if (/друг(?:ая|ую|ой)\s+верси/i.test(lower)) return true
+  if (/(?:скинь|пришли|дай|отправь|хочу)/i.test(lower) && /(оригинал|верси|вариант|альтернатив|remaster|remastered|кавер|cover|unavailable|ремикс|remix|микс|mix|live|акустич|acoustic)/i.test(lower)) return true
+  // Порядковый выбор: «второй вариант», «Remastered 2012».
+  if (/(?:скинь|пришли|дай|отправь|хочу)/i.test(lower) && /(перв|втор|трет|четверт|\d+)/i.test(lower) && /вариант|верси|альтернатив|результат|трек|песн/i.test(lower)) return true
+  // «скинь её/его/их/эту/...» (целиком, без нового названия).
+  if (/^(?:скинь|пришли|дай|отправь|хочу)\s+(?:мне\s+)?(?:е[её]|его|их|эту|этот|это|трек|песню|песня)(?:\s+(?:ещ[её]|еще|снова|повтор|раз|ещ[её]\s+раз))*\s*$/i.test(lower)) return true
+  // «давай» / «давай ещё».
+  if (/^давай(?:\s+(?:ещ[её]|еще|снова|повтор|раз))*\s*$/i.test(lower)) return true
+  // Голый номер — выбор из списка интернет-результатов (если контекст есть).
+  if (/^\s*[№#]?\s*\d{1,3}\s*$/.test(lower)) return true
+  // «скинь X» одной или несколькими словами, где X не похож на команду каталога
+  // (нет «трек/песня/от/автор/список») и не новый поиск — трактуем как выбор
+  // варианта текущей интернет-песни.
+  const sendVerb = /^(?:скинь|пришли|дай|отправь|хочу)(?:\s|$)/i.test(lower)
+  if (sendVerb && !/(?:\bтрек\b|\bпесн\w*\b|\bмузык\w*\b|\bкомпозиц\w*\b|\bот\b|\bавтор\b|\bсписок\b)/i.test(lower) && !/(?:\bв\s+(?:каталоге|моих)\b)/i.test(lower)) return true
+  return false
+}
+
+export function parseInternetMusicFollowUp(text) {
+  const s = String(text || '').toLowerCase().trim()
+  if (/покажи\s+(?:список\s+)?(?:его|её|ее|их)\s+песен/i.test(s) || /список\s+(?:его|её|ее|их)\s+песен/i.test(s)) return { action: 'list' }
+  // Голый номер или порядковое числительное — выбор конкретного варианта.
+  if (/^\s*[№#]?\s*(?:\d{1,3}|перв[а-яёa-z]*|втор[а-яёa-z]*|трет[а-яёa-z]*|четверт[а-яёa-z]*|пят[а-яёa-z]*|шест[а-яёa-z]*|седьм[а-яёa-z]*|восьм[а-яёa-z]*|девят[а-яёa-z]*|десят[а-яёa-z]*)\s*$/.test(s)) return { action: 'select', ordinal: true }
+  if (/^(?:ещ[её]|еще|дальше|другие|варианты)$/i.test(s)) return { action: 'more' }
+  if (/^(?:другую|другой)$/i.test(s)) return { action: 'version' }
+  if (/друг(?:ая|ую|ой)\s+верси/.test(s)) return { action: 'version' }
+  if (/оригинал/.test(s)) return { action: 'original' }
+  const pronounOnly = /^(?:скинь|пришли|дай|отправь|хочу)\s+(?:мне\s+)?(?:е[её]|его|их|эту|этот|это|трек|песню|песня)(?:\s+(?:ещ[её]|еще|снова|повтор|раз|ещ[её]\s+раз))*\s*$/i.test(s)
+  if (pronounOnly) return { action: 'send' }
+  const ordinal = /(перв|втор|трет|четверт|\d+)/.test(s) && /вариант|верси|трек|результат|песн/i.test(s)
+  if (ordinal) return { action: 'select', ordinal: true }
+  const m = s.match(/(?:скинь|пришли|дай|отправь|хочу)\s+(?:мне\s+)?(.+)$/i)
+  if (m) {
+    const rest = String(m[1] || '').trim()
+    if (rest && !/^(?:е[её]|его|их|эту|этот|это)$/i.test(rest)) {
+      return { action: 'select', query: rest }
+    }
+  }
+  return { action: 'send' }
+}
+
+/** Нормализовать список результатов интернет-поиска песни. */
+export function normalizeInternetMusicResults(last) {
+  const src = last || {}
+  let results = Array.isArray(src.results) ? src.results.slice() : null
+  if (!results) {
+    const selected = src.selected || { title: src.title, performer: src.performer, url: src.url, audioSrc: src.audioSrc }
+    results = selected ? [selected] : []
+    if (Array.isArray(src.alternatives)) results = results.concat(src.alternatives)
+  }
+  const seen = new Set()
+  const deduped = []
+  for (const x of results) {
+    const key = String(x?.audioSrc || '') || String(x?.url || '') || String(x?.title || '')
+    if (key && seen.has(key)) continue
+    if (key) seen.add(key)
+    deduped.push(x)
+  }
+  return deduped.map((x) => ({
+    title: String(x?.title || ''),
+    performer: String(x?.performer || ''),
+    url: String(x?.url || ''),
+    audioSrc: String(x?.audioSrc || ''),
+  }))
+}
+
+/** Прямая ссылка на конкретный ролик YouTube (не поиск/канал/плейлист). */
+export function isYouTubeVideoUrl(url) {
+  const u = String(url || '').trim()
+  if (!u) return false
+  if (/youtube\.com\/(?:results|search)/i.test(u)) return false
+  if (/youtube\.com\/(?:@|channel\/|c\/|user\/|playlist\?|feed\/)/i.test(u)) return false
+  if (/youtube\.com\/watch\?v=[A-Za-z0-9_-]{3,}/i.test(u)) return true
+  if (/youtu\.be\/[A-Za-z0-9_-]{3,}/i.test(u)) return true
+  if (/youtube\.com\/shorts\/[A-Za-z0-9_-]{3,}/i.test(u)) return true
+  return false
+}
+
+export function isYouTubeVideoLink(url) { return isYouTubeVideoUrl(url) }
+export function isYouTubeResultUrl(url) { return isYouTubeVideoUrl(url) }
+
+// Алиасы для YouTube-режима (переиспользуют интернет-функции).
+export function youtubeVideoId(url) {
+  const u = String(url || '')
+  let m = u.match(/[?&]v=([A-Za-z0-9_-]{3,})/i)
+  if (m) return m[1]
+  m = u.match(/youtu\.be\/([A-Za-z0-9_-]{3,})/i)
+  if (m) return m[1]
+  m = u.match(/youtube\.com\/shorts\/([A-Za-z0-9_-]{3,})/i)
+  if (m) return m[1]
+  return ''
+}
+
+export function dedupeYouTubeResults(results) {
+  const seen = new Set()
+  const out = []
+  for (const x of Array.isArray(results) ? results : []) {
+    const id = youtubeVideoId(x?.url) || String(x?.url || '')
+    if (id && seen.has(id)) continue
+    if (id) seen.add(id)
+    out.push(x)
+  }
+  return out
+}
+
+export function scoreYouTubeResult(item, term = '') {
+  const it = item || {}
+  const url = String(it.url || '')
+  const title = String(it.title || '')
+  const snippet = String(it.snippet || it.description || '')
+  const text = (title + ' ' + snippet).toLowerCase()
+  const t = String(term || '').trim().toLowerCase()
+  const wantsLive = /live|концерт|выступлен/i.test(t)
+  const wantsCover = /кавер|cover/i.test(t)
+  const wantsTutorial = /разбор|гитар|урок|аккорд|таб/i.test(t)
+  let score = 0
+  if (isYouTubeVideoUrl(url)) score += 3
+  // Обычная ссылка YouTube предпочтительнее YouTube Music, но Music не запрещён.
+  if (/youtube\.com\/watch/i.test(url) && !/music\.youtube\.com/i.test(url)) score += 2
+  if (/music\.youtube\.com/i.test(url)) score += 1
+  if (t) {
+    const words = t.split(/\s+/).filter((w) => w.length > 2)
+    for (const w of words) if (title.toLowerCase().includes(w)) score += 1
+  }
+  // Официальный/оригинал — выше.
+  if (/официальн|official|original|оригинал/i.test(text)) score += 4
+  if (/клип/i.test(text)) score += 2
+  // Концертные — ниже по умолчанию, выше если просили live.
+  if (/live|концерт|выступлен/i.test(text)) score += wantsLive ? 3 : -1
+  // Каверы.
+  if (/кавер|cover/i.test(text)) score += wantsCover ? 3 : -3
+  // Разборы/уроки/реакции — ниже, если не просили.
+  if (/разбор|гитар|урок|аккорд|таб|tutorial|lesson/i.test(text)) score += wantsTutorial ? 3 : -6
+  if (/реакц|reaction/i.test(text)) score -= 6
+  if (/караоке|karaoke/i.test(text)) score -= 4
+  if (/инструментал|instrumental/i.test(text)) score -= 2
+  // Штраф за явно служебные.
+  if (/поиск|search results|результаты поиска/i.test(title)) score -= 3
+  return score
+}
+export function pickYouTubeResult(results, term) {
+  const ranked = rankYouTubeResults(results, term)
+  if (!ranked.length) return { selected: null, ambiguous: false, alternatives: [] }
+  const top = ranked[0]
+  const second = ranked[1]
+  const ambiguous = Boolean(second && second.score >= top.score - 1 && String(second.item?.title || '') !== String(top.item?.title || ''))
+  return { selected: top.item, ambiguous, alternatives: ranked.slice(0, 5).map((x) => x.item) }
+}
+export function rankYouTubeResults(results, term = '') {
+  return (Array.isArray(results) ? results.filter((r) => isYouTubeVideoUrl(r?.url)) : [])
+    .map((item) => ({ item, score: scoreYouTubeResult(item, term) }))
+    .sort((a, b) => b.score - a.score || 0)
+}
+export function normalizeYouTubeResults(last) { return normalizeInternetMusicResults(last) }
+export function selectYouTubeResult(results, command, current) { return selectInternetMusicResult(results, command, current) }
+
+export const isYouTubeFollowUp = isInternetMusicFollowUp
+export const parseYouTubeFollowUp = parseInternetMusicFollowUp
+export const isYouTubeMusicFollowUp = isInternetMusicFollowUp
+export const parseYouTubeMusicFollowUp = parseInternetMusicFollowUp
+/** Выбрать результат из сохранённого списка по команде. Возвращает { item, index } или null. */
+export function selectInternetMusicResult(results, command, current = null) {
+  const list = Array.isArray(results) ? results.map((x) => ({
+    title: String(x?.title || ''),
+    performer: String(x?.performer || ''),
+    url: String(x?.url || ''),
+    audioSrc: String(x?.audioSrc || ''),
+  })) : []
+  if (!list.length) return null
+  const s = String(command || '').toLowerCase()
+  const label = (x) => `${x.performer} ${x.title} ${x.url}`.toLowerCase()
+  const currentIndex = list.findIndex((x) => current && (x.audioSrc && x.audioSrc === current.audioSrc || x.url && x.url === current.url))
+  // Порядковый номер.
+  const ordinalWords = { перв: 0, втор: 1, трет: 2, четверт: 3, пят: 4 }
+  let ordinal = -1
+  for (const [w, i] of Object.entries(ordinalWords)) {
+    if (s.includes(w)) { ordinal = i; break }
+  }
+  if (ordinal < 0) {
+    const m = s.match(/\b(\d{1,2})\b/)
+    if (m && Number(m[1]) >= 1 && Number(m[1]) <= list.length && Number(m[1]) <= 10) {
+      ordinal = Number(m[1]) - 1
+    }
+  }
+  if (ordinal >= 0 && ordinal < list.length) {
+    return { item: list[ordinal], index: ordinal }
+  }
+  // Оригинал.
+  if (/оригинал|original/i.test(s)) {
+    let idx = list.findIndex((x) => /оригинал|original/i.test(label(x)))
+    if (idx < 0) idx = 0
+    return { item: list[idx], index: idx }
+  }
+  // Другая версия: берём следующий после текущего.
+  if (/друг(?:ая|ую|ой)|другой/i.test(s)) {
+    let idx = currentIndex >= 0 ? currentIndex + 1 : 1
+    if (idx >= list.length) idx = list.length > 1 ? 1 : 0
+    if (list.length === 1) idx = 0
+    return { item: list[idx], index: idx }
+  }
+  // Ключевое слово: ищем совпадение по названию.
+  const stop = new Set(['скинь', 'пришли', 'дай', 'отправь', 'хочу', 'мне', 'пожалуйста', 'версию', 'версия', 'вариант', 'трек', 'песню', 'песня', 'результат', 'файл', 'mp3', 'года', 'год', 'её', 'ее', 'его', 'их', 'эту', 'этот', 'это', 'ещё', 'еще', 'раз', 'снова', 'повтор'])
+  const tokens = s.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((t) => t && !stop.has(t))
+  if (tokens.length) {
+    const idx = list.findIndex((x) => {
+      const l = label(x)
+      return tokens.every((t) => l.includes(t))
+    })
+    if (idx >= 0) return { item: list[idx], index: idx }
+    // Мягкое совпадение хотя бы по одному токену.
+    const soft = list.findIndex((x) => {
+      const l = label(x)
+      return tokens.some((t) => l.includes(t))
+    })
+    if (soft >= 0 && tokens.length === 1) return { item: list[soft], index: soft }
+  }
+  // Отправить текущую.
+  if (/(?:е[её]|его|их|эту|этот|это|трек|песню)/.test(s) && !tokens.length) {
+    const idx = currentIndex >= 0 ? currentIndex : 0
+    return { item: list[idx], index: idx }
+  }
+  return null
 }
 
 function cleanMusicTerm(raw) {
@@ -5997,6 +6523,13 @@ export function parseMusicRequest(text) {
   if (!s) return { kind: 'track', term: '' }
   const author = parseMusicAuthorQuery(s)
   if (author) return author
+  const haveMatch = s.match(/^есть\s+(?:ли\s+)?(?:у\s+меня\s+)?(.+)$/i)
+  if (haveMatch && /песн|трек|музык|композиц/i.test(s)) {
+    let term = cleanMusicTerm(haveMatch[1])
+    term = term.replace(/(?:песн[\p{L}]*|трек[\p{L}]*|музык[\p{L}]*|композиц[\p{L}]*)/giu, '').trim()
+    term = term.replace(/^(?:в\s+)?(?:каталоге?|моих?|моем|моей|базе|музыкалке)\s+/i, '').trim()
+    return { kind: 'track', term }
+  }
   if (isMusicConversationalRequest(s)) return { kind: 'random', term: '' }
   const from = s.match(new RegExp(`${MUSIC_NOUN_RE}\\s+от\\s+(.+)$`, 'i'))
   if (from) return { kind: 'performer', term: cleanMusicAuthor(from[1]) }
@@ -6011,6 +6544,10 @@ export function parseMusicRequest(text) {
   q = q.replace(MUSIC_PREPOSITION_RE, '')
   q = q.replace(/^(?:из|изо)\s+(?:музыкалки|музыки|каталога|музла|базы|плейлиста)\s*/i, '')
   q = q.replace(MUSIC_PREPOSITION_RE, '')
+  q = q.replace(/\s+(?:в\s+)?(?:каталоге?|музыкалке|базе|плейлисте)\s*$/i, '')
+  q = q.replace(/^(?:в\s+)?(?:каталоге?|музыкалке|базе|плейлисте)\s+/i, '')
+  q = q.replace(/\s+(?:в\s+)?моих?\s+(?:песнях|треках)\s*$/i, '')
+  q = q.replace(/^(?:в\s+)?моих?\s+(?:песнях|треках)\s+/i, '')
   q = cleanMusicTerm(q)
   return { kind: q ? 'track' : 'random', term: q }
 }

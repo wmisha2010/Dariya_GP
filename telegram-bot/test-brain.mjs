@@ -173,6 +173,25 @@ import {
   audioFileFromMessage,
   isMusicTopicName,
   isMusicRequest,
+  isInternetMusicQuery,
+  parseInternetMusicQuery,
+  isYouTubeQuery,
+  parseYouTubeQuery,
+  isYouTubeVideoUrl,
+  youtubeVideoId,
+  dedupeYouTubeResults,
+  scoreYouTubeResult,
+  rankYouTubeResults,
+  pickYouTubeResult,
+  isYouTubeFollowUp,
+  parseYouTubeFollowUp,
+  pickInternetMusicResult,
+  rankInternetMusicResults,
+  scoreInternetMusicResult,
+  isInternetMusicFollowUp,
+  parseInternetMusicFollowUp,
+  normalizeInternetMusicResults,
+  selectInternetMusicResult,
   parseMusicRequest,
   parseMusicAuthorQuery,
   parseMusicAuthorListPick,
@@ -3484,6 +3503,85 @@ console.log('\n── Музыкальный каталог: тема, запр�
   const no = ['зацени трек', 'какая классная песня', 'скинь текст песни', 'расскажи про музыку', 'привет']
   check('music: болтовня и «зацени трек» не считаются выдачей', no.every((t) => !isMusicRequest(t)))
 
+  // Интернет-поиск песен (вне каталога)
+  const inetYes = ['Знаешь песню Могну?', 'Найди песню Могну', 'Скинь Могну', 'Есть такая песня?', 'Кто исполняет эту песню?',
+    'Скинь песню', 'Найди песню по этим словам…', 'Кто поёт эту песню?', 'Найди песню группы X']
+  check('music inet: интернет-запросы распознаны', inetYes.every((t) => isInternetMusicQuery(t)))
+  const inetNo = ['Включи мой трек', 'Какие у меня есть песни?', 'скинь трек Варежка', 'покажи треки от Юли',
+    'Посоветуй хорошую песню', 'Знаешь исполнителя X?']
+  check('music inet: команды каталога не считаются интернет-поиском', inetNo.every((t) => !isInternetMusicQuery(t)))
+  check('music inet parse: Могну', parseInternetMusicQuery('Знаешь песню Могну?') === 'Могну')
+  check('music inet parse: bare', parseInternetMusicQuery('Скинь Могну') === 'Могну')
+  check('music inet parse: пустой запрос уточняет', parseInternetMusicQuery('Скинь песню') === '' && parseInternetMusicQuery('Кто поёт эту песню?') === '')
+  check('music inet parse: группа', parseInternetMusicQuery('Найди песню группы X') === 'группы X')
+  check('music inet parse: фрагмент', parseInternetMusicQuery('Найди песню по этим словам…') === 'по этим словам…')
+
+  // Выбор результата интернет-поиска песен.
+  const yt = { title: 'Могну — исполнитель', url: 'https://www.youtube.com/watch?v=abc', snippet: 'Могну' }
+  const generic = { title: 'Результаты поиска', url: 'https://google.com/search?q=могну', snippet: '' }
+  const vk = { title: 'Могну', url: 'https://vk.com/audio123', snippet: 'слушать Могну' }
+  check('music inet result: доменный трек выбран', pickInternetMusicResult([generic, yt, vk], 'Могну').selected?.url === yt.url)
+  check('music inet result: надёжный результат имеет score >= 3', scoreInternetMusicResult(yt, 'Могну') >= 3)
+  check('music inet result: пустой ввод → нет результата', pickInternetMusicResult([], 'Могну').selected === null)
+  check('music inet result: только поисковая страница → нет результата', pickInternetMusicResult([generic], 'Могну').selected === null)
+  const ambA = { title: 'Могну (версия 1)', url: 'https://www.youtube.com/watch?v=a', snippet: 'Могну' }
+  const ambB = { title: 'Могну (версия 2)', url: 'https://www.youtube.com/watch?v=b', snippet: 'Могну' }
+  check('music inet result: неоднозначность отмечена', pickInternetMusicResult([ambA, ambB], 'Могну').ambiguous === true)
+  check('music inet result: ранжирование сортирует по score', rankInternetMusicResults([generic, yt], 'Могну')[0]?.item?.url === yt.url)
+  check('music inet followup: скинь её распознана', isInternetMusicFollowUp('Скинь её'))
+  check('music inet followup: другая версия', parseInternetMusicFollowUp('другая версия').action === 'version')
+  check('music inet followup: оригинал', parseInternetMusicFollowUp('А есть оригинал?').action === 'original')
+  check('music inet followup: давай отправляет', parseInternetMusicFollowUp('Давай').action === 'send')
+  check('music inet followup: голый номер → select', parseInternetMusicFollowUp('3').action === 'select')
+  check('music inet followup: третье → select', parseInternetMusicFollowUp('третья').action === 'select')
+  const altResults = [
+    { title: 'Новогодняя', performer: 'Дискотеки Авария', url: 'u1', audioSrc: 'a1' },
+    { title: 'Новогодняя (Remastered 2012)', performer: 'Дискотеки Авария', url: 'u2', audioSrc: 'a2' },
+    { title: 'Новогодняя (Оригинал 1999)', performer: 'Дискотеки Авария', url: 'u3', audioSrc: 'a3' },
+  ]
+  check('music inet select: Remastered 2012', selectInternetMusicResult(altResults, 'Скинь Remastered 2012', altResults[0])?.item?.audioSrc === 'a2')
+  check('music inet select: второй вариант', selectInternetMusicResult(altResults, 'Скинь второй вариант', altResults[0])?.item?.audioSrc === 'a2')
+  check('music inet select: оригинал', selectInternetMusicResult(altResults, 'Хочу оригинал', altResults[0])?.item?.audioSrc === 'a3')
+  check('music inet select: нет совпадения', selectInternetMusicResult(altResults, 'Скинь кавер 2020', altResults[0]) === null)
+  check('music inet select: третья по слову', selectInternetMusicResult(altResults, 'Скинь третью', altResults[0])?.item?.audioSrc === 'a3')
+  check('music inet select: третья по номеру', selectInternetMusicResult(altResults, '3', altResults[0])?.item?.audioSrc === 'a3')
+  check('music inet select: ещё раз возвращает текущую', selectInternetMusicResult(altResults, 'Скинь её ещё раз', altResults[0])?.item?.audioSrc === 'a1')
+  check('music inet normalize: сохраняет результаты', normalizeInternetMusicResults({ results: altResults }).length === 3)
+  const dupResults = [altResults[0], altResults[0], altResults[1]]
+  check('music inet normalize: убирает дубликаты', normalizeInternetMusicResults({ results: dupResults }).length === 2)
+  const searchPage = { title: 'Результаты поиска', url: 'https://www.youtube.com/results?search_query=могну', snippet: 'Могну' }
+  const channel = { title: 'Могну — исполнитель', url: 'https://www.youtube.com/@mognu', snippet: 'Могну' }
+  check('music inet result: страница поиска YouTube не выбрана', pickInternetMusicResult([searchPage], 'Могну').selected === null)
+  check('music inet result: канал YouTube не выбран', pickInternetMusicResult([channel], 'Могну').selected === null)
+
+  // YouTube-режим.
+  const ytYes = ['Найди на YouTube Шаман Встанем', 'Найди видео SHAMAN — Мёд', 'Покажи клип Круга', 'Ищи только в YouTube', 'Найди на ютубе песни Шамана', 'Покажи видео этого исполнителя']
+  check('youtube: запросы распознаны', ytYes.every((t) => isYouTubeQuery(t)))
+  const ytNo = ['Включи мой трек', 'Какие у меня есть песни?', 'скинь трек Варежка', 'Найди песню Могну']
+  check('youtube: другие запросы не считаются YouTube', ytNo.every((t) => !isYouTubeQuery(t)))
+  check('youtube parse: Шаман Встанем', parseYouTubeQuery('Найди на YouTube Шаман Встанем') === 'Шаман Встанем')
+  check('youtube parse: SHAMAN — Мёд', parseYouTubeQuery('Найди видео SHAMAN — Мёд') === 'SHAMAN — Мёд')
+  check('youtube url: watch выбран', isYouTubeVideoUrl('https://www.youtube.com/watch?v=abc123'))
+  check('youtube url: youtu.be выбран', isYouTubeVideoUrl('https://youtu.be/abc123'))
+  check('youtube url: поиск исключён', !isYouTubeVideoUrl('https://www.youtube.com/results?search_query=x'))
+  check('youtube url: канал исключён', !isYouTubeVideoUrl('https://www.youtube.com/@channel'))
+  check('youtube url: плейлист исключён', !isYouTubeVideoUrl('https://www.youtube.com/playlist?list=PL123'))
+  const ytVideo = { title: 'SHAMAN — ВСТАНЕМ', url: 'https://www.youtube.com/watch?v=abc', snippet: 'Шаман' }
+  const ytSearch = { title: 'Результаты поиска', url: 'https://www.youtube.com/results?search_query=шаман', snippet: '' }
+  check('youtube result: видео выбрано', pickYouTubeResult([ytSearch, ytVideo], 'Шаман').selected?.url === ytVideo.url)
+  check('youtube followup: Скинь второе', isYouTubeFollowUp('Скинь второе'))
+  check('youtube followup parse: select', parseYouTubeFollowUp('2').action === 'select')
+
+  // Ранжирование YouTube.
+  const official = { title: 'SHAMAN — ВСТАНЕМ (официальный клип)', url: 'https://www.youtube.com/watch?v=abc', snippet: 'официальный клип' }
+  const cover = { title: 'ВСТАНЕМ кавер на гитаре', url: 'https://www.youtube.com/watch?v=def', snippet: 'разбор' }
+  const music = { title: 'SHAMAN — ВСТАНЕМ', url: 'https://music.youtube.com/watch?v=ghi', snippet: '' }
+  check('youtube score: официальный выше кавера', scoreYouTubeResult(official, 'Шаман Встанем') > scoreYouTubeResult(cover, 'Шаман Встанем'))
+  check('youtube score: обычный watch выше Music', scoreYouTubeResult(official, 'Шаман Встанем') >= scoreYouTubeResult(music, 'Шаман Встанем'))
+  check('youtube dedupe: дубли убраны', dedupeYouTubeResults([official, { ...official }, cover]).length === 2)
+  check('youtube id: извлекается', youtubeVideoId('https://www.youtube.com/watch?v=abc123') === 'abc123')
+  check('youtube rank: официальный первый', rankYouTubeResults([cover, official], 'Шаман Встанем')[0]?.item?.url === official.url)
+
   const trackAsk = parseMusicRequest('скинь трек Варежка')
   check('music parse: конкретный трек', trackAsk.kind === 'track' && trackAsk.term === 'Варежка')
   const songAsk = parseMusicRequest('включи песню Мельник и русалка')
@@ -3851,5 +3949,27 @@ console.log('\n── Чтение страниц: прямые адреса и�
   check('readPages: текст прямой статьи в контексте', /Подробный текст статьи/.test(ctx))
 }
 
+console.log('music followup tests')
+check('IMF: Eshche', isInternetMusicFollowUp('Ещё'))
+check('IMF: Druguyu', isInternetMusicFollowUp('Другую'))
+check('IMF: Skin', isInternetMusicFollowUp('Скинь'))
+check('IMF: Skin vtoruyu', isInternetMusicFollowUp('Скинь вторую'))
+check('IMF: Pokazhi spisok', isInternetMusicFollowUp('Покажи список его песен'))
+check('IMF: Skin ee eshche raz', isInternetMusicFollowUp('Скинь её ещё раз'))
+check('IMF parse: more', parseInternetMusicFollowUp('Ещё').action == 'more')
+check('IMF parse: list', parseInternetMusicFollowUp('Покажи список его песен').action == 'list')
+check('IMF parse: version', parseInternetMusicFollowUp('Другую').action == 'version')
+check('IMF parse: send', parseInternetMusicFollowUp('Скинь её ещё раз').action == 'send')
+console.log('music followup tests')
+check('IMF: Eshche', isInternetMusicFollowUp('Ещё'))
+check('IMF: Druguyu', isInternetMusicFollowUp('Другую'))
+check('IMF: Skin', isInternetMusicFollowUp('Скинь'))
+check('IMF: Skin vtoruyu', isInternetMusicFollowUp('Скинь вторую'))
+check('IMF: Pokazhi spisok', isInternetMusicFollowUp('Покажи список его песен'))
+check('IMF: Skin ee eshche raz', isInternetMusicFollowUp('Скинь её ещё раз'))
+check('IMF parse: more', parseInternetMusicFollowUp('Ещё').action == 'more')
+check('IMF parse: list', parseInternetMusicFollowUp('Покажи список его песен').action == 'list')
+check('IMF parse: version', parseInternetMusicFollowUp('Другую').action == 'version')
+check('IMF parse: send', parseInternetMusicFollowUp('Скинь её ещё раз').action == 'send')
 console.log(`\nИтого: ${passed} прошло, ${failed} упало`)
 process.exit(failed ? 1 : 0)
