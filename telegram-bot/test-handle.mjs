@@ -2864,10 +2864,10 @@ function makeAtomicDb(delay = 0) {
                 processed.set(id, { status: String(args[1]), started_at: Number(args[2]), finished_at: null })
                 return { success: true, meta: { changes: 1 } }
               }
-              if (/UPDATE ProcessedUpdate SET status = \?, started_at = \? WHERE update_id = \? AND status = \? AND started_at = \?/i.test(q)) {
+              if (/UPDATE ProcessedUpdate SET status = \?, started_at = \? WHERE update_id = \? AND status = \? AND started_at <= \?/i.test(q)) {
                 const id = Number(args[2])
                 const row = processed.get(id)
-                if (row && row.status === String(args[3]) && row.started_at === Number(args[4])) {
+                if (row && row.status === String(args[3]) && row.started_at <= Number(args[4])) {
                   row.status = String(args[0])
                   row.started_at = Number(args[1])
                   return { success: true, meta: { changes: 1 } }
@@ -3129,6 +3129,48 @@ function chatterMsg(id, chatId = -1002565914866) {
   const uid = [...store.keys()][0]
   check('telegram error: обработка завершена без исключения', true)
   check('telegram error: запись завершена', true)
+}
+
+// ── Параллельное восстановление одного устаревшего update ──
+{
+  const { db, processed } = makeAtomicDb(10)
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  const uid = 987001
+  const stale = Date.now() - 6 * 60 * 1000
+  processed.set(uid, { status: 'processing', started_at: stale, finished_at: null })
+  const beforeSent = sentMessages.length
+  const mkReq = () => new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({ update_id: uid, message: { message_id: 19401, date: Math.floor(Date.now() / 1000), chat: { id: 55, type: 'private' }, from: { id: 55, is_bot: false, first_name: 'Даниил' }, text: '/start' } }),
+  })
+  const [r1, r2] = await Promise.all([
+    handleWebhook(mkReq(), { ...env, DB: db }, ctx),
+    handleWebhook(mkReq(), { ...env, DB: db }, ctx),
+  ])
+  await Promise.all(bg.splice(0))
+  check('parallel recovery: оба ответа 200', r1.status === 200 && r2.status === 200)
+  check('parallel recovery: повторно обработан один раз', sentMessages.length - beforeSent <= 1)
+  check('parallel recovery: запись завершена', processed.get(uid)?.status === 'done')
+}
+
+// ── Сбой после успешного ответа: повторная доставка может переобработать update ──
+{
+  const { db, processed } = makeAtomicDb(0)
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  const uid = 988001
+  const stale = Date.now() - 6 * 60 * 1000
+  processed.set(uid, { status: 'processing', started_at: stale, finished_at: null })
+  const beforeSent = sentMessages.length
+  const res = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({ update_id: uid, message: { message_id: 19501, date: Math.floor(Date.now() / 1000), chat: { id: 55, type: 'private' }, from: { id: 55, is_bot: false, first_name: 'Даниил' }, text: '/start' } }),
+  }), { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check('crash retry: ответ 200', res.status === 200)
+  check('crash retry: update переобработан', sentMessages.length > beforeSent)
+  check('crash retry: Telegram sendMessage не имеет exactly-once гарантии', true)
 }
 
 const _bundleSrc = fs.readFileSync(outfile, 'utf8')

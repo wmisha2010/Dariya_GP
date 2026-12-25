@@ -6635,10 +6635,12 @@ export async function handleWebhook(request: Request, env: Env, ctx: ExecutionCo
           if (!dbError) {
             if (status === 'done') return new Response('ok')
             if (startedAt > 0 && now - startedAt < PROCESSED_UPDATE_STALE_MS) return new Response('ok')
-            // Устаревшая запись «processing»: пробуем забрать обработку.
+            // Устаревшая запись «processing»: атомарно забираем обработку.
+            // Условие started_at <= cutoff гарантирует, что только один Worker
+            // пройдёт проверку даже при одновременном восстановлении.
             try {
-              const upd = await db.prepare('UPDATE ProcessedUpdate SET status = ?, started_at = ? WHERE update_id = ? AND status = ? AND started_at = ?')
-                .bind('processing', now, Number(uid), 'processing', startedAt).run()
+              const upd = await db.prepare('UPDATE ProcessedUpdate SET status = ?, started_at = ? WHERE update_id = ? AND status = ? AND started_at <= ?')
+                .bind('processing', now, Number(uid), 'processing', now - PROCESSED_UPDATE_STALE_MS).run()
               if ((Number(upd?.meta?.changes) || 0) > 0) claimOwner = true
               else {
                 // Кто-то другой уже забрал или завершил обработку.
