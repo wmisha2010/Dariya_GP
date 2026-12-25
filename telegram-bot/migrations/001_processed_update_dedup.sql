@@ -1,6 +1,11 @@
 -- Migration for durable webhook update deduplication.
 -- Run only after explicit approval. Do not run in Production without approval.
-CREATE TABLE IF NOT EXISTS "ProcessedUpdate" (
-  "update_id" INTEGER PRIMARY KEY,
-  "processed_at" INTEGER NOT NULL
-);
+ALTER TABLE ProcessedUpdate ADD COLUMN status TEXT NOT NULL DEFAULT 'processing';
+ALTER TABLE ProcessedUpdate ADD COLUMN started_at INTEGER;
+ALTER TABLE ProcessedUpdate ADD COLUMN finished_at INTEGER;
+UPDATE ProcessedUpdate
+SET status = 'done',
+    started_at = COALESCE(started_at, processed_at),
+    finished_at = COALESCE(finished_at, processed_at)
+WHERE processed_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ProcessedUpdate_finished_at_idx ON ProcessedUpdate(finished_at);

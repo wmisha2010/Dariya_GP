@@ -272,7 +272,8 @@ CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId"
 CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_t_idx" ON "GroupChatterBuffer"("chatId","t");
-CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "processed_at" INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL DEFAULT 'processing', "started_at" INTEGER NOT NULL, "finished_at" INTEGER);
+CREATE INDEX IF NOT EXISTS "ProcessedUpdate_finished_at_idx" ON "ProcessedUpdate"("finished_at");
 CREATE TABLE IF NOT EXISTS "SelfAnalysisRun" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "runAt" TEXT NOT NULL, "periodStart" TEXT, "periodEnd" TEXT, "summary" TEXT NOT NULL DEFAULT '', "issuesJson" TEXT NOT NULL DEFAULT '[]', "suggestionsJson" TEXT NOT NULL DEFAULT '[]', "tokensUsed" INTEGER NOT NULL DEFAULT 0, "model" TEXT NOT NULL DEFAULT '', "status" TEXT NOT NULL DEFAULT 'done');
 CREATE TABLE IF NOT EXISTS "SelfAnalysisCursor" ("scope" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "lastRunAt" TEXT);
 CREATE TABLE IF NOT EXISTS "QualityEvent" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "userId" TEXT, "messageId" INTEGER, "eventType" TEXT NOT NULL, "score" REAL, "detail" TEXT NOT NULL DEFAULT '', "createdAt" TEXT NOT NULL);
@@ -694,10 +695,8 @@ async function incrementGroupChatterCounterDb(chatId: number, env: Env): Promise
   const key = `groupChatterCounter:${chatId}`
   const db = await ensureSchema(env)
   if (!db) {
-    const prev = groupChatterCounter.get(chatId) ?? 0
-    const next = prev + 1
-    groupChatterCounter.set(chatId, next)
-    return next
+    // D1 недоступна: не используем ненадёжный fallback для автоматической реплики.
+    return 0
   }
   try {
     const res = await db.prepare("INSERT INTO bot_settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at RETURNING value")
@@ -709,12 +708,9 @@ async function incrementGroupChatterCounterDb(chatId: number, env: Env): Promise
     }
   } catch (e) {
     console.error('incrementGroupChatterCounterDb error', e)
+    return 0
   }
-  // Fallback: локальный счётчик, если D1 не ответил ожидаемо.
-  const prev = groupChatterCounter.get(chatId) ?? 0
-  const next = prev + 1
-  groupChatterCounter.set(chatId, next)
-  return next
+  return 0
 }
 
 /** Атомарно сбрасывает счётчик только если он всё ещё равен expected.
@@ -723,10 +719,7 @@ async function tryResetGroupChatterCounterDb(chatId: number, expected: number, e
   const key = `groupChatterCounter:${chatId}`
   const db = await ensureSchema(env)
   if (!db) {
-    if (groupChatterCounter.get(chatId) === expected) {
-      groupChatterCounter.set(chatId, 0)
-      return true
-    }
+    // Без D1 автоматическая реплика не запускается.
     return false
   }
   try {
@@ -6609,20 +6602,64 @@ export async function handleWebhook(request: Request, env: Env, ctx: ExecutionCo
   }
 
   // Дедупликация по update_id (защита от повторных доставок).
-  // Сначала проверяем локальный кэш, затем D1 с уникальным ключом,
-  // чтобы повтор не обрабатывался в другом изоляте.
+  // Запись в D1 означает только «обработка начата», а не «успешно завершена».
+  // Повтор после сбоя может переобработать update после устаревания записи.
   const uid = update?.update_id
+  const now = Date.now()
+  const PROCESSED_UPDATE_STALE_MS = 5 * 60 * 1000
+  let claimOwner = false
+  let dbError = false
   if (typeof uid === 'number') {
     if (processedUpdates.has(uid)) return new Response('ok')
     const db = await ensureSchema(env)
     if (db) {
       try {
-        const res = await db.prepare('INSERT INTO ProcessedUpdate (update_id, processed_at) VALUES (?, ?)')
-          .bind(Number(uid), Date.now()).run()
-        const changed = Number(res?.meta?.changes) || 0
-        if (changed === 0) return new Response('ok')
+        const res = await db.prepare('INSERT INTO ProcessedUpdate (update_id, status, started_at) VALUES (?, ?, ?)')
+          .bind(Number(uid), 'processing', now).run()
+        if ((Number(res?.meta?.changes) || 0) > 0) claimOwner = true
       } catch (e) {
-        // Уникальный ключ уже есть — это повторная доставка.
+        const msg = String((e as any)?.message || e).toLowerCase()
+        if (msg.includes('unique') || msg.includes('constraint')) {
+          // Повторная доставка или параллельная обработка. Читаем состояние,
+          // чтобы не терять update после сбоя и не дублировать активную работу.
+          let status = ''
+          let startedAt = 0
+          try {
+            const row = await db.prepare('SELECT status, started_at FROM ProcessedUpdate WHERE update_id = ?').bind(Number(uid)).all()
+            status = String(row?.results?.[0]?.status || '')
+            startedAt = Number(row?.results?.[0]?.started_at || 0)
+          } catch (readErr) {
+            console.error('processed update read failed', readErr)
+            dbError = true
+          }
+          if (!dbError) {
+            if (status === 'done') return new Response('ok')
+            if (startedAt > 0 && now - startedAt < PROCESSED_UPDATE_STALE_MS) return new Response('ok')
+            // Устаревшая запись «processing»: пробуем забрать обработку.
+            try {
+              const upd = await db.prepare('UPDATE ProcessedUpdate SET status = ?, started_at = ? WHERE update_id = ? AND status = ? AND started_at = ?')
+                .bind('processing', now, Number(uid), 'processing', startedAt).run()
+              if ((Number(upd?.meta?.changes) || 0) > 0) claimOwner = true
+              else {
+                // Кто-то другой уже забрал или завершил обработку.
+                return new Response('ok')
+              }
+            } catch (claimErr) {
+              console.error('processed update claim failed', claimErr)
+              // При ошибке лучше переобработать, чем потерять update.
+              claimOwner = true
+            }
+          }
+        } else {
+          console.error('processed update insert failed', e)
+          dbError = true
+        }
+      }
+      if (dbError) {
+        // D1 недоступна или ошибка не дубликата: не теряем сообщение,
+        // используем локальную защиту.
+        if (processedUpdates.has(uid)) return new Response('ok')
+      } else if (!claimOwner) {
         return new Response('ok')
       }
     } else {
@@ -6661,6 +6698,20 @@ export async function handleWebhook(request: Request, env: Env, ctx: ExecutionCo
             text: 'Что-то у меня сломалось на этом сообщении 🙈 Повтори, пожалуйста.',
             ...(update.message?.chat?.type === 'private' ? {} : { reply_to_message_id: update.message.message_id }),
           }).catch(() => null)
+        }
+      } finally {
+        // Отмечаем update завершённым только после фактической обработки.
+        // При сбое запись остаётся stale и может быть переобработана позже.
+        if (claimOwner && typeof uid === 'number') {
+          const db = await ensureSchema(env)
+          if (db) {
+            try {
+              await db.prepare('UPDATE ProcessedUpdate SET status = ?, finished_at = ? WHERE update_id = ?')
+                .bind('done', Date.now(), Number(uid)).run()
+            } catch (e) {
+              console.error('processed update finish failed', e)
+            }
+          }
         }
       }
     })(),
@@ -8068,6 +8119,20 @@ async function handleSelfDevReport(url: URL, env: Env): Promise<Response> {
     candidates: candidates.map((c: any) => ({ id: c.id, version: c.version, createdAt: c.createdAt })),
     lastComparison: lastComparison ? { id: lastComparison.id, recommendation: lastComparison.recommendation, createdAt: lastComparison.createdAt, summary: parsed } : null,
   }), { headers: { 'content-type': 'application/json' } })
+}
+
+export async function cleanupProcessedUpdates(env: Env, retentionMs: number = 7 * 24 * 60 * 60 * 1000, limit: number = 1000): Promise<number> {
+  const db = await ensureSchema(env)
+  if (!db) return 0
+  const cutoff = Date.now() - retentionMs
+  try {
+    const res = await db.prepare('DELETE FROM ProcessedUpdate WHERE update_id IN (SELECT update_id FROM ProcessedUpdate WHERE status = ? AND finished_at IS NOT NULL AND finished_at < ? LIMIT ?)')
+      .bind('done', cutoff, limit).run()
+    return Number(res?.meta?.changes) || 0
+  } catch (e) {
+    console.error('cleanupProcessedUpdates failed', e)
+    return 0
+  }
 }
 
 export default {

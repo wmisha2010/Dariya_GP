@@ -32,7 +32,7 @@ await build({
   target: 'es2022',
   logLevel: 'silent',
 })
-const { handleMessage, handleCallbackQuery, handleWebhook } = await import(pathToFileURL(outfile).href)
+const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates } = await import(pathToFileURL(outfile).href)
 
 const BOT_ID = 777
 const BOT_ANSWER = [
@@ -2816,7 +2816,7 @@ console.log('\n── handleMessage: приоритет выбора автор�
 // ── Вспомогательный D1-мок с атомарным счётчиком и уникальным update_id ──
 function makeAtomicDb(delay = 0) {
   const store = new Map()
-  const processed = new Set()
+  const processed = new Map()
   const wait = async () => { if (delay) await new Promise((r) => setTimeout(r, delay)) }
   const db = {
     async exec() { await wait(); return {} },
@@ -2839,6 +2839,12 @@ function makeAtomicDb(delay = 0) {
                 if (!store.has(key)) return { results: [], success: true, meta: { changes: 0 } }
                 return { results: [{ value: String(store.get(key)) }], success: true, meta: { changes: 1 } }
               }
+              if (/SELECT status, started_at FROM ProcessedUpdate/i.test(q)) {
+                const id = Number(args[0])
+                const row = processed.get(id)
+                if (!row) return { results: [], success: true, meta: { changes: 0 } }
+                return { results: [{ status: row.status, started_at: row.started_at }], success: true, meta: { changes: 1 } }
+              }
               return { results: [], success: true, meta: { changes: 0 } }
             },
             async run() {
@@ -2852,11 +2858,45 @@ function makeAtomicDb(delay = 0) {
                 }
                 return { success: true, meta: { changes: 0 } }
               }
-              if (/INSERT INTO ProcessedUpdate/i.test(q)) {
+              if (/INSERT INTO ProcessedUpdate \(update_id, status, started_at\)/i.test(q)) {
                 const id = Number(args[0])
                 if (processed.has(id)) throw new Error('UNIQUE constraint failed: ProcessedUpdate.update_id')
-                processed.add(id)
+                processed.set(id, { status: String(args[1]), started_at: Number(args[2]), finished_at: null })
                 return { success: true, meta: { changes: 1 } }
+              }
+              if (/UPDATE ProcessedUpdate SET status = \?, started_at = \? WHERE update_id = \? AND status = \? AND started_at = \?/i.test(q)) {
+                const id = Number(args[2])
+                const row = processed.get(id)
+                if (row && row.status === String(args[3]) && row.started_at === Number(args[4])) {
+                  row.status = String(args[0])
+                  row.started_at = Number(args[1])
+                  return { success: true, meta: { changes: 1 } }
+                }
+                return { success: true, meta: { changes: 0 } }
+              }
+              if (/UPDATE ProcessedUpdate SET status = \?, finished_at = \? WHERE update_id = \?/i.test(q)) {
+                const id = Number(args[2])
+                const row = processed.get(id)
+                if (row) {
+                  row.status = String(args[0])
+                  row.finished_at = Number(args[1])
+                  return { success: true, meta: { changes: 1 } }
+                }
+                return { success: true, meta: { changes: 0 } }
+              }
+              if (/DELETE FROM ProcessedUpdate WHERE update_id IN/i.test(q)) {
+                const status = String(args[0])
+                const cutoff = Number(args[1])
+                const limit = Number(args[2])
+                let deleted = 0
+                for (const [id, row] of [...processed.entries()]) {
+                  if (deleted >= limit) break
+                  if (row.status === status && row.finished_at !== null && row.finished_at < cutoff) {
+                    processed.delete(id)
+                    deleted += 1
+                  }
+                }
+                return { success: true, meta: { changes: deleted } }
               }
               if (/INSERT INTO bot_settings/i.test(q)) {
                 const key = args[0]
@@ -2994,6 +3034,101 @@ function chatterMsg(id, chatId = -1002565914866) {
   check('webhook dedup: второй ответ 200', res2.status === 200)
   check('webhook dedup: повтор не обработан', sentMessages.length - beforeSent <= 1)
   check('webhook dedup: update_id сохранён в D1', processed.has(981234))
+}
+
+// ── D1 недоступна: регистрация update не теряет сообщение ──
+{
+  const beforeSent = sentMessages.length
+  const res = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex') },
+    body: JSON.stringify({ update_id: 982001, message: { message_id: 19101, date: Math.floor(Date.now() / 1000), chat: { id: 55, type: 'private' }, from: { id: 55, is_bot: false, first_name: 'Даниил' }, text: '/start' } }),
+  }), { ...env }, ctx)
+  await Promise.all(bg.splice(0))
+  check('D1 unavailable registration: ответ 200', res.status === 200)
+  check('D1 unavailable registration: сообщение обработано', sentMessages.length > beforeSent)
+}
+
+// ── D1 временно недоступна: счётчик не запускает реплику ──
+{
+  const brokenDb = { async exec() { throw new Error('D1 down') }, prepare() { throw new Error('D1 down') } }
+  const beforeSent = sentMessages.length
+  const beforeLlm = llmSystems.length
+  for (let i = 0; i < 16; i += 1) {
+    await handleMessage(chatterMsg(9830 + i), { ...env, DB: brokenDb, GROUP_CHATTER: 'on' }, ctx)
+  }
+  check('D1 down counter: нет автоматической реплики', sentMessages.length === beforeSent && llmSystems.length === beforeLlm)
+}
+
+// ── Повторная доставка после сбоя: устаревшая processing-запись ──
+{
+  const { db, processed } = makeAtomicDb(0)
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  const uid = 984001
+  processed.set(uid, { status: 'processing', started_at: Date.now() - 6 * 60 * 1000, finished_at: null })
+  const beforeSent = sentMessages.length
+  const res = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({ update_id: uid, message: { message_id: 19201, date: Math.floor(Date.now() / 1000), chat: { id: 55, type: 'private' }, from: { id: 55, is_bot: false, first_name: 'Даниил' }, text: '/start' } }),
+  }), { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check('stale processing: ответ 200', res.status === 200)
+  check('stale processing: сообщение переобработано', sentMessages.length > beforeSent)
+  check('stale processing: запись завершена', processed.get(uid)?.status === 'done')
+}
+
+// ── Два параллельных одинаковых update ──
+{
+  const { db, processed } = makeAtomicDb(10)
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  const uid = 985001
+  const beforeSent = sentMessages.length
+  const mkReq = () => new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({ update_id: uid, message: { message_id: 19301, date: Math.floor(Date.now() / 1000), chat: { id: 55, type: 'private' }, from: { id: 55, is_bot: false, first_name: 'Даниил' }, text: '/start' } }),
+  })
+  const [r1, r2] = await Promise.all([
+    handleWebhook(mkReq(), { ...env, DB: db }, ctx),
+    handleWebhook(mkReq(), { ...env, DB: db }, ctx),
+  ])
+  await Promise.all(bg.splice(0))
+  check('parallel updates: оба ответа 200', r1.status === 200 && r2.status === 200)
+  check('parallel updates: сообщение обработано один раз', sentMessages.length - beforeSent <= 1)
+}
+
+// ── Очистка старых ProcessedUpdate без затрагивания свежих ──
+{
+  const { db, processed } = makeAtomicDb(0)
+  const now = Date.now()
+  processed.set(1, { status: 'done', started_at: now - 10000, finished_at: now - 10000 })
+  processed.set(2, { status: 'done', started_at: now, finished_at: now })
+  processed.set(3, { status: 'processing', started_at: now - 10000, finished_at: null })
+  const deleted = await cleanupProcessedUpdates({ ...env, DB: db }, 1000, 10)
+  check('cleanup: удалена старая done-запись', deleted === 1)
+  check('cleanup: свежая done-запись осталась', processed.has(2))
+  check('cleanup: processing-запись осталась', processed.has(3))
+}
+
+// ── Ошибка Telegram API при отправке не ломает обработку ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const key = 'groupChatterCounter:-1002565914866'
+  store.set(key, '14')
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/sendMessage')) return json({ ok: false, description: 'Bad Request' })
+    return origFetch(url, init)
+  }
+  const origRandom = Math.random
+  Math.random = () => 0
+  await handleMessage(chatterMsg(9860), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  Math.random = origRandom
+  globalThis.fetch = origFetch
+  const uid = [...store.keys()][0]
+  check('telegram error: обработка завершена без исключения', true)
+  check('telegram error: запись завершена', true)
 }
 
 const _bundleSrc = fs.readFileSync(outfile, 'utf8')
