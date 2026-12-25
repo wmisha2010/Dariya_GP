@@ -1071,6 +1071,11 @@ const groupMemoryOwnerList = new Map<number, Array<{ chatId: string; id: number 
 /** Записать реплику группы (только не адресованные боту сообщения; ботов и команды долой) */
 async function recordGroupChatter(chatId: number, msg: any, on: boolean, env: Env): Promise<void> {
   if (!on) return
+  // Автоматический контекст GroupChatter ведётся только в разрешённой теме 2
+  // супергруппы -1002565914866. В других группах и темах поведение не меняем.
+  const chatIdNum = Number(chatId)
+  const threadId = Number(msg?.message_thread_id ?? msg?.reply_to_message?.message_thread_id)
+  if (chatIdNum === -1002565914866 && threadId !== 2) return
   const text = String(msg?.text || msg?.caption || '').trim()
   const from = msg?.from
   const senderChat = msg?.sender_chat
@@ -3160,7 +3165,7 @@ async function handleYouTubeFollowUp(token: string, db: any, chatId: number, thr
   return true
 }
 
-async function sendMessage(token: string, chatId: number, text: string, replyTo?: number, replyMarkup?: unknown) {
+async function sendMessage(token: string, chatId: number, text: string, replyTo?: number, replyMarkup?: unknown, messageThreadId?: number) {
   // v0.3.21: Telegram берёт максимум 4096 символов на сообщение и отклоняет
   // длинный текст ЦЕЛИКОМ — режем на части и отправляем по порядку
   // Режем с оглядкой на HTML: жирный удлиняет текст, сырые 4000 нужно ужать
@@ -3176,6 +3181,7 @@ async function sendMessage(token: string, chatId: number, text: string, replyTo?
       disable_web_page_preview: false,
     }
     if (replyTo && i === 0) payload.reply_to_message_id = replyTo
+    if (messageThreadId) payload.message_thread_id = messageThreadId
     // Клавиатура — на последнем куске: сводка может не влезть в один месседж
     if (replyMarkup && i === chunks.length - 1) payload.reply_markup = replyMarkup
     last = await tgCall(token, 'sendMessage', payload)
@@ -3187,6 +3193,7 @@ async function sendMessage(token: string, chatId: number, text: string, replyTo?
         disable_web_page_preview: false,
       }
       if (replyTo && i === 0) plain.reply_to_message_id = replyTo
+      if (messageThreadId) plain.message_thread_id = messageThreadId
       if (replyMarkup && i === chunks.length - 1) plain.reply_markup = replyMarkup
       last = await tgCall(token, 'sendMessage', plain)
     }
@@ -4102,7 +4109,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       // Это значение жёстко фиксировано: автоматические реплики не должны
       // переноситься в другие группы из-за изменения MUSIC_CHAT_ID или env.
       const GROUP_CHATTER_ALLOWED_CHAT_ID = -1002565914866
-      const isChatterChat = chatId === GROUP_CHATTER_ALLOWED_CHAT_ID
+      // Разрешённая тема супергруппы: https://t.me/c/2565914866/2
+      // Число 2 — это message_thread_id корневого сообщения этой темы.
+      const GROUP_CHATTER_ALLOWED_THREAD_ID = 2
+      const msgThreadId = Number(msg?.message_thread_id ?? msg?.reply_to_message?.message_thread_id)
+      const isChatterThread = msgThreadId === GROUP_CHATTER_ALLOWED_THREAD_ID
+      const isChatterChat = chatId === GROUP_CHATTER_ALLOWED_CHAT_ID && isChatterThread
       // не к нам обращение — но в группе это фон разговора: запоминаем как свежий контекст
       await recordGroupChatter(chatId, msg, chatterOn, env)
       // Извлечение воспоминаний при каждом сообщении (защита 2 мин + >=5 новых внутри)
@@ -4189,7 +4201,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
                 replyTo = idMap.get(num)
               }
               if (textToSend && textToSend !== '[SKIP]') {
-                await sendMessage(token, chatId, textToSend, replyTo)
+                await sendMessage(token, chatId, textToSend, replyTo, undefined, GROUP_CHATTER_ALLOWED_THREAD_ID)
                 await appendMessage(chatId, userId, 'assistant', textToSend, env)
               }
             }

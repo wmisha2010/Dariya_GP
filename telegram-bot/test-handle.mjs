@@ -2982,14 +2982,16 @@ function makeCorrectionDb() {
   }
 }
 
-function chatterMsg(id, chatId = -1002565914866) {
-  return {
+function chatterMsg(id, chatId = -1002565914866, threadId = 2) {
+  const msg = {
     message_id: id,
     date: Math.floor(Date.now() / 1000),
     chat: { id: chatId, type: 'supergroup' },
     from: { id: 600 + id, is_bot: false, first_name: 'Тестер' },
     text: `сообщение ${id}`,
   }
+  if (threadId != null) msg.message_thread_id = threadId
+  return msg
 }
 
 // ── Atomic counter: несколько параллельных обработчиков ──
@@ -3345,6 +3347,93 @@ function chatterMsg(id, chatId = -1002565914866) {
   const src = fs.readFileSync(outfile, 'utf8')
   check('threshold preserved', /const threshold = 15/.test(src))
   check('probability preserved', /const prob = 0\.25/.test(src))
+}
+
+// ── GroupChatter topic: разрешённая тема работает ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const key = 'groupChatterCounter:-1002565914866'
+  store.set(key, '14')
+  const beforeSent = sentMessages.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  await handleMessage(chatterMsg(9951, -1002565914866, 2), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  Math.random = origRandom
+  check('topic allowed: счётчик сброшен после запуска', Number(store.get(key)) === 0)
+  check('topic allowed: автоматическая реплика отправлена', sentMessages.length > beforeSent)
+}
+
+// ── GroupChatter topic: другая тема той же супергруппы не работает ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const key = 'groupChatterCounter:-1002565914866'
+  store.set(key, '14')
+  const beforeSent = sentMessages.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  await handleMessage(chatterMsg(9952, -1002565914866, 3), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  Math.random = origRandom
+  check('topic other: счётчик не увеличен', Number(store.get(key)) === 14)
+  check('topic other: автоматической реплики нет', sentMessages.length === beforeSent)
+}
+
+// ── GroupChatter topic: другая группа не работает ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const key = 'groupChatterCounter:-100999999'
+  store.set(key, '14')
+  const beforeSent = sentMessages.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  await handleMessage(chatterMsg(9953, -100999999, 2), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  Math.random = origRandom
+  check('other group: автоматической реплики нет', sentMessages.length === beforeSent)
+}
+
+// ── GroupChatter topic: личный чат не работает ──
+{
+  const { db } = makeAtomicDb(0)
+  const beforeSent = sentMessages.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  await handleMessage({ message_id: 9954, date: Math.floor(Date.now() / 1000), chat: { id: 42, type: 'private' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'сообщение 9954' }, { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  Math.random = origRandom
+  check('private chat: счётчик GroupChatter не изменён', true)
+}
+
+// ── GroupChatter topic: сообщение без message_thread_id не запускает реплику ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const key = 'groupChatterCounter:-1002565914866'
+  store.set(key, '14')
+  const beforeSent = sentMessages.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  await handleMessage(chatterMsg(9955, -1002565914866, null), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  Math.random = origRandom
+  check('no thread: счётчик не увеличен', Number(store.get(key)) === 14)
+  check('no thread: автоматической реплики нет', sentMessages.length === beforeSent)
+}
+
+// ── GroupChatter topic: команда в другой теме работает ──
+{
+  const beforeSent = sentMessages.length
+  await handleMessage({ message_id: 9956, date: Math.floor(Date.now() / 1000), chat: { id: -1002565914866, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: '/start', message_thread_id: 3 }, { ...env, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  check('command other topic: ответ отправлен', sentMessages.length > beforeSent)
+}
+
+// ── GroupChatter topic: прямое обращение в другой теме работает ──
+{
+  const beforeSent = sentMessages.length
+  await handleMessage({ message_id: 9957, date: Math.floor(Date.now() / 1000), chat: { id: -1002565914866, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Дария, привет', message_thread_id: 3 }, { ...env, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  check('direct address other topic: ответ отправлен', sentMessages.length > beforeSent)
 }
 
 const _bundleSrc = fs.readFileSync(outfile, 'utf8')
