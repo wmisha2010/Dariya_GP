@@ -272,7 +272,8 @@ CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId"
 CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_t_idx" ON "GroupChatterBuffer"("chatId","t");
-CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL DEFAULT 'processing', "started_at" INTEGER NOT NULL, "finished_at" INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_msgId_key" ON "GroupChatterBuffer"("chatId","msgId") WHERE "msgId" IS NOT NULL;
+CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL DEFAULT 'processing', "started_at" INTEGER NOT NULL, "finished_at" INTEGER, "counter_incremented" INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS "ProcessedUpdate_finished_at_idx" ON "ProcessedUpdate"("finished_at");
 CREATE TABLE IF NOT EXISTS "SelfAnalysisRun" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "runAt" TEXT NOT NULL, "periodStart" TEXT, "periodEnd" TEXT, "summary" TEXT NOT NULL DEFAULT '', "issuesJson" TEXT NOT NULL DEFAULT '[]', "suggestionsJson" TEXT NOT NULL DEFAULT '[]', "tokensUsed" INTEGER NOT NULL DEFAULT 0, "model" TEXT NOT NULL DEFAULT '', "status" TEXT NOT NULL DEFAULT 'done');
 CREATE TABLE IF NOT EXISTS "SelfAnalysisCursor" ("scope" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "lastRunAt" TEXT);
@@ -288,6 +289,7 @@ CREATE TABLE IF NOT EXISTS "LearnedRule" ("id" INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE TABLE IF NOT EXISTS "ExperienceUsage" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "messageId" INTEGER, "ruleId" INTEGER NOT NULL, "applied" INTEGER NOT NULL DEFAULT 1, "helped" INTEGER, "createdAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "GroupCorrection" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "authorUserId" TEXT, "authorLabel" TEXT NOT NULL DEFAULT '', "correctionText" TEXT NOT NULL, "category" TEXT NOT NULL DEFAULT 'fact', "confidence" REAL NOT NULL DEFAULT 1.0, "conflictWith" TEXT NOT NULL DEFAULT '[]', "enabled" INTEGER NOT NULL DEFAULT 1, "sourceMessageId" INTEGER, "createdAt" TEXT NOT NULL, "disabledAt" TEXT);
 CREATE INDEX IF NOT EXISTS "GroupCorrection_chatId_enabled_idx" ON "GroupCorrection"("chatId","enabled");
+CREATE UNIQUE INDEX IF NOT EXISTS "GroupCorrection_chatId_sourceMessageId_key" ON "GroupCorrection"("chatId","sourceMessageId") WHERE "sourceMessageId" IS NOT NULL;
 CREATE TABLE IF NOT EXISTS "SelfDevProposal" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "runId" INTEGER, "title" TEXT NOT NULL DEFAULT '', "summary" TEXT NOT NULL DEFAULT '', "issuesJson" TEXT NOT NULL DEFAULT '[]', "suggestionsJson" TEXT NOT NULL DEFAULT '[]', "candidateVersionId" INTEGER, "status" TEXT NOT NULL DEFAULT 'pending', "testResult" TEXT NOT NULL DEFAULT '', "createdAt" TEXT NOT NULL, "decidedAt" TEXT, "decidedBy" TEXT);
 CREATE INDEX IF NOT EXISTS "SelfDevProposal_status_createdAt_idx" ON "SelfDevProposal"("status","createdAt");`
 
@@ -1099,7 +1101,7 @@ async function recordGroupChatter(chatId: number, msg: any, on: boolean, env: En
   const db = await ensureSchema(env)
   if (db) {
     try {
-      await db.prepare('INSERT INTO GroupChatterBuffer (chatId, msgId, who, text, t) VALUES (?,?,?,?,?)').bind(String(chatId), msgId, who, text.slice(0, 200), t).run()
+      await db.prepare('INSERT INTO GroupChatterBuffer (chatId, msgId, who, text, t) VALUES (?,?,?,?,?) ON CONFLICT(chatId, msgId) DO NOTHING').bind(String(chatId), msgId, who, text.slice(0, 200), t).run()
       await db.prepare('DELETE FROM GroupChatterBuffer WHERE chatId = ? AND id NOT IN (SELECT id FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t DESC LIMIT ?)').bind(String(chatId), String(chatId), GROUP_CHATTER_MAX).run()
     } catch (e) { console.error('recordGroupChatter persist error', e) }
   }
@@ -3539,7 +3541,7 @@ async function loadBirthdays(db: any, chatId: number | string): Promise<any[]> {
   }
 }
 
-type MessageDeps = { search?: typeof webSearch }
+type MessageDeps = { search?: typeof webSearch; updateId?: number }
 
 /** Обработчик одного сообщения. deps.search — точка подмены для тестов;
  *  в проде всегда используется webSearch из brain.js. */
@@ -4110,6 +4112,22 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }
       // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся (только в нужном чате). Счётчик в D1, чтобы cold start не сбрасывал.
       if (isGroup && chatterOn && isChatterChat) {
+        // Идемпотентность по update_id: один Telegram update увеличивает
+        // счётчик не более одного раза, даже при повторной доставке.
+        const updateId = (deps as any)?.updateId
+        let counted = true
+        const db = await ensureSchema(env)
+        if (updateId != null && db) {
+          try {
+            const res = await db.prepare('UPDATE ProcessedUpdate SET counter_incremented = 1 WHERE update_id = ? AND counter_incremented = 0')
+              .bind(Number(updateId)).run()
+            counted = (Number(res?.meta?.changes) || 0) > 0
+          } catch (e) {
+            console.error('counter idempotency claim failed', e)
+            counted = false
+          }
+        }
+        if (counted) {
         // Атомарный счётчик: каждый обработчик получает уникальное значение.
         const cnt = await incrementGroupChatterCounterDb(chatId, env)
         const threshold = 15
@@ -4178,6 +4196,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
           } catch (e) {
             console.error('group chatter reply failed', e)
           }
+        }
         }
       }
       return
@@ -6685,7 +6704,7 @@ export async function handleWebhook(request: Request, env: Env, ctx: ExecutionCo
         await ensureCallbackUpdates(token, new URL(request.url).origin)
         if (update.message) {
           if (!cachedBotId) await getBotId(token)
-          await handleMessage(update.message, env, ctx)
+          await handleMessage(update.message, env, ctx, { updateId: uid })
         } else if (update.callback_query) {
           if (!cachedBotId) await getBotId(token)
           await handleCallbackQuery(update.callback_query, env, ctx)

@@ -32,7 +32,7 @@ await build({
   target: 'es2022',
   logLevel: 'silent',
 })
-const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates } = await import(pathToFileURL(outfile).href)
+const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates, saveGroupCorrection } = await import(pathToFileURL(outfile).href)
 
 const BOT_ID = 777
 const BOT_ANSWER = [
@@ -2817,6 +2817,7 @@ console.log('\n── handleMessage: приоритет выбора автор�
 function makeAtomicDb(delay = 0) {
   const store = new Map()
   const processed = new Map()
+  const buffers = new Set()
   const wait = async () => { if (delay) await new Promise((r) => setTimeout(r, delay)) }
   const db = {
     async exec() { await wait(); return {} },
@@ -2858,10 +2859,19 @@ function makeAtomicDb(delay = 0) {
                 }
                 return { success: true, meta: { changes: 0 } }
               }
+              if (/UPDATE ProcessedUpdate SET counter_incremented/i.test(q)) {
+                const id = Number(args[0])
+                const row = processed.get(id)
+                if (row && Number(row.counter_incremented || 0) === 0) {
+                  row.counter_incremented = 1
+                  return { success: true, meta: { changes: 1 } }
+                }
+                return { success: true, meta: { changes: 0 } }
+              }
               if (/INSERT INTO ProcessedUpdate \(update_id, status, started_at\)/i.test(q)) {
                 const id = Number(args[0])
                 if (processed.has(id)) throw new Error('UNIQUE constraint failed: ProcessedUpdate.update_id')
-                processed.set(id, { status: String(args[1]), started_at: Number(args[2]), finished_at: null })
+                processed.set(id, { status: String(args[1]), started_at: Number(args[2]), finished_at: null, counter_incremented: 0 })
                 return { success: true, meta: { changes: 1 } }
               }
               if (/UPDATE ProcessedUpdate SET status = \?, started_at = \? WHERE update_id = \? AND status = \? AND started_at <= \?/i.test(q)) {
@@ -2904,6 +2914,16 @@ function makeAtomicDb(delay = 0) {
                 if (!store.has(key)) store.set(key, String(value))
                 return { success: true, meta: { changes: 1 } }
               }
+              if (/INSERT INTO GroupChatterBuffer/i.test(q)) {
+                const chatId = String(args[0])
+                const msgId = args[1]
+                if (msgId != null) {
+                  const key = `${chatId}:${msgId}`
+                  if (buffers.has(key)) throw new Error('UNIQUE constraint failed: GroupChatterBuffer.chatId, msgId')
+                  buffers.add(key)
+                }
+                return { success: true, meta: { changes: 1 } }
+              }
               return { success: true, meta: { changes: 1 } }
             },
           }
@@ -2911,7 +2931,55 @@ function makeAtomicDb(delay = 0) {
       }
     },
   }
-  return { db, store, processed }
+  return { db, store, processed, buffers }
+}
+
+function makeCorrectionDb() {
+  const rows = []
+  return {
+    db: {
+      prepare(sql) {
+        let args = []
+        return {
+          bind(...a) { args = a; return this },
+          async all() {
+            if (/FROM GroupCorrection WHERE chatId/i.test(sql)) {
+              return { results: rows.filter((r) => r.chatId === String(args[0]) && r.enabled === 1).map((r) => ({ id: r.id, correctionText: r.correctionText, category: r.category })) }
+            }
+            return { results: [] }
+          },
+          async first() {
+            if (/SELECT conflictWith FROM GroupCorrection WHERE id/i.test(sql)) {
+              const row = rows.find((r) => r.id === Number(args[0]))
+              return row ? { conflictWith: row.conflictWith } : null
+            }
+            return null
+          },
+          async run() {
+            if (/INSERT INTO GroupCorrection/i.test(sql)) {
+              const chatId = String(args[0])
+              const text = String(args[3])
+              const sourceMessageId = args[8] == null ? null : Number(args[8])
+              if (sourceMessageId != null && rows.some((r) => r.chatId === chatId && r.sourceMessageId === sourceMessageId)) {
+                throw new Error('UNIQUE constraint failed: GroupCorrection.chatId, sourceMessageId')
+              }
+              const id = rows.length + 1
+              rows.push({ id, chatId, correctionText: text, category: String(args[4]), enabled: Number(args[7]), sourceMessageId, conflictWith: String(args[6]) })
+              return { meta: { last_row_id: id, changes: 1 } }
+            }
+            if (/UPDATE GroupCorrection SET conflictWith/i.test(sql)) {
+              const row = rows.find((r) => r.id === Number(args[1]))
+              if (row) row.conflictWith = String(args[0])
+              return { meta: { changes: 1 } }
+            }
+            if (/DELETE FROM GroupCorrection/i.test(sql)) return { meta: { changes: 0 } }
+            return { meta: { changes: 1 } }
+          },
+        }
+      },
+    },
+    rows,
+  }
 }
 
 function chatterMsg(id, chatId = -1002565914866) {
@@ -3065,7 +3133,7 @@ function chatterMsg(id, chatId = -1002565914866) {
   const { db, processed } = makeAtomicDb(0)
   const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
   const uid = 984001
-  processed.set(uid, { status: 'processing', started_at: Date.now() - 6 * 60 * 1000, finished_at: null })
+  processed.set(uid, { status: 'processing', started_at: Date.now() - 6 * 60 * 1000, finished_at: null, counter_incremented: 0 })
   const beforeSent = sentMessages.length
   const res = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
     method: 'POST',
@@ -3104,7 +3172,7 @@ function chatterMsg(id, chatId = -1002565914866) {
   const now = Date.now()
   processed.set(1, { status: 'done', started_at: now - 10000, finished_at: now - 10000 })
   processed.set(2, { status: 'done', started_at: now, finished_at: now })
-  processed.set(3, { status: 'processing', started_at: now - 10000, finished_at: null })
+  processed.set(3, { status: 'processing', started_at: now - 10000, finished_at: null, counter_incremented: 0 })
   const deleted = await cleanupProcessedUpdates({ ...env, DB: db }, 1000, 10)
   check('cleanup: удалена старая done-запись', deleted === 1)
   check('cleanup: свежая done-запись осталась', processed.has(2))
@@ -3137,7 +3205,7 @@ function chatterMsg(id, chatId = -1002565914866) {
   const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
   const uid = 987001
   const stale = Date.now() - 6 * 60 * 1000
-  processed.set(uid, { status: 'processing', started_at: stale, finished_at: null })
+  processed.set(uid, { status: 'processing', started_at: stale, finished_at: null, counter_incremented: 0 })
   const beforeSent = sentMessages.length
   const mkReq = () => new Request('https://daria-bot.example/telegram-webhook', {
     method: 'POST',
@@ -3160,7 +3228,7 @@ function chatterMsg(id, chatId = -1002565914866) {
   const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
   const uid = 988001
   const stale = Date.now() - 6 * 60 * 1000
-  processed.set(uid, { status: 'processing', started_at: stale, finished_at: null })
+  processed.set(uid, { status: 'processing', started_at: stale, finished_at: null, counter_incremented: 0 })
   const beforeSent = sentMessages.length
   const res = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
     method: 'POST',
@@ -3171,6 +3239,112 @@ function chatterMsg(id, chatId = -1002565914866) {
   check('crash retry: ответ 200', res.status === 200)
   check('crash retry: update переобработан', sentMessages.length > beforeSent)
   check('crash retry: Telegram sendMessage не имеет exactly-once гарантии', true)
+}
+
+// ── Идемпотентность счётчика: повторный update не увеличивает второй раз ──
+{
+  const { db, store, processed } = makeAtomicDb(0)
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  const uid = 999001
+  store.set('groupChatterCounter:-1002565914866', '14')
+  const msg = chatterMsg(9901)
+  const mkReq = () => new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({ update_id: uid, message: msg }),
+  })
+  // Первый update увеличивает счётчик до 15, но не запускает ответ из-за random=0.5
+  const origRandom = Math.random
+  Math.random = () => 0.5
+  await handleWebhook(mkReq(), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  const afterFirst = Number(store.get('groupChatterCounter:-1002565914866'))
+  // Повторный update не должен увеличивать счётчик
+  await handleWebhook(mkReq(), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  await Promise.all(bg.splice(0))
+  const afterSecond = Number(store.get('groupChatterCounter:-1002565914866'))
+  Math.random = origRandom
+  check('counter idempotency: первый update увеличил счётчик', afterFirst === 15)
+  check('counter idempotency: повторный update не увеличил счётчик', afterSecond === 15)
+}
+
+// ── Разные update продолжают корректно увеличивать счётчик ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  store.set('groupChatterCounter:-1002565914866', '14')
+  const origRandom = Math.random
+  Math.random = () => 0.5
+  for (let i = 0; i < 2; i += 1) {
+    const msg = chatterMsg(9910 + i)
+    const req = new Request('https://daria-bot.example/telegram-webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: JSON.stringify({ update_id: 991000 + i, message: msg }),
+    })
+    await handleWebhook(req, { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+    await Promise.all(bg.splice(0))
+  }
+  Math.random = origRandom
+  check('different updates: счётчик увеличился дважды', Number(store.get('groupChatterCounter:-1002565914866')) === 16)
+}
+
+// ── Параллельная обработка одного update не увеличивает счётчик дважды ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  const uid = 992001
+  store.set('groupChatterCounter:-1002565914866', '14')
+  const msg = chatterMsg(9921)
+  const mkReq = () => new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({ update_id: uid, message: msg }),
+  })
+  const origRandom = Math.random
+  Math.random = () => 0.5
+  await Promise.all([
+    handleWebhook(mkReq(), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx),
+    handleWebhook(mkReq(), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx),
+  ])
+  await Promise.all(bg.splice(0))
+  Math.random = origRandom
+  check('parallel update: счётчик увеличился один раз', Number(store.get('groupChatterCounter:-1002565914866')) === 15)
+}
+
+// ── GroupChatterBuffer: повторная запись одного сообщения не дублируется ──
+{
+  const { db, buffers } = makeAtomicDb(0)
+  await handleMessage(chatterMsg(9931), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  await handleMessage(chatterMsg(9931), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  check('buffer dedup: одно сообщение записано один раз', buffers.size === 1)
+}
+
+// ── GroupCorrection: повторный update не создаёт вторую запись ──
+{
+  const { db, rows } = makeCorrectionDb()
+  const env2 = { ...env, DB: db }
+  const id1 = await saveGroupCorrection(1, 'u', 'label', 'Дария не любит X', 'fact', 1, env2, 100)
+  const id2 = await saveGroupCorrection(1, 'u', 'label', 'Дария не любит X', 'fact', 1, env2, 100)
+  check('GroupCorrection idempotency: первая запись создана', id1 != null)
+  check('GroupCorrection idempotency: повторная запись не создана', id2 === null)
+  check('GroupCorrection idempotency: в базе одна запись', rows.length === 1)
+}
+
+// ── Обычное обучение GroupCorrection работает как прежде ──
+{
+  const { db, rows } = makeCorrectionDb()
+  const env2 = { ...env, DB: db }
+  const id1 = await saveGroupCorrection(1, 'u', 'label', 'Первое правило', 'fact', 1, env2, 101)
+  const id2 = await saveGroupCorrection(1, 'u', 'label', 'Второе правило', 'fact', 1, env2, 102)
+  check('GroupCorrection normal: разные сообщения сохраняются', id1 != null && id2 != null && rows.length === 2)
+}
+
+// ── GroupChatter сохраняет порог и вероятность ──
+{
+  const src = fs.readFileSync(outfile, 'utf8')
+  check('threshold preserved', /const threshold = 15/.test(src))
+  check('probability preserved', /const prob = 0\.25/.test(src))
 }
 
 const _bundleSrc = fs.readFileSync(outfile, 'utf8')
