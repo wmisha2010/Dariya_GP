@@ -272,6 +272,7 @@ CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId"
 CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_t_idx" ON "GroupChatterBuffer"("chatId","t");
+CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "processed_at" INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS "SelfAnalysisRun" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "runAt" TEXT NOT NULL, "periodStart" TEXT, "periodEnd" TEXT, "summary" TEXT NOT NULL DEFAULT '', "issuesJson" TEXT NOT NULL DEFAULT '[]', "suggestionsJson" TEXT NOT NULL DEFAULT '[]', "tokensUsed" INTEGER NOT NULL DEFAULT 0, "model" TEXT NOT NULL DEFAULT '', "status" TEXT NOT NULL DEFAULT 'done');
 CREATE TABLE IF NOT EXISTS "SelfAnalysisCursor" ("scope" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "lastRunAt" TEXT);
 CREATE TABLE IF NOT EXISTS "QualityEvent" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "userId" TEXT, "messageId" INTEGER, "eventType" TEXT NOT NULL, "score" REAL, "detail" TEXT NOT NULL DEFAULT '', "createdAt" TEXT NOT NULL);
@@ -687,21 +688,84 @@ async function saveGroupMemoryCursor(chatId: number, oldCursor: number, newCurso
   }
 }
 
-/** Счётчик сообщений группы для вмешательства — в D1, чтобы cold start не сбрасывал. */
+/** Атомарно увеличивает счётчик GroupChatter в D1 и возвращает новое значение.
+ *  Если D1 недоступен, использует локальный счётчик (только fallback). */
+async function incrementGroupChatterCounterDb(chatId: number, env: Env): Promise<number> {
+  const key = `groupChatterCounter:${chatId}`
+  const db = await ensureSchema(env)
+  if (!db) {
+    const prev = groupChatterCounter.get(chatId) ?? 0
+    const next = prev + 1
+    groupChatterCounter.set(chatId, next)
+    return next
+  }
+  try {
+    const res = await db.prepare("INSERT INTO bot_settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at RETURNING value")
+      .bind(key, '1', Date.now()).all()
+    const value = Number(res?.results?.[0]?.value)
+    if (Number.isFinite(value)) {
+      groupChatterCounter.set(chatId, value)
+      return value
+    }
+  } catch (e) {
+    console.error('incrementGroupChatterCounterDb error', e)
+  }
+  // Fallback: локальный счётчик, если D1 не ответил ожидаемо.
+  const prev = groupChatterCounter.get(chatId) ?? 0
+  const next = prev + 1
+  groupChatterCounter.set(chatId, next)
+  return next
+}
+
+/** Атомарно сбрасывает счётчик только если он всё ещё равен expected.
+ *  Возвращает true, только если этот обработчик получил право запускать реплику. */
+async function tryResetGroupChatterCounterDb(chatId: number, expected: number, env: Env): Promise<boolean> {
+  const key = `groupChatterCounter:${chatId}`
+  const db = await ensureSchema(env)
+  if (!db) {
+    if (groupChatterCounter.get(chatId) === expected) {
+      groupChatterCounter.set(chatId, 0)
+      return true
+    }
+    return false
+  }
+  try {
+    const res = await db.prepare("UPDATE bot_settings SET value = '0', updated_at = ? WHERE key = ? AND value = ?")
+      .bind(Date.now(), key, String(expected)).run()
+    const changed = Number(res?.meta?.changes) || 0
+    if (changed > 0) {
+      groupChatterCounter.set(chatId, 0)
+      return true
+    }
+    // Синхронизируем кэш, если счётчик уже изменился другим обработчиком.
+    const loaded = await loadGroupChatterCounterDb(chatId, env)
+    groupChatterCounter.set(chatId, loaded)
+    return false
+  } catch (e) {
+    console.error('tryResetGroupChatterCounterDb error', e)
+    return false
+  }
+}
+
+// Старые неатомарные функции оставлены как совместимые обёртки для чтения.
 async function loadGroupChatterCounterDb(chatId: number, env: Env): Promise<number> {
   const db = await ensureSchema(env)
-  if (!db) return 0
+  if (!db) return groupChatterCounter.get(chatId) ?? 0
   try {
     const res = await db.prepare("SELECT value FROM bot_settings WHERE key = ?").bind(`groupChatterCounter:${chatId}`).all()
-    return Number(res?.results?.[0]?.value || 0)
-  } catch (e) { console.error('loadGroupChatterCounterDb error', e); return 0 }
+    const value = Number(res?.results?.[0]?.value || 0)
+    groupChatterCounter.set(chatId, value)
+    return value
+  } catch (e) { console.error('loadGroupChatterCounterDb error', e); return groupChatterCounter.get(chatId) ?? 0 }
 }
 
 async function saveGroupChatterCounterDb(chatId: number, count: number, env: Env): Promise<void> {
+  // Оставлена для совместимости; новые пути используют атомарные функции.
   const db = await ensureSchema(env)
-  if (!db) return
+  if (!db) { groupChatterCounter.set(chatId, count); return }
   try {
     await db.prepare("INSERT INTO bot_settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").bind(`groupChatterCounter:${chatId}`, String(count), Date.now()).run()
+    groupChatterCounter.set(chatId, count)
   } catch (e) { console.error('saveGroupChatterCounterDb error', e) }
 }
 
@@ -4053,18 +4117,16 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }
       // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся (только в нужном чате). Счётчик в D1, чтобы cold start не сбрасывал.
       if (isGroup && chatterOn && isChatterChat) {
-        let cnt = groupChatterCounter.get(chatId)
-        if (cnt === undefined) {
-          cnt = await loadGroupChatterCounterDb(chatId, env)
-        }
-        cnt = (cnt || 0) + 1
-        groupChatterCounter.set(chatId, cnt)
-        void saveGroupChatterCounterDb(chatId, cnt, env).catch((e) => console.error('save counter err', e))
+        // Атомарный счётчик: каждый обработчик получает уникальное значение.
+        const cnt = await incrementGroupChatterCounterDb(chatId, env)
         const threshold = 15
         const prob = 0.25
-        if (cnt >= threshold && Math.random() < prob) {
-          groupChatterCounter.set(chatId, 0)
-          void saveGroupChatterCounterDb(chatId, 0, env).catch((e) => console.error('save counter err', e))
+        // Только обработчик, которому удалось атомарно сбросить счётчик,
+        // получает право запустить автоматическую реплику.
+        const canTrigger = cnt >= threshold && Math.random() < prob
+          ? await tryResetGroupChatterCounterDb(chatId, cnt, env)
+          : false
+        if (canTrigger) {
           // Вмешиваемся: генерируем короткую реплику через LLM
           try {
             const gHistory = await loadHistory(chatId, userId, env)
@@ -6546,10 +6608,27 @@ export async function handleWebhook(request: Request, env: Env, ctx: ExecutionCo
     return new Response('ok')
   }
 
-  // Дедупликация по update_id (защита от повторных доставок)
+  // Дедупликация по update_id (защита от повторных доставок).
+  // Сначала проверяем локальный кэш, затем D1 с уникальным ключом,
+  // чтобы повтор не обрабатывался в другом изоляте.
   const uid = update?.update_id
   if (typeof uid === 'number') {
     if (processedUpdates.has(uid)) return new Response('ok')
+    const db = await ensureSchema(env)
+    if (db) {
+      try {
+        const res = await db.prepare('INSERT INTO ProcessedUpdate (update_id, processed_at) VALUES (?, ?)')
+          .bind(Number(uid), Date.now()).run()
+        const changed = Number(res?.meta?.changes) || 0
+        if (changed === 0) return new Response('ok')
+      } catch (e) {
+        // Уникальный ключ уже есть — это повторная доставка.
+        return new Response('ok')
+      }
+    } else {
+      // Fallback без D1: только локальная защита.
+      if (processedUpdates.has(uid)) return new Response('ok')
+    }
     processedUpdates.add(uid)
     if (processedUpdates.size > 300) {
       let i = 0

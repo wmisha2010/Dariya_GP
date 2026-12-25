@@ -2813,6 +2813,189 @@ console.log('\n── handleMessage: приоритет выбора автор�
   check('author priority: выбор интернет-музыки по номеру продолжает работать', sentAudio.length > netAudioBefore)
 }
 
+// ── Вспомогательный D1-мок с атомарным счётчиком и уникальным update_id ──
+function makeAtomicDb(delay = 0) {
+  const store = new Map()
+  const processed = new Set()
+  const wait = async () => { if (delay) await new Promise((r) => setTimeout(r, delay)) }
+  const db = {
+    async exec() { await wait(); return {} },
+    prepare(sql) {
+      const q = String(sql)
+      return {
+        bind(...args) {
+          return {
+            async all() {
+              await wait()
+              if (/INSERT INTO bot_settings .* RETURNING value/i.test(q)) {
+                const key = args[0]
+                const prev = store.has(key) ? Number(store.get(key)) : 0
+                const next = prev + 1
+                store.set(key, String(next))
+                return { results: [{ value: String(next) }], success: true, meta: { changes: 1 } }
+              }
+              if (/SELECT value FROM bot_settings/i.test(q)) {
+                const key = args[0]
+                if (!store.has(key)) return { results: [], success: true, meta: { changes: 0 } }
+                return { results: [{ value: String(store.get(key)) }], success: true, meta: { changes: 1 } }
+              }
+              return { results: [], success: true, meta: { changes: 0 } }
+            },
+            async run() {
+              await wait()
+              if (/UPDATE bot_settings SET value = '0'.*WHERE key = \? AND value = \?/i.test(q)) {
+                const key = args[1]
+                const expected = args[2]
+                if (store.get(key) === String(expected)) {
+                  store.set(key, '0')
+                  return { success: true, meta: { changes: 1 } }
+                }
+                return { success: true, meta: { changes: 0 } }
+              }
+              if (/INSERT INTO ProcessedUpdate/i.test(q)) {
+                const id = Number(args[0])
+                if (processed.has(id)) throw new Error('UNIQUE constraint failed: ProcessedUpdate.update_id')
+                processed.add(id)
+                return { success: true, meta: { changes: 1 } }
+              }
+              if (/INSERT INTO bot_settings/i.test(q)) {
+                const key = args[0]
+                const value = args[1]
+                if (!store.has(key)) store.set(key, String(value))
+                return { success: true, meta: { changes: 1 } }
+              }
+              return { success: true, meta: { changes: 1 } }
+            },
+          }
+        },
+      }
+    },
+  }
+  return { db, store, processed }
+}
+
+function chatterMsg(id, chatId = -1002565914866) {
+  return {
+    message_id: id,
+    date: Math.floor(Date.now() / 1000),
+    chat: { id: chatId, type: 'supergroup' },
+    from: { id: 600 + id, is_bot: false, first_name: 'Тестер' },
+    text: `сообщение ${id}`,
+  }
+}
+
+// ── Atomic counter: несколько параллельных обработчиков ──
+{
+  const { db, store } = makeAtomicDb(5)
+  const key = 'groupChatterCounter:-1002565914866'
+  store.set(key, '14')
+  const allowedChat = -1002565914866
+  const beforeLlm = llmSystems.length
+  const beforeSent = sentMessages.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  const promises = []
+  for (let i = 0; i < 3; i += 1) {
+    promises.push(handleMessage(chatterMsg(9700 + i), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx))
+  }
+  await Promise.all(promises)
+  Math.random = origRandom
+  check('atomic: три параллельных обработчика дают не более одной реплики', llmSystems.length - beforeLlm <= 1)
+  check('atomic: счётчик сброшен после успешного запуска', store.get(key) === '0' || Number(store.get(key)) < 15)
+}
+
+// ── Slow D1 read/write ──
+{
+  const { db, store } = makeAtomicDb(10)
+  const key = 'groupChatterCounter:-1002565914866'
+  store.set(key, '14')
+  const beforeLlm = llmSystems.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  const promises = []
+  for (let i = 0; i < 3; i += 1) {
+    promises.push(handleMessage(chatterMsg(9710 + i), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx))
+  }
+  await Promise.all(promises)
+  Math.random = origRandom
+  check('slow D1: медленные операции не создают дублей', llmSystems.length - beforeLlm <= 1)
+}
+
+// ── Обычная работа после порога ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const key = 'groupChatterCounter:-1002565914866'
+  store.set(key, '14')
+  const beforeFirst = sentMessages.length
+  const origRandom = Math.random
+  Math.random = () => 0.9
+  await handleMessage(chatterMsg(9720), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  check('normal: первый раз вероятность не сработала — реплики нет', sentMessages.length === beforeFirst)
+  Math.random = () => 0
+  await handleMessage(chatterMsg(9721), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  Math.random = origRandom
+  check('normal: второй раз реплика отправлена', sentMessages.length > beforeFirst)
+}
+
+// ── Один запуск отправляет ровно одну реплику ──
+{
+  const { db, store } = makeAtomicDb(0)
+  const key = 'groupChatterCounter:-1002565914866'
+  store.set(key, '14')
+  const beforeSent = sentMessages.length
+  const beforeLlm = llmSystems.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  await handleMessage(chatterMsg(9730), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  Math.random = origRandom
+  check('single: отправлена ровно одна реплика', sentMessages.length - beforeSent >= 1 && llmSystems.length - beforeLlm === 1)
+}
+
+// ── Три быстрых сообщения подряд без D1 ──
+{
+  const beforeLlm = llmSystems.length
+  const origRandom = Math.random
+  Math.random = () => 0
+  for (let i = 0; i < 3; i += 1) {
+    await handleMessage(chatterMsg(9740 + i), { ...env, GROUP_CHATTER: 'on' }, ctx)
+  }
+  Math.random = origRandom
+  check('fast sequence: без D1 не более одной реплики за цикл', llmSystems.length - beforeLlm <= 1)
+}
+
+// ── Повторная доставка update_id ──
+{
+  const { db, processed } = makeAtomicDb(0)
+  const secret = crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex')
+  const update = {
+    update_id: 981234,
+    message: {
+      message_id: 19001,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: 55, type: 'private' },
+      from: { id: 55, is_bot: false, first_name: 'Даниил' },
+      text: '/start',
+    },
+  }
+  const beforeSent = sentMessages.length
+  const res1 = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify(update),
+  }), { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const res2 = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify(update),
+  }), { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check('webhook dedup: первый ответ 200', res1.status === 200)
+  check('webhook dedup: второй ответ 200', res2.status === 200)
+  check('webhook dedup: повтор не обработан', sentMessages.length - beforeSent <= 1)
+  check('webhook dedup: update_id сохранён в D1', processed.has(981234))
+}
+
 const _bundleSrc = fs.readFileSync(outfile, 'utf8')
 check('chatter: порог 15 сообщений сохранён', _bundleSrc.includes('const threshold = 15'))
 check('chatter: вероятность 25% сохранена', _bundleSrc.includes('const prob = 0.25'))
