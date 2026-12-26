@@ -168,6 +168,10 @@ import {
   mediaContextText,
   incomingMediaForVision,
   extractTelegramMedia,
+  isMediaSearchRequest,
+  parseMediaSearchQuery,
+  isMediaResendRequest,
+  parseMediaResendIndex,
 } from './brain.js'
 
 /** Cloudflare Workers AI: биндинг [ai] в wrangler.toml — whisper без ключей (v0.3.29) */
@@ -291,7 +295,13 @@ CREATE INDEX IF NOT EXISTS "GroupMediaHistory_chatId_threadId_type_t_idx" ON "Gr
 CREATE INDEX IF NOT EXISTS "GroupMediaHistory_fileUniqueId_idx" ON "GroupMediaHistory"("fileUniqueId");
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupMediaHistory_chatId_threadId_msgId_key" ON "GroupMediaHistory"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupMediaHistory_chatId_threadId_updateId_key" ON "GroupMediaHistory"("chatId","thread_id","update_id") WHERE "msgId" IS NULL AND "update_id" IS NOT NULL;
+CREATE TABLE IF NOT EXISTS "GroupMediaAnalysis" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "mediaHistoryId" INTEGER NOT NULL, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "description" TEXT NOT NULL DEFAULT '', "tags" TEXT NOT NULL DEFAULT '', "confidence" REAL, "visionModel" TEXT NOT NULL DEFAULT '', "analyzedAt" TEXT NOT NULL DEFAULT (datetime('now')), "error" TEXT);
+CREATE INDEX IF NOT EXISTS "GroupMediaAnalysis_chatId_threadId_analyzedAt_idx" ON "GroupMediaAnalysis"("chatId","thread_id","analyzedAt");
+CREATE INDEX IF NOT EXISTS "GroupMediaAnalysis_mediaHistoryId_idx" ON "GroupMediaAnalysis"("mediaHistoryId");
+CREATE UNIQUE INDEX IF NOT EXISTS "GroupMediaAnalysis_chatId_threadId_mediaHistoryId_key" ON "GroupMediaAnalysis"("chatId", COALESCE("thread_id", ''), "mediaHistoryId");
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_threadId_msgId_key" ON "GroupChatterBuffer"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
+CREATE TABLE IF NOT EXISTS "MediaLastSearch" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "userId" TEXT NOT NULL, "mediaIds" TEXT NOT NULL DEFAULT '[]', "createdAt" INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS "MediaLastSearch_chat_thread_user_idx" ON "MediaLastSearch"("chatId","thread_id","userId");
 CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL DEFAULT 'processing', "started_at" INTEGER NOT NULL, "finished_at" INTEGER, "counter_incremented" INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS "ProcessedUpdate_finished_at_idx" ON "ProcessedUpdate"("finished_at");
 CREATE TABLE IF NOT EXISTS "SelfAnalysisRun" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "runAt" TEXT NOT NULL, "periodStart" TEXT, "periodEnd" TEXT, "summary" TEXT NOT NULL DEFAULT '', "issuesJson" TEXT NOT NULL DEFAULT '[]', "suggestionsJson" TEXT NOT NULL DEFAULT '[]', "tokensUsed" INTEGER NOT NULL DEFAULT 0, "model" TEXT NOT NULL DEFAULT '', "status" TEXT NOT NULL DEFAULT 'done');
@@ -1525,6 +1535,7 @@ function parseFloodRecapPeriod(text: string, tzOrEnv: any = 'Europe/Moscow', now
   const t = String(text || '').toLowerCase()
   const tz = typeof tzOrEnv === 'string' ? tzOrEnv : String((tzOrEnv && tzOrEnv.TIMEZONE) || 'Europe/Moscow')
   const todayStart = floodRecapDayStartMs(nowMs, tz)
+  // последние N часов
   const lastHoursMatch = t.match(/за +последн[a-zа-я]* +([^ ]+) +час/)
   if (lastHoursMatch) {
     const hours = Math.max(1, Math.min(24, floodRecapParseHoursWord(lastHoursMatch[1])))
@@ -1533,19 +1544,101 @@ function parseFloodRecapPeriod(text: string, tzOrEnv: any = 'Europe/Moscow', now
   if (/за +последн[a-zа-я]* +час/.test(t) || /за +час/.test(t) || /последний +час/.test(t)) {
     return { from: nowMs - HOUR_MS, to: nowMs, label: 'последний час' }
   }
-  if (/вчера/.test(t)) {
-    if (/утр/.test(t)) return { from: todayStart - DAY_MS + 6 * HOUR_MS, to: todayStart - DAY_MS + 12 * HOUR_MS, label: 'вчера утром' }
-    if (/ноч/.test(t)) return { from: todayStart - DAY_MS - 2 * HOUR_MS, to: todayStart - DAY_MS + 6 * HOUR_MS, label: 'вчера ночью' }
-    return { from: todayStart - DAY_MS, to: todayStart, label: 'вчера' }
+  // последние N дней
+  const lastDaysMatch = t.match(/за +последн[a-zа-я]* +([^ ]+) +дн/) || t.match(/последн[a-zа-я]* +([^ ]+) +дн/)
+  if (lastDaysMatch) {
+    const word = String(lastDaysMatch[1] || '')
+    const map: Record<string, number> = { один: 1, одна: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7 }
+    const n = Number(word)
+    const days = Math.max(1, Math.min(30, Number.isFinite(n) && n > 0 ? n : (map[word.toLowerCase()] || 2)))
+    return { from: nowMs - days * DAY_MS, to: nowMs, label: 'последние ' + days + ' дн' }
   }
+  // позавчера
+  if (/позавчера/.test(t)) {
+    const base = todayStart - 2 * DAY_MS
+    if (/утр/.test(t)) return { from: base + 6 * HOUR_MS, to: base + 12 * HOUR_MS, label: 'позавчера утром' }
+    if (/дн[её]м|днем/.test(t)) return { from: base + 12 * HOUR_MS, to: base + 17 * HOUR_MS, label: 'позавчера днём' }
+    if (/вечер/.test(t)) return { from: base + 17 * HOUR_MS, to: base + 22 * HOUR_MS, label: 'позавчера вечером' }
+    if (/ноч/.test(t)) return { from: base - 2 * HOUR_MS, to: base + 6 * HOUR_MS, label: 'позавчера ночью' }
+    return { from: base, to: base + DAY_MS, label: 'позавчера' }
+  }
+  // вчера
+  if (/вчера/.test(t)) {
+    const base = todayStart - DAY_MS
+    if (/утр/.test(t)) return { from: base + 6 * HOUR_MS, to: base + 12 * HOUR_MS, label: 'вчера утром' }
+    if (/дн[её]м|днем/.test(t)) return { from: base + 12 * HOUR_MS, to: base + 17 * HOUR_MS, label: 'вчера днём' }
+    if (/вечер/.test(t)) return { from: base + 17 * HOUR_MS, to: base + 22 * HOUR_MS, label: 'вчера вечером' }
+    if (/ноч/.test(t)) return { from: base - 2 * HOUR_MS, to: base + 6 * HOUR_MS, label: 'вчера ночью' }
+    return { from: base, to: todayStart, label: 'вчера' }
+  }
+  // неделя
+  if (/недел/.test(t)) {
+    if (/прошл|последн|за/.test(t)) {
+      return { from: nowMs - 7 * DAY_MS, to: nowMs, label: 'последние 7 дней' }
+    }
+    if (/эт|текущ/.test(t)) {
+      const off = floodRecapTzOffsetMs(nowMs, tz)
+      const local = nowMs + off
+      const dayOfWeek = new Date(local).getUTCDay()
+      const mondayOffset = (dayOfWeek + 6) % 7
+      const weekStart = nowMs - mondayOffset * DAY_MS
+      const ws = floodRecapDayStartMs(weekStart, tz)
+      return { from: ws, to: nowMs, label: 'эта неделя' }
+    }
+    return { from: nowMs - 7 * DAY_MS, to: nowMs, label: 'последние 7 дней' }
+  }
+
+  // сегодня с уточнением времени суток
   if (/сегодня/.test(t) || /за +сегодня/.test(t) || /текущий +день/.test(t)) {
+    if (/утр/.test(t)) return { from: todayStart + 6 * HOUR_MS, to: todayStart + 12 * HOUR_MS, label: 'сегодня утром' }
+    if (/дн[её]м|днем/.test(t)) return { from: todayStart + 12 * HOUR_MS, to: todayStart + 17 * HOUR_MS, label: 'сегодня днём' }
+    if (/вечер/.test(t)) return { from: todayStart + 17 * HOUR_MS, to: todayStart + 22 * HOUR_MS, label: 'сегодня вечером' }
+    if (/ноч/.test(t)) return { from: todayStart - 2 * HOUR_MS, to: todayStart + 6 * HOUR_MS, label: 'сегодня ночью' }
     return { from: todayStart, to: nowMs, label: 'сегодня' }
   }
+  // время суток без дня
   if (/утр/.test(t)) {
     return { from: todayStart + 6 * HOUR_MS, to: todayStart + 12 * HOUR_MS, label: 'утром' }
   }
+  if (/дн[её]м|днем/.test(t)) {
+    return { from: todayStart + 12 * HOUR_MS, to: todayStart + 17 * HOUR_MS, label: 'днём' }
+  }
+  if (/вечер/.test(t)) {
+    return { from: todayStart + 17 * HOUR_MS, to: todayStart + 22 * HOUR_MS, label: 'вечером' }
+  }
   if (/ноч/.test(t)) {
     return { from: todayStart - 2 * HOUR_MS, to: todayStart + 6 * HOUR_MS, label: 'ночью' }
+  }
+  // конкретная дата
+  const dateParsed = parseMediaDateFromText(t)
+  if (dateParsed) {
+    const { day, month, year } = dateParsed
+    const y = year || new Date(nowMs + floodRecapTzOffsetMs(nowMs, tz)).getFullYear()
+    const utcMid = Date.UTC(y, month, day)
+    const off = floodRecapTzOffsetMs(utcMid, tz)
+    const start = floodRecapDayStartMs(utcMid - off, tz)
+    return { from: start, to: start + DAY_MS - 1, label: `${day}.${month + 1}.${y}` }
+  }
+  return null
+}
+
+function parseMediaDateFromText(t: string): { day: number; month: number; year: number | null } | null {
+  const months: Record<string, number> = { января: 0, февраля: 1, марта: 2, апреля: 3, мая: 4, июня: 5, июля: 6, августа: 7, сентября: 8, октября: 9, ноября: 10, декабря: 11 }
+  let m = String(t || '').match(/(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?:\s+(\d{4}))?/i)
+  if (m) {
+    return { day: Number(m[1]), month: months[m[2].toLowerCase()], year: m[3] ? Number(m[3]) : null }
+  }
+  m = String(t || '').match(/(\d{1,2})[.\-/](\d{1,2})(?:[.\-/](\d{2,4}))?/)
+  if (m) {
+    const day = Number(m[1])
+    const month = Number(m[2]) - 1
+    if (day < 1 || day > 31 || month < 0 || month > 11) return null
+    let year: number | null = null
+    if (m[3]) {
+      const y = Number(m[3])
+      year = y < 100 ? 2000 + y : y
+    }
+    return { day, month, year }
   }
   return null
 }
@@ -2083,6 +2176,210 @@ async function recordGroupMediaMessage(
     return
   }
   await d1RunRetry(db, sql, params, chatId, safeMsgId, 'recordGroupMediaMessage')
+}
+
+/** Сохранить результат Vision-анализа фото (идемпотентно по chatId + thread_id + mediaHistoryId). */
+async function recordGroupMediaAnalysis(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  mediaHistoryId: number,
+  description: string,
+  tags: string[] | string | null | undefined,
+  confidence: number | null | undefined,
+  visionModel: string | null | undefined,
+  error: string | null | undefined,
+  env: Env,
+): Promise<void> {
+  const db = await ensureSchema(env)
+  if (!db) return
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const safeMediaHistoryId = Number(mediaHistoryId)
+  if (!Number.isFinite(safeMediaHistoryId)) return
+  const tagStr = Array.isArray(tags) ? tags.join(',') : String(tags || '').trim()
+  const safeConfidence = confidence != null && Number.isFinite(Number(confidence)) ? Number(confidence) : null
+  const safeModel = String(visionModel || '').trim()
+  const safeError = error ? String(error).trim().slice(0, 500) : null
+  const safeDescription = String(description || '').trim().slice(0, 4000)
+  try {
+    const existing = await db.prepare('SELECT id FROM GroupMediaAnalysis WHERE chatId = ? AND thread_id = ? AND mediaHistoryId = ?').bind(String(chatId), threadIdStr, safeMediaHistoryId).all()
+    const row = (existing?.results || [])[0]
+    if (row?.id) {
+      await db.prepare("UPDATE GroupMediaAnalysis SET description = ?, tags = ?, confidence = ?, visionModel = ?, analyzedAt = datetime('now'), error = ? WHERE id = ?").bind(safeDescription, tagStr, safeConfidence, safeModel, safeError, Number(row.id)).run()
+      return
+    }
+    await db.prepare('INSERT INTO GroupMediaAnalysis (mediaHistoryId, chatId, thread_id, description, tags, confidence, visionModel, error) VALUES (?,?,?,?,?,?,?,?)').bind(safeMediaHistoryId, String(chatId), threadIdStr, safeDescription, tagStr, safeConfidence, safeModel, safeError).run()
+  } catch (e) {
+    console.error('recordGroupMediaAnalysis failed', { chatId, mediaHistoryId: safeMediaHistoryId }, e)
+  }
+}
+
+/** Загрузить один результат Vision-анализа для записи медиаистории. */
+async function loadGroupMediaAnalysis(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  mediaHistoryId: number,
+  env: Env,
+): Promise<any | null> {
+  const db = await ensureSchema(env)
+  if (!db) return null
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const safeMediaHistoryId = Number(mediaHistoryId)
+  if (!Number.isFinite(safeMediaHistoryId)) return null
+  try {
+    const res = await db.prepare('SELECT id, mediaHistoryId, chatId, thread_id, description, tags, confidence, visionModel, analyzedAt, error FROM GroupMediaAnalysis WHERE chatId = ? AND thread_id = ? AND mediaHistoryId = ?').bind(String(chatId), threadIdStr, safeMediaHistoryId).all()
+    return (res?.results || [])[0] || null
+  } catch (e) {
+    console.error('loadGroupMediaAnalysis failed', { chatId, mediaHistoryId: safeMediaHistoryId }, e)
+    return null
+  }
+}
+
+/** Загрузить все результаты Vision-анализа для чата/ветки. */
+async function loadGroupMediaAnalyses(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  env: Env,
+  limit: number = 50,
+): Promise<any[]> {
+  const db = await ensureSchema(env)
+  if (!db) return []
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 50, 200))
+  try {
+    const res = await db.prepare('SELECT id, mediaHistoryId, chatId, thread_id, description, tags, confidence, visionModel, analyzedAt, error FROM GroupMediaAnalysis WHERE chatId = ? AND thread_id = ? ORDER BY analyzedAt DESC, id DESC LIMIT ?').bind(String(chatId), threadIdStr, safeLimit).all()
+    return res?.results || []
+  } catch (e) {
+    console.error('loadGroupMediaAnalyses failed', { chatId }, e)
+    return []
+  }
+}
+
+/** Базовое чтение GroupMediaHistory с изоляцией по chatId и thread_id. */
+async function loadGroupMediaHistory(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  filters: any = {},
+  env: Env,
+): Promise<any[]> {
+  const db = await ensureSchema(env)
+  if (!db || chatId == null) return []
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const safeLimit = Math.max(1, Math.min(Number(filters?.limit) || 50, 200))
+  const params: any[] = [String(chatId), threadIdStr]
+  const where: string[] = ['chatId = ?', 'thread_id = ?']
+  if (filters?.mediaType) {
+    where.push('mediaType = ?')
+    params.push(String(filters.mediaType))
+  }
+  if (filters?.who) {
+    where.push('who = ?')
+    params.push(String(filters.who))
+  }
+  if (filters?.caption) {
+    where.push('caption LIKE ?')
+    params.push('%' + String(filters.caption) + '%')
+  }
+  if (filters?.mediaGroupId) {
+    where.push('mediaGroupId = ?')
+    params.push(String(filters.mediaGroupId))
+  }
+  if (filters?.from != null && Number.isFinite(Number(filters.from))) {
+    where.push('t >= ?')
+    params.push(Number(filters.from))
+  }
+  if (filters?.to != null && Number.isFinite(Number(filters.to))) {
+    where.push('t <= ?')
+    params.push(Number(filters.to))
+  }
+  const order = filters?.newestFirst ? 'ORDER BY t DESC, id DESC' : 'ORDER BY t ASC, id ASC'
+  const sql = 'SELECT id, chatId, thread_id, msgId, update_id, who, userId, t, createdAt, mediaType, fileId, fileUniqueId, mimeType, fileName, fileSize, width, height, duration, caption, mediaGroupId FROM GroupMediaHistory WHERE ' + where.join(' AND ') + ' ' + order + ' LIMIT ?'
+  params.push(safeLimit)
+  try {
+    const res = await db.prepare(sql).bind(...params).all()
+    return res?.results || []
+  } catch (e) {
+    console.error('loadGroupMediaHistory failed', { chatId }, e)
+    return []
+  }
+}
+
+/** Загрузить одну запись GroupMediaHistory по id с проверкой chatId/thread_id. */
+async function loadGroupMediaById(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  mediaHistoryId: number,
+  env: Env,
+): Promise<any | null> {
+  const rows = await loadGroupMediaHistory(chatId, threadId, { limit: 200 }, env)
+  const safeId = Number(mediaHistoryId)
+  return rows.find((r: any) => Number(r?.id) === safeId) || null
+}
+
+/** Загрузить все фото одного альбома (mediaGroupId) в рамках чата/ветки. */
+async function loadGroupMediaAlbum(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  mediaGroupId: string,
+  env: Env,
+): Promise<any[]> {
+  if (!mediaGroupId) return []
+  return loadGroupMediaHistory(chatId, threadId, { mediaGroupId: String(mediaGroupId), limit: 200 }, env)
+}
+
+const MEDIA_LAST_SEARCH_TTL_MS = 10 * 60 * 1000
+const MEDIA_LAST_SEARCH_MAX = 20
+
+async function saveMediaLastSearch(chatId: number, threadId: string | number | null | undefined, userId: number, results: Array<{ id: number; albumGroupId: string | null }>, env: Env): Promise<void> {
+  // Неизвестный userId — не сохраняем.
+  if (!Number.isFinite(Number(userId)) || Number(userId) <= 0) return
+  const db = await ensureSchema(env)
+  if (!db) return
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const normalized = (Array.isArray(results) ? results : [])
+    .map((r) => ({ id: Number(r?.id), albumGroupId: r?.albumGroupId ? String(r.albumGroupId) : null }))
+    .filter((r) => Number.isFinite(r.id) && r.id > 0)
+    .slice(0, MEDIA_LAST_SEARCH_MAX)
+  const now = Date.now()
+  try {
+    await db.prepare('DELETE FROM MediaLastSearch WHERE chatId = ? AND thread_id = ? AND userId = ?').bind(String(chatId), threadIdStr, String(userId)).run()
+    await db.prepare('INSERT INTO MediaLastSearch (chatId, thread_id, userId, mediaIds, createdAt) VALUES (?,?,?,?,?)').bind(String(chatId), threadIdStr, String(userId), JSON.stringify(normalized), now).run()
+    // Удаление просроченных записей.
+    await db.prepare('DELETE FROM MediaLastSearch WHERE createdAt < ?').bind(now - MEDIA_LAST_SEARCH_TTL_MS).run()
+  } catch (e) {
+    console.error('saveMediaLastSearch failed', e)
+  }
+}
+
+async function loadMediaLastSearchResults(chatId: number, threadId: string | number | null | undefined, userId: number, env: Env): Promise<Array<{ id: number; albumGroupId: string | null }> | null> {
+  if (!Number.isFinite(Number(userId)) || Number(userId) <= 0) return null
+  const db = await ensureSchema(env)
+  if (!db) return null
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const now = Date.now()
+  try {
+    await db.prepare('DELETE FROM MediaLastSearch WHERE createdAt < ?').bind(now - MEDIA_LAST_SEARCH_TTL_MS).run()
+    const res = await db.prepare('SELECT mediaIds, createdAt FROM MediaLastSearch WHERE chatId = ? AND thread_id = ? AND userId = ? ORDER BY createdAt DESC LIMIT 1').bind(String(chatId), threadIdStr, String(userId)).all()
+    const row = (res?.results || [])[0]
+    if (!row) return null
+    if (now - Number(row.createdAt) > MEDIA_LAST_SEARCH_TTL_MS) return null
+    let parsed: any = []
+    try { parsed = JSON.parse(String(row.mediaIds || '[]')) } catch { parsed = [] }
+    if (!Array.isArray(parsed)) return null
+    const normalized = parsed.map((x: any) => {
+      if (typeof x === 'number') return { id: x, albumGroupId: null }
+      return { id: Number(x?.id), albumGroupId: x?.albumGroupId ? String(x.albumGroupId) : null }
+    }).filter((x: any) => Number.isFinite(x.id) && x.id > 0).slice(0, MEDIA_LAST_SEARCH_MAX)
+    return normalized
+  } catch (e) {
+    console.error('loadMediaLastSearchResults failed', e)
+    return null
+  }
+}
+
+async function loadMediaLastSearchIds(chatId: number, threadId: string | number | null | undefined, userId: number, env: Env): Promise<number[] | null> {
+  const res = await loadMediaLastSearchResults(chatId, threadId, userId, env)
+  if (res == null) return null
+  return res.map((x) => x.id)
 }
 
 /** Записать ответ Дарии в общую историю (синхронно, чтобы следующий запрос видел). */
@@ -4230,6 +4527,18 @@ async function sendPhoto(token: string, chatId: number, b64: string, mime: strin
   return res
 }
 
+/** Отправка альбома (2-10 фото/видео) через sendMediaGroup (этап 2.4). */
+async function sendMediaGroupByFileIds(token: string, chatId: number, items: any[], caption: string | undefined, messageThreadId: number | undefined): Promise<any> {
+  const media = items.map((it: any, i: number) => {
+    const obj: Record<string, unknown> = { type: String(it?.mediaType) === 'video' ? 'video' : 'photo', media: String(it?.fileId) }
+    if (i === 0 && caption) { obj.caption = caption }
+    return obj
+  })
+  const payload: Record<string, unknown> = { chat_id: chatId, media }
+  if (messageThreadId != null) payload.message_thread_id = messageThreadId
+  return await tgCall(token, 'sendMediaGroup', payload)
+}
+
 /** Файл без сжатия/потери разрешения (v0.7.52): sendDocument сохраняет оригинал,
  *  в отличие от sendPhoto, который сжимает и уменьшает фото. Для сгенерированных
  *  картинок отправляем как документ, чтобы не терять детали. */
@@ -4567,6 +4876,36 @@ export async function recordGroupMediaMessageExport(chatId: number, threadId: st
 
 export async function recordGroupMessageWithMediaExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, userId: number | null | undefined, t: number, replyToMsgId: number | null | undefined, updateId: number | null | undefined, text: string, mediaMarker: string | undefined, media: any, env: Env): Promise<void> {
   return recordGroupMessageWithMedia(chatId, threadId, msgId, who, userId, t, replyToMsgId, updateId, text, mediaMarker, media, env)
+}
+
+export async function recordGroupMediaAnalysisExport(chatId: number, threadId: string | number | null | undefined, mediaHistoryId: number, description: string, tags: any, confidence: number | null | undefined, visionModel: string | null | undefined, error: string | null | undefined, env: Env): Promise<void> {
+  return recordGroupMediaAnalysis(chatId, threadId, mediaHistoryId, description, tags, confidence, visionModel, error, env)
+}
+
+export async function loadGroupMediaAnalysisExport(chatId: number, threadId: string | number | null | undefined, mediaHistoryId: number, env: Env): Promise<any | null> {
+  return loadGroupMediaAnalysis(chatId, threadId, mediaHistoryId, env)
+}
+
+export async function loadGroupMediaAnalysesExport(chatId: number, threadId: string | number | null | undefined, env: Env, limit?: number): Promise<any[]> {
+  return loadGroupMediaAnalyses(chatId, threadId, env, limit)
+}
+
+export async function loadGroupMediaHistoryExport(chatId: number, threadId: string | number | null | undefined, filters: any, env: Env): Promise<any[]> {
+  return loadGroupMediaHistory(chatId, threadId, filters || {}, env)
+}
+
+export async function loadGroupMediaByIdExport(chatId: number, threadId: string | number | null | undefined, mediaHistoryId: number, env: Env): Promise<any | null> {
+  return loadGroupMediaById(chatId, threadId, mediaHistoryId, env)
+}
+
+export async function loadGroupMediaAlbumExport(chatId: number, threadId: string | number | null | undefined, mediaGroupId: string, env: Env): Promise<any[]> {
+  return loadGroupMediaAlbum(chatId, threadId, mediaGroupId, env)
+}
+export async function loadMediaLastSearchIdsExport(chatId: number, threadId: string | number | null | undefined, userId: number, env: Env): Promise<number[] | null> {
+  return loadMediaLastSearchIds(chatId, threadId, userId, env)
+}
+export async function loadMediaLastSearchResultsExport(chatId: number, threadId: string | number | null | undefined, userId: number, env: Env): Promise<Array<{ id: number; albumGroupId: string | null }> | null> {
+  return loadMediaLastSearchResults(chatId, threadId, userId, env)
 }
 export async function loadGroupHistoryAsHistoryExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
   return loadGroupHistoryAsHistory(chatId, threadId, env)
@@ -5370,7 +5709,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         }
         }
       }
-      return
+      if (!isMediaSearchRequest(text) && !isMediaResendRequest(text)) {
+        return
+      }
     }
 
     if (directNameAddress && hasTrigger) command = cmd
@@ -5466,6 +5807,177 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       }
       if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
       await runFloodRecap(_targetGroupChatId, chatId, recapThreadId, text, tz, env, msg, token)
+      return
+    } finally {
+      stopTyping()
+    }
+  }
+
+  // Поиск сохранённых фото/видео/альбомов по метаданным (этап 2.2).
+  if (isMediaSearchRequest(text)) {
+    try {
+      const searchChatId = chatId
+      const searchThreadId = threadId != null ? threadId : null
+      const parsed = parseMediaSearchQuery(text)
+      let tz = await loadUserTimezone(chatId, userId, env)
+      if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
+      const period = parseFloodRecapPeriod(text, tz, Date.now())
+      // Если пользователь явно указал период, но он не распознан — сообщаем.
+      const explicitPeriod = /(сегодня|вчера|позавчера|утром|дн[её]м|днем|вечером|ночью|недел|месяц|\d{1,2}[.\-/]\d{1,2}|\d{1,2}\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря))/i.test(text)
+      if (explicitPeriod && !period) {
+        await sendMessageStopped(token, chatId, 'Не поняла период. Уточни: сегодня, вчера, позавчера, утром, днём, вечером, или конкретную дату.', isPrivate ? undefined : msg.message_id)
+        return
+      }
+      const searchLoadLimit = parsed.wantsAlbum ? 200 : parsed.limit
+      const filters: any = { limit: searchLoadLimit, newestFirst: true }
+      if (parsed.mediaType) filters.mediaType = parsed.mediaType
+      if (parsed.author) filters.who = parsed.author
+      if (period) {
+        filters.from = period.from
+        filters.to = period.to
+      }
+      let rows = await loadGroupMediaHistory(searchChatId, searchThreadId, filters, env)
+      // Альбомы: группируем по mediaGroupId.
+      if (parsed.wantsAlbum) {
+        const seen = new Set()
+        const candidates: Array<{ row: any; groupId: string }> = []
+        for (const r of rows) {
+          const g = r?.mediaGroupId ? String(r.mediaGroupId) : null
+          if (!g || seen.has(g)) continue
+          seen.add(g)
+          candidates.push({ row: r, groupId: g })
+          if (candidates.length >= parsed.limit) break
+        }
+        const albums: any[] = []
+        for (const c of candidates) {
+          const albumItems = await loadGroupMediaAlbum(searchChatId, searchThreadId, c.groupId, env)
+          if (!Array.isArray(albumItems) || albumItems.length === 0) continue
+          try { (c.row as any)._albumCount = albumItems.length } catch {}
+          albums.push(c.row)
+        }
+        if (albums.length) rows = albums
+      }
+      const typeLabel = (m: any) => {
+        const mt = String(m?.mediaType || '')
+        if (mt === 'photo') return 'фото'
+        if (mt === 'video') return 'видео'
+        if (mt === 'animation') return 'GIF'
+        if (mt === 'audio' || mt === 'voice') return 'аудио'
+        if (mt === 'document') return 'документ'
+        if (mt === 'sticker') return 'стикер'
+        if (mt === 'video_note') return 'видеосообщение'
+        return mt || 'медиа'
+      }
+      const fmtTime = (ms: number) => {
+        try { return new Date(ms).toLocaleString('ru-RU', { timeZone: tz }) } catch { return new Date(ms).toLocaleString('ru-RU') }
+      }
+      if (Number.isFinite(Number(userId)) && Number(userId) > 0) {
+        const searchResults = Array.isArray(rows) ? rows.map((r: any) => ({
+          id: Number(r?.id),
+          albumGroupId: (parsed.wantsAlbum && r?.mediaGroupId) ? String(r.mediaGroupId) : null,
+        })) : []
+        await saveMediaLastSearch(searchChatId, searchThreadId, userId, searchResults, env)
+      }
+      if (!rows || rows.length === 0) {
+        const what = parsed.mediaType ? typeLabel({ mediaType: parsed.mediaType }) : 'медиа'
+        await sendMessageStopped(token, chatId, `Не нашла ${what} по этому запросу.`, isPrivate ? undefined : msg.message_id)
+        return
+      }
+      const headerType = parsed.mediaType ? typeLabel({ mediaType: parsed.mediaType }) : (parsed.wantsAlbum ? 'альбомов' : 'медиа')
+      const lines = rows.slice(0, parsed.limit).map((m: any, i: number) => {
+        const albumCount = parsed.wantsAlbum && m?._albumCount ? ` (${m._albumCount} элементов)` : ''
+        const parts = [`${i + 1}. ${fmtTime(Number(m.t))}`, m.who ? `— ${m.who}` : '', `(${typeLabel(m)}${albumCount})`]
+        const cap = String(m.caption || '').trim()
+        const capPart = cap ? `: ${cap}` : ''
+        return parts.join(' ') + capPart
+      })
+      const replyText = `Нашла ${rows.length} ${headerType}:\n${lines.join('\n')}`
+      await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+      if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
+      return
+    } finally {
+      stopTyping()
+    }
+  }
+
+  // Повторная отправка найденного файла по file_id (этап 2.3).
+  const resendIdx = isMediaResendRequest(text) ? parseMediaResendIndex(text) : null
+  const lastResults = (resendIdx != null && Number.isFinite(Number(userId)) && Number(userId) > 0) ? await loadMediaLastSearchResults(chatId, threadId, userId, env) : null
+  if (resendIdx != null && lastResults && lastResults.length > 0) {
+    try {
+      const tz = String(env.TIMEZONE || 'Europe/Moscow')
+      const target = lastResults[(resendIdx as number) - 1]
+      if (!target) {
+        await sendMessageStopped(token, chatId, `Нашла только ${lastResults.length} ${lastResults.length === 1 ? 'запись' : 'записей'} — выбери номер от 1 до ${lastResults.length}.`, isPrivate ? undefined : msg.message_id)
+        return
+      }
+      // Повторная проверка принадлежности чату и ветке.
+      const row = await loadGroupMediaById(chatId, threadId, target.id, env)
+      if (!row) {
+        await sendMessageStopped(token, chatId, 'Этот файл недоступен или из другой группы/ветки — не могу его отправить.', isPrivate ? undefined : msg.message_id)
+        return
+      }
+      if (String(row.chatId) !== String(chatId) || String(row.thread_id ?? '') !== String(threadId ?? '')) {
+        await sendMessageStopped(token, chatId, 'Этот файл из другой группы или ветки — не могу его отправить.', isPrivate ? undefined : msg.message_id)
+        return
+      }
+      if (!row.fileId) {
+        await sendMessageStopped(token, chatId, 'У этой записи нет сохранённого файла — отправить не могу.', isPrivate ? undefined : msg.message_id)
+        return
+      }
+      const albumGroupId = target.albumGroupId ? String(target.albumGroupId) : ''
+      if (albumGroupId) {
+        const albumItems = await loadGroupMediaAlbum(chatId, threadId, albumGroupId, env)
+        const validItems = Array.isArray(albumItems) ? albumItems.filter((x: any) => x && x.fileId) : []
+        const allPhotoVideo = Array.isArray(albumItems) && albumItems.length > 0 && albumItems.every((x: any) => x?.mediaType === 'photo' || x?.mediaType === 'video')
+        if (Array.isArray(albumItems) && albumItems.length >= 2 && allPhotoVideo && validItems.length === albumItems.length && albumItems.length <= 10) {
+          const captionParts: string[] = []
+          if (row.caption) captionParts.push(String(row.caption))
+          captionParts.push(`— ${row.who || 'неизвестно'}, ${new Date(Number(row.t)).toLocaleString('ru-RU', { timeZone: tz })}`)
+          const caption = captionParts.join('\n')
+          const res = await sendMediaGroupByFileIds(token, chatId, albumItems, caption.length <= 1024 ? caption : undefined, threadId != null ? Number(threadId) : undefined)
+          if (!res?.ok) {
+            await sendMessageStopped(token, chatId, 'Не смогла отправить альбом: Telegram его не принял.', isPrivate ? undefined : msg.message_id)
+            return
+          }
+          await sendMessageStopped(token, chatId, `Отправила альбом (${albumItems.length} элементов): ${row.who || ''} — ${new Date(Number(row.t)).toLocaleString('ru-RU', { timeZone: tz })}.`, isPrivate ? undefined : msg.message_id)
+          if (isGroup) await recordBotDialogReply(chatId, threadId, `Отправила альбом (${albumItems.length})`, null, env, msg?.message_id ?? null)
+          return
+        }
+        if (Array.isArray(albumItems) && albumItems.length >= 2) {
+          if (!allPhotoVideo) {
+            await sendMessageStopped(token, chatId, 'Этот альбом содержит неподдерживаемые типы файлов — отправить как фотоальбом не могу.', isPrivate ? undefined : msg.message_id)
+            return
+          }
+          if (albumItems.length > 10) {
+            await sendMessageStopped(token, chatId, 'Альбом слишком большой (больше 10 элементов) — отправить одним альбомом нельзя.', isPrivate ? undefined : msg.message_id)
+            return
+          }
+          if (validItems.length !== albumItems.length) {
+            await sendMessageStopped(token, chatId, 'В альбоме есть недоступные файлы — не могу отправить его полностью.', isPrivate ? undefined : msg.message_id)
+            return
+          }
+        }
+      }
+      const captionParts: string[] = []
+      if (row.caption) captionParts.push(String(row.caption))
+      captionParts.push(`— ${row.who || 'неизвестно'}, ${new Date(Number(row.t)).toLocaleString('ru-RU', { timeZone: tz })}`)
+      const caption = captionParts.join('\n')
+      const res = await tgCall(token, 'sendPhoto', {
+        chat_id: chatId,
+        photo: String(row.fileId),
+        caption: caption.length <= 1024 ? caption : undefined,
+        message_thread_id: threadId != null ? Number(threadId) : undefined,
+      })
+      if (!res?.ok) {
+        await sendMessageStopped(token, chatId, 'Не смогла отправить файл: Telegram его не принял (file_id недоступен или устарел).', isPrivate ? undefined : msg.message_id)
+        return
+      }
+      if (caption.length > 1024) {
+        await sendMessageStopped(token, chatId, caption, isPrivate ? undefined : msg.message_id)
+      }
+      await sendMessageStopped(token, chatId, `Отправила фото ${resendIdx}: ${row.who || ''} — ${new Date(Number(row.t)).toLocaleString('ru-RU', { timeZone: tz })}.`, isPrivate ? undefined : msg.message_id)
+      if (isGroup) await recordBotDialogReply(chatId, threadId, `Отправила фото ${resendIdx}`, null, env, msg?.message_id ?? null)
       return
     } finally {
       stopTyping()

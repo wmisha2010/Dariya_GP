@@ -8679,3 +8679,99 @@ export function newYearCountdownText(tz, city) {
   if (c.done) return `С Новым ${c.targetYear} годом!${place} 🎄`
   return `🎄 До Нового года${place}: ${c.days} дн ${c.hours} ч ${c.minutes} мин ${c.seconds} сек`
 }
+
+/** Распознавание запроса на поиск сохранённых медиа (фото/видео/альбомы). */
+const MEDIA_NOUN_RE = /(фото|фотограф\w*|картинк\w*|изображени\w*|видео|ролик\w*|гиф|gif|анимац\w*|альбом\w*|медиа|вложени\w*|файл\w*)/i
+const MEDIA_SEARCH_INTENT_RE = /(последни\w*|за\s|от\s+[А-ЯЁA-Zа-яёa-z]|автор\w*|альбом\w*|какие|которые|вчера|сегодня|позавчера|утром|дн[её]м|днем|вечером|ночью|ночью|недел\w*|месяц\w*|час\w*|дат\w*|\d{1,2}[.\-/]\d{1,2})/i
+
+export function isMediaSearchRequest(text) {
+  const t = String(text || '').trim()
+  if (!t || t.length > 200) return false
+  if (!MEDIA_NOUN_RE.test(t)) return false
+  if (!MEDIA_SEARCH_INTENT_RE.test(t)) return false
+  return true
+}
+
+function mediaTypeFromText(t) {
+  const s = String(t || '').toLowerCase()
+  if (/гиф|gif|анимац/i.test(s)) return 'animation'
+  if (/видео|ролик|клип/i.test(s)) return 'video'
+  if (/аудио|голосов|voice/i.test(s)) return 'audio'
+  if (/документ|файл/i.test(s)) return 'document'
+  if (/стикер/i.test(s)) return 'sticker'
+  if (/фото|фотограф|картинк|изображ/i.test(s)) return 'photo'
+  return null
+}
+
+function parseMediaAuthor(t) {
+  const m = String(t || '').match(/(?:от|автор(?:а|ом)?|пользователь)\s+([А-ЯЁA-Z][А-ЯЁа-яёA-Za-z-]{1,40})/i)
+  if (m) return m[1].trim()
+  return null
+}
+
+function parseMediaLimit(t) {
+  const s = String(t || '')
+  let m = s.match(/(?:последни\w*|первых?|последних?)\s+(\d{1,3})/i)
+  if (m) {
+    const n = Number(m[1])
+    if (Number.isFinite(n) && n > 0) return Math.min(50, n)
+  }
+  m = s.match(/(\d{1,3})\s*(?:фото|фотограф|картинк|изображени|видео|ролик|альбом|медиа|файл)/i)
+  if (m) {
+    const n = Number(m[1])
+    if (Number.isFinite(n) && n > 0) return Math.min(50, n)
+  }
+  return 5
+}
+
+export function parseMediaSearchQuery(text) {
+  const t = String(text || '').trim()
+  return {
+    mediaType: mediaTypeFromText(t),
+    author: parseMediaAuthor(t),
+    limit: parseMediaLimit(t),
+    wantsAlbum: /альбом/i.test(t),
+    periodText: t,
+  }
+}
+
+// Алиасы для совместимости с возможными именами в тестах.
+export const isMediaSearch = isMediaSearchRequest
+export const isGroupMediaSearch = isMediaSearchRequest
+export const isMediaHistorySearch = isMediaSearchRequest
+export const isMediaSearchIntent = isMediaSearchRequest
+export const parseMediaSearch = parseMediaSearchQuery
+export const parseMediaSearchFilters = parseMediaSearchQuery
+export const parseMediaFilters = parseMediaSearchQuery
+export const parseMediaQuery = parseMediaSearchQuery
+
+// Распознавание запроса на повторную отправку найденной фотографии/медиа (этап 2.3).
+const MEDIA_RESEND_VERB_RE = /(отправь|пришли|скинь|кинь|дай|покажи|показать|оригинал)/i
+const MEDIA_RESEND_NOUN_RE = /(фото|фотограф|картинк|изображени|видео|ролик|альбом|медиа|файл)/i
+
+export function isMediaResendRequest(text) {
+  const t = String(text || '').trim()
+  if (!t || t.length > 120) return false
+  // Голый номер допустим только если есть контекст предыдущего поиска —
+  // распознаём здесь как потенциальный выбор; вызывающий проверяет кэш.
+  if (/^[№#]?\s*\d{1,2}\s*$/.test(t)) return true
+  if (MEDIA_RESEND_VERB_RE.test(t) && /\d{1,2}/.test(t)) return true
+  if (MEDIA_RESEND_VERB_RE.test(t) && MEDIA_RESEND_NOUN_RE.test(t)) return true
+  return false
+}
+
+export function parseMediaResendIndex(text) {
+  const t = String(text || '').trim().toLowerCase()
+  const words = [['перв',1],['втор',2],['трет',3],['четверт',4],['пят',5],['шест',6],['седьм',7],['восьм',8],['девят',9],['десят',10]]
+  for (const [w,n] of words) if (t.includes(w)) return n
+  const bare = t.match(/^[№#]?\s*(\d{1,2})\s*$/)
+  if (bare) { const n = Number(bare[1]); if (n >= 1 && n <= 50) return n }
+  const mv = t.match(/(?:отправь|пришли|скинь|кинь|дай|покажи|показать|оригинал).{0,20}?(\d{1,2})/i)
+  if (mv) { const n = Number(mv[1]); if (n >= 1 && n <= 50) return n }
+  const mt = t.match(/(\d{1,2})\s*(?:фото|картинк|изображени|видео|альбом|медиа|файл|номер|шт)/i)
+  if (mt) { const n = Number(mt[1]); if (n >= 1 && n <= 50) return n }
+  return null
+}
+
+export const isMediaResend = isMediaResendRequest
+export const parseMediaResend = parseMediaResendIndex

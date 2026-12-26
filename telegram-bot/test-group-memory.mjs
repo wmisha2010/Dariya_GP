@@ -35,20 +35,34 @@ const {
   recordBotDialogReplyExport: recordBotDialogReply,
   recordDialogMessageExport: recordDialogMessage,
   recordGroupMediaMessageExport: recordGroupMediaMessage,
+  recordGroupMediaAnalysisExport: recordGroupMediaAnalysis,
+  loadGroupMediaAnalysisExport: loadGroupMediaAnalysis,
+  loadGroupMediaAnalysesExport: loadGroupMediaAnalyses,
+  loadGroupMediaHistoryExport: loadGroupMediaHistory,
+  loadGroupMediaByIdExport: loadGroupMediaById,
+  loadGroupMediaAlbumExport: loadGroupMediaAlbum,
+  loadMediaLastSearchIdsExport: loadMediaLastSearchIds,
+  loadMediaLastSearchResultsExport: loadMediaLastSearchResults,
   loadGroupHistoryAsHistoryExport: loadGroupHistoryAsHistory,
   handleMessage,
 } = mod
+
+// brain exports (через отдельный импорт недоступны; проверяем через mod? нет). Добавим локальную проверку через global? Пропускаем.
 
 function fakeGroupDb() {
   const groupMemories = []
   const cursors = new Map()
   const groupDialogHistory = []
   const groupMediaHistory = []
+  const groupMediaAnalyses = []
+  const mediaLastSearches = []
   return {
     groupMemories,
     cursors,
     groupDialogHistory,
     groupMediaHistory,
+    groupMediaAnalyses,
+    mediaLastSearches,
     async exec() { return {} },
     async batch(stmts) {
       const out = []
@@ -138,6 +152,40 @@ function fakeGroupDb() {
                 })
                 return { success: true, meta: { changes: 1 } }
               }
+              if (/INSERT INTO GroupMediaAnalysis/i.test(q)) {
+                const [mediaHistoryId, chatId, threadId, description, tags, confidence, visionModel, error] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                const safeMediaHistoryId = Number(mediaHistoryId)
+                const dup = groupMediaAnalyses.some((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && Number(m.mediaHistoryId) === safeMediaHistoryId)
+                if (dup) return { success: true, meta: { changes: 0 } }
+                groupMediaAnalyses.push({
+                  id: groupMediaAnalyses.length + 1,
+                  mediaHistoryId: safeMediaHistoryId,
+                  chatId: String(chatId),
+                  threadId: threadIdStr,
+                  description: String(description || '').trim().slice(0, 4000),
+                  tags: String(tags || '').trim(),
+                  confidence: confidence != null && Number.isFinite(Number(confidence)) ? Number(confidence) : null,
+                  visionModel: String(visionModel || '').trim(),
+                  analyzedAt: new Date().toISOString(),
+                  error: error != null ? String(error).trim().slice(0, 500) : null,
+                })
+                return { success: true, meta: { changes: 1 } }
+              }
+              if (/UPDATE GroupMediaAnalysis SET/i.test(q)) {
+                const [description, tags, confidence, visionModel, error, id] = args
+                const row = groupMediaAnalyses.find((m) => Number(m.id) === Number(id))
+                if (row) {
+                  row.description = String(description || '').trim().slice(0, 4000)
+                  row.tags = String(tags || '').trim()
+                  row.confidence = confidence != null && Number.isFinite(Number(confidence)) ? Number(confidence) : null
+                  row.visionModel = String(visionModel || '').trim()
+                  row.error = error != null ? String(error).trim().slice(0, 500) : null
+                  row.analyzedAt = new Date().toISOString()
+                  return { success: true, meta: { changes: 1 } }
+                }
+                return { success: true, meta: { changes: 0 } }
+              }
               if (/INSERT INTO GroupMemory/i.test(q)) {
                 const [chatId, threadId, authorUserId, authorLabel, content, category, createdAt, lastUsedAt, useCount] = args
                 const threadIdStr = threadId == null ? '' : String(threadId).trim()
@@ -197,6 +245,33 @@ function fakeGroupDb() {
                 }
                 return { success: true, meta: { changes: 0 } }
               }
+              if (/INSERT INTO MediaLastSearch/i.test(q)) {
+                const [chatId, threadId, userId, mediaIds, createdAt] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                // upsert: remove previous for same key
+                for (let i = mediaLastSearches.length - 1; i >= 0; i--) {
+                  if (String(mediaLastSearches[i].chatId) === String(chatId) && String(mediaLastSearches[i].threadId || '') === threadIdStr && String(mediaLastSearches[i].userId) === String(userId)) mediaLastSearches.splice(i, 1)
+                }
+                mediaLastSearches.push({ id: mediaLastSearches.length + 1, chatId: String(chatId), threadId: threadIdStr, userId: String(userId), mediaIds: String(mediaIds || '[]'), createdAt: Number(createdAt) || Date.now() })
+                return { success: true, meta: { changes: 1 } }
+              }
+              if (/DELETE FROM MediaLastSearch WHERE chatId = \? AND thread_id = \? AND userId = \?/i.test(q)) {
+                const [chatId, threadId, userId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                let removed = 0
+                for (let i = mediaLastSearches.length - 1; i >= 0; i--) {
+                  if (String(mediaLastSearches[i].chatId) === String(chatId) && String(mediaLastSearches[i].threadId || '') === threadIdStr && String(mediaLastSearches[i].userId) === String(userId)) { mediaLastSearches.splice(i, 1); removed++ }
+                }
+                return { success: true, meta: { changes: removed } }
+              }
+              if (/DELETE FROM MediaLastSearch WHERE createdAt < \?/i.test(q)) {
+                const [cutoff] = args
+                let removed = 0
+                for (let i = mediaLastSearches.length - 1; i >= 0; i--) {
+                  if (Number(mediaLastSearches[i].createdAt) < Number(cutoff)) { mediaLastSearches.splice(i, 1); removed++ }
+                }
+                return { success: true, meta: { changes: removed } }
+              }
               return { success: true, meta: { changes: 1 } }
             },
             async all() {
@@ -227,6 +302,62 @@ function fakeGroupDb() {
               if (/SELECT chatId, userId, content FROM ChatMemory WHERE chatId IN/i.test(q)) {
                 return { results: [] }
               }
+              if (/SELECT id FROM GroupMediaAnalysis WHERE chatId = \? AND thread_id = \? AND mediaHistoryId = \?/i.test(q)) {
+                const [chatId, threadId, mediaHistoryId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                const rows = groupMediaAnalyses.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && Number(m.mediaHistoryId) === Number(mediaHistoryId)).map((m) => ({ id: m.id }))
+                return { results: rows }
+              }
+              if (/SELECT id, mediaHistoryId, chatId, thread_id, description, tags, confidence, visionModel, analyzedAt, error FROM GroupMediaAnalysis WHERE chatId = \? AND thread_id = \? AND mediaHistoryId = \?/i.test(q)) {
+                const [chatId, threadId, mediaHistoryId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                return { results: groupMediaAnalyses.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && Number(m.mediaHistoryId) === Number(mediaHistoryId)) }
+              }
+              if (/SELECT id, mediaHistoryId, chatId, thread_id, description, tags, confidence, visionModel, analyzedAt, error FROM GroupMediaAnalysis WHERE chatId = \? AND thread_id = \? ORDER BY analyzedAt DESC/i.test(q)) {
+                const [chatId, threadId, limit] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                return { results: groupMediaAnalyses.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr).sort((a,b) => String(b.analyzedAt).localeCompare(String(a.analyzedAt))).slice(0, Number(limit) || 50) }
+              }
+              if (/SELECT id, chatId, thread_id, msgId, update_id, who, userId, t, createdAt, mediaType, fileId, fileUniqueId, mimeType, fileName, fileSize, width, height, duration, caption, mediaGroupId FROM GroupMediaHistory WHERE/i.test(q)) {
+                const threadIdStr = args[1] == null ? '' : String(args[1]).trim()
+                let idx = 2
+                let rows = groupMediaHistory.filter((m) => String(m.chatId) === String(args[0]) && String(m.threadId || '') === threadIdStr)
+                if (q.includes('mediaType = ?')) {
+                  const v = args[idx++]
+                  rows = rows.filter((m) => String(m.mediaType) === String(v))
+                }
+                if (q.includes('who = ?')) {
+                  const v = args[idx++]
+                  rows = rows.filter((m) => String(m.who) === String(v))
+                }
+                if (q.includes('caption LIKE ?')) {
+                  const v = String(args[idx++] || '').replace(/^%|%$/g, '')
+                  rows = rows.filter((m) => String(m.caption || '').includes(v))
+                }
+                if (q.includes('mediaGroupId = ?')) {
+                  const v = args[idx++]
+                  rows = rows.filter((m) => String(m.mediaGroupId) === String(v))
+                }
+                if (q.includes('t >= ?')) {
+                  const v = Number(args[idx++])
+                  rows = rows.filter((m) => Number(m.t) >= v)
+                }
+                if (q.includes('t <= ?')) {
+                  const v = Number(args[idx++])
+                  rows = rows.filter((m) => Number(m.t) <= v)
+                }
+                const limit = Number.isFinite(Number(args[args.length - 1])) ? Number(args[args.length - 1]) : rows.length
+                // sort
+                if (q.includes('ORDER BY t DESC')) rows = rows.slice().sort((a,b) => b.t - a.t || b.id - a.id)
+                else rows = rows.slice().sort((a,b) => a.t - b.t || a.id - b.id)
+                return { results: rows.slice(0, limit).map((m) => ({ ...m, thread_id: m.threadId != null ? String(m.threadId) : (m.thread_id != null ? String(m.thread_id) : '') })) }
+              }
+              if (/SELECT mediaIds, createdAt FROM MediaLastSearch WHERE chatId = \? AND thread_id = \? AND userId = \?/i.test(q)) {
+                const [chatId, threadId, userId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                const rows = mediaLastSearches.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && String(m.userId) === String(userId)).sort((a,b) => b.createdAt - a.createdAt).slice(0,1).map((m) => ({ mediaIds: m.mediaIds, createdAt: m.createdAt }))
+                return { results: rows }
+              }
               return { results: [] }
             },
           }
@@ -238,6 +369,8 @@ function fakeGroupDb() {
 
 // Mock fetch (Telegram + LLM)
 const sentMessages = []
+const sentPhotos = []
+const sentMediaGroups = []
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url)
   if (u.includes('api.telegram.org')) {
@@ -247,6 +380,29 @@ globalThis.fetch = async (url, init = {}) => {
       try { body = JSON.parse(String(init.body || '{}')) } catch {}
       sentMessages.push(String(body.text || ''))
       return new Response(JSON.stringify({ ok: true, result: { message_id: 999 } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (u.includes('/sendPhoto')) {
+      let body = {}
+      try { body = JSON.parse(String(init.body || '{}')) } catch {}
+      sentPhotos.push(body)
+      if (body.photo === 'BAD') {
+        return new Response(JSON.stringify({ ok: false, description: 'bad file_id' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 998 } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (u.includes('/sendMediaGroup')) {
+      let body = {}
+      try { body = JSON.parse(String(init.body || '{}')) } catch {}
+      sentMediaGroups.push(body)
+      const bad = Array.isArray(body.media) && body.media.some((m) => m && m.media === 'BAD')
+      if (bad) {
+        return new Response(JSON.stringify({ ok: false, description: 'bad file_id' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      }
+      const reject = Array.isArray(body.media) && body.media.some((m) => m && m.media === 'REJECT')
+      if (reject) {
+        return new Response(JSON.stringify({ ok: false, description: 'rejected' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: true, result: [{ message_id: 997 }] }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
@@ -468,5 +624,304 @@ console.log('\n── Media history: empty text dialog ──')
   check('dialog: пустое сообщение без маркера не сохраняется', db.groupDialogHistory.length === 1)
 }
 
-console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' провалов'}`)
+
+console.log('\n── GroupMediaAnalysis: save/load/dedup ──')
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  await recordGroupMediaMessage(7, 2, 101, 'Вася', 501, 1000, null, 201, { type: 'photo', fileId: 'fid1', fileUniqueId: 'uid1', mimeType: 'image/jpeg', caption: 'машина', mediaGroupId: 'album1' }, e)
+  const rows = await loadGroupMediaHistory(7, 2, {}, e)
+  check('media history: 1 запись', rows.length === 1)
+  const mediaId = rows[0].id
+  await recordGroupMediaAnalysis(7, 2, mediaId, 'на фото машина', ['машина', 'улица'], 0.8, 'vision-model', null, e)
+  const a1 = await loadGroupMediaAnalysis(7, 2, mediaId, e)
+  check('analysis: сохранено', !!a1 && a1.description === 'на фото машина')
+  check('analysis: теги сохранены', a1.tags === 'машина,улица')
+  check('analysis: confidence сохранён', a1.confidence === 0.8)
+  // dedup: повторный анализ обновляет, а не дублирует
+  await recordGroupMediaAnalysis(7, 2, mediaId, 'на фото красная машина', ['машина'], 0.9, 'vision-model', null, e)
+  const all = await loadGroupMediaAnalyses(7, 2, e)
+  check('analysis: нет дубля', all.length === 1)
+  check('analysis: описание обновлено', all[0].description === 'на фото красная машина')
+}
+
+console.log('\n── GroupMediaHistory: фильтры и изоляция ──')
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  await recordGroupMediaMessage(7, 2, 101, 'Вася', 501, 1000, null, 201, { type: 'photo', fileId: 'fid1', fileUniqueId: 'uid1', mimeType: 'image/jpeg', caption: 'машина', mediaGroupId: 'album1' }, e)
+  await recordGroupMediaMessage(7, 2, 102, 'Петя', 502, 2000, null, 202, { type: 'video', fileId: 'fid2', fileUniqueId: 'uid2', mimeType: 'video/mp4', caption: 'закат' }, e)
+  await recordGroupMediaMessage(8, 2, 103, 'Иной', 503, 3000, null, 203, { type: 'photo', fileId: 'fid3', fileUniqueId: 'uid3', mimeType: 'image/jpeg', caption: 'море' }, e)
+  await recordGroupMediaMessage(7, 5, 104, 'Вася', 501, 4000, null, 204, { type: 'photo', fileId: 'fid4', fileUniqueId: 'uid4', mimeType: 'image/jpeg', caption: 'лес' }, e)
+
+  const byChat = await loadGroupMediaHistory(7, 2, {}, e)
+  check('изоляция чата: только свой чат', byChat.length === 2)
+  check('изоляция ветки: чужая ветка не попала', byChat.every((m) => String(m.thread_id) === '2'))
+
+  const byType = await loadGroupMediaHistory(7, 2, { mediaType: 'photo' }, e)
+  check('фильтр по типу', byType.length === 1 && byType[0].mediaType === 'photo')
+
+  const byAuthor = await loadGroupMediaHistory(7, 2, { who: 'Петя' }, e)
+  check('фильтр по автору', byAuthor.length === 1 && byAuthor[0].who === 'Петя')
+
+  const byCaption = await loadGroupMediaHistory(7, 2, { caption: 'маши' }, e)
+  check('фильтр по подписи', byCaption.length === 1)
+
+  const byTime = await loadGroupMediaHistory(7, 2, { from: 1500, to: 2500 }, e)
+  check('фильтр по времени', byTime.length === 1 && byTime[0].msgId === 102)
+
+  const album = await loadGroupMediaAlbum(7, 2, 'album1', e)
+  check('альбом: найдена запись', album.length === 1 && album[0].mediaGroupId === 'album1')
+
+  const otherChat = await loadGroupMediaHistory(8, 2, {}, e)
+  check('чужой чат изолирован', otherChat.length === 1 && otherChat[0].chatId === '8')
+
+  const otherThread = await loadGroupMediaHistory(7, 5, {}, e)
+  check('чужая ветка изолирована', otherThread.length === 1 && otherThread[0].thread_id === '5')
+}
+
+console.log('\n── GroupMediaAnalysis: thread_id null handling ──')
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  await recordGroupMediaMessage(9, null, 301, 'Вася', 501, 5000, null, 301, { type: 'photo', fileId: 'fid9', fileUniqueId: 'uid9', mimeType: 'image/jpeg', caption: 'тест' }, e)
+  const rows = await loadGroupMediaHistory(9, null, {}, e)
+  check('null thread: запись найдена', rows.length === 1)
+  const mediaId = rows[0].id
+  await recordGroupMediaAnalysis(9, null, mediaId, 'описание', ['тег'], 0.5, 'm', null, e)
+  const a = await loadGroupMediaAnalysis(9, null, mediaId, e)
+  check('null thread: анализ найден', !!a)
+  // повторный анализ не создаёт дубль
+  await recordGroupMediaAnalysis(9, null, mediaId, 'новое описание', ['тег2'], 0.6, 'm', null, e)
+  const all = await loadGroupMediaAnalyses(9, null, e)
+  check('null thread: нет дубля', all.length === 1)
+}
+
+{
+  const db = fakeGroupDb()
+  const chatId = -1002565914866
+  const e = { ...env, DB: db, MUSIC_CHAT_ID: String(chatId) }
+  const now = Date.now()
+  const dayStart = Math.floor((now + 3*3600*1000)/86400000)*86400000 - 3*3600*1000
+  await recordGroupMediaMessage(chatId, 2, 1001, 'Наташа', 501, now - 30*60*1000, null, 9101, { type: 'photo', fileId: 'F1', fileUniqueId: 'U1', mimeType: 'image/jpeg', caption: 'кот', mediaGroupId: 'album1' }, e)
+  await recordGroupMediaMessage(chatId, 2, 1002, 'Петя', 502, dayStart - 12*3600*1000, null, 9102, { type: 'video', fileId: 'F2', fileUniqueId: 'U2', mimeType: 'video/mp4', caption: 'закат' }, e)
+  await recordGroupMediaMessage(chatId, 5, 1003, 'Наташа', 501, now - 15*60*1000, null, 9103, { type: 'photo', fileId: 'F3', fileUniqueId: 'U3', mimeType: 'image/jpeg', caption: 'море' }, e)
+  await handleMessage({ message_id: 9999, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Москва', message_thread_id: 2 }, e, {})
+  sentMessages.length = 0
+  await handleMessage({ message_id: 2001, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Покажи последние 5 фотографий', message_thread_id: 2 }, e, {})
+  const out1 = sentMessages.join('\n')
+  check('media search: последние фото найдены', sentMessages.length > 0 && /Нашла/.test(out1))
+  check('media search: фото Наташи в выдаче', out1.includes('Наташа') && out1.includes('кот'))
+  sentMessages.length = 0
+  await handleMessage({ message_id: 2002, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Покажи видео от Петя', message_thread_id: 2 }, e, {})
+  const out2 = sentMessages.join('\n')
+  check('media search: по автору', out2.includes('Петя') && out2.includes('закат'))
+  sentMessages.length = 0
+  await handleMessage({ message_id: 2003, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Покажи фото за сегодня', message_thread_id: 2 }, e, {})
+  const out3 = sentMessages.join('\n')
+  check('media search: за сегодня', out3.includes('Наташа'))
+  sentMessages.length = 0
+  await handleMessage({ message_id: 2004, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e, {})
+  const out4 = sentMessages.join('\n')
+  check('media search: альбом', /Нашла/.test(out4))
+  sentMessages.length = 0
+  await handleMessage({ message_id: 2005, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Покажи фото от Несуществующий', message_thread_id: 2 }, e, {})
+  const out5 = sentMessages.join('\n')
+  check('media search: пустой результат', out5.includes('Не нашла'))
+  sentMessages.length = 0
+  await handleMessage({ message_id: 2006, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Покажи фото за 99.99.9999', message_thread_id: 2 }, e, {})
+  const out6 = sentMessages.join('\n')
+  check('media search: неправильный период', out6.includes('Не поняла период'))
+  sentMessages.length = 0
+  await handleMessage({ message_id: 2007, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Покажи последние 5 фотографий', message_thread_id: 99 }, e, {})
+  const out7 = sentMessages.join('\n')
+  check('media search: изоляция веток', out7.includes('Не нашла'))
+  sentMessages.length = 0
+  await handleMessage({ message_id: 2008, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Какая сегодня погода?', message_thread_id: 2 }, e, {})
+  const out8 = sentMessages.join('\n')
+  check('media search: обычное сообщение не запускает поиск медиа', !/Нашла/.test(out8))
+}
+
+
+console.log('\n── MediaResend: повторная отправка по file_id ──')
+{
+  const db = fakeGroupDb()
+  const chatId = -1002565914866
+  const e = { ...env, DB: db, MUSIC_CHAT_ID: String(chatId) }
+  const now = Date.now()
+  await recordGroupMediaMessage(chatId, 2, 3001, 'Наташа', 501, now - 10*60*1000, null, 9301, { type: 'photo', fileId: 'GOOD', fileUniqueId: 'UG', mimeType: 'image/jpeg', caption: 'кот' }, e)
+  await recordGroupMediaMessage(chatId, 2, 3002, 'Петя', 502, now - 30*60*1000, null, 9302, { type: 'photo', fileId: 'BAD', fileUniqueId: 'UB', mimeType: 'image/jpeg', caption: 'закат' }, e)
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  await handleMessage({ message_id: 4001, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Покажи последние 5 фотографий', message_thread_id: 2 }, e, {})
+  // повторная отправка первой фотографии
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  await handleMessage({ message_id: 4002, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e, {})
+  check('resend: отправлен один файл', sentPhotos.length === 1)
+  check('resend: верный file_id', sentPhotos[0] && sentPhotos[0].photo === 'GOOD')
+  check('resend: верная ветка', sentPhotos[0] && Number(sentPhotos[0].message_thread_id) === 2)
+  // недоступный file_id
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  await handleMessage({ message_id: 4003, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: '2', message_thread_id: 2 }, e, {})
+  check('resend: попытка отправки недоступного файла', sentPhotos.length === 1 && sentPhotos[0].photo === 'BAD')
+  check('resend: сообщение об ошибке', /не принял|недоступен|устарел/i.test(sentMessages.join('\n')))
+  // чужая ветка: кэша нет -> файл не отправляется
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  await handleMessage({ message_id: 4004, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 99 }, e, {})
+  check('resend: чужая ветка не отправляет файл', sentPhotos.length === 0)
+}
+
+
+console.log('\n── MediaLastSearch D1: TTL / unknown userId / изоляция ──')
+{
+  const db = fakeGroupDb()
+  const chatId = -1002565914866
+  const e = { ...env, DB: db, MUSIC_CHAT_ID: String(chatId) }
+  const now = Date.now()
+  // unknown userId: не сохраняем и не отправляем
+  await recordGroupMediaMessage(chatId, 2, 5001, 'Наташа', 501, now - 5*60*1000, null, 9501, { type: 'photo', fileId: 'UID0', fileUniqueId: 'U0', mimeType: 'image/jpeg', caption: 'uid0' }, e)
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  await handleMessage({ message_id: 5002, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 0, is_bot: false, first_name: 'Тестер' }, text: 'Покажи последние 5 фотографий', message_thread_id: 2 }, e, {})
+  sentPhotos.length = 0
+  await handleMessage({ message_id: 5003, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 0, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e, {})
+  check('D1: unknown userId не отправляет файл', sentPhotos.length === 0)
+  // TTL: просроченная запись
+  const uid = 77
+  await recordGroupMediaMessage(chatId, 2, 5004, 'Наташа', 501, now - 5*60*1000, null, 9504, { type: 'photo', fileId: 'OLD', fileUniqueId: 'UOLD', mimeType: 'image/jpeg', caption: 'old' }, e)
+  const oldRows = await loadGroupMediaHistory(chatId, 2, {}, e)
+  const oldId = oldRows[oldRows.length - 1].id
+  // вставляем просроченный кэш напрямую
+  await db.prepare('INSERT INTO MediaLastSearch (chatId, thread_id, userId, mediaIds, createdAt) VALUES (?,?,?,?,?)').bind(String(chatId), '2', String(uid), JSON.stringify([oldId]), now - 20*60*1000).run()
+  sentPhotos.length = 0
+  await handleMessage({ message_id: 5005, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e, {})
+  check('D1: просроченный кэш не отправляет файл', sentPhotos.length === 0)
+  // изоляция пользователей
+  const uidA = 88, uidB = 89
+  await recordGroupMediaMessage(chatId, 2, 5006, 'Наташа', 501, now - 2*60*1000, null, 9506, { type: 'photo', fileId: 'FILEA', fileUniqueId: 'UA', mimeType: 'image/jpeg', caption: 'a' }, e)
+  sentMessages.length = 0
+  await handleMessage({ message_id: 5007, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uidA, is_bot: false, first_name: 'A' }, text: 'Покажи последние 5 фотографий', message_thread_id: 2 }, e, {})
+  sentPhotos.length = 0
+  await handleMessage({ message_id: 5008, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uidB, is_bot: false, first_name: 'B' }, text: '1', message_thread_id: 2 }, e, {})
+  check('D1: чужой пользователь не использует кэш другого', sentPhotos.length === 0)
+}
+
+
+console.log('\n── Альбомы (этап 2.4) ──')
+{
+  const db = fakeGroupDb()
+  const chatId = -1002565914866
+  const e = { ...env, DB: db, MUSIC_CHAT_ID: String(chatId) }
+  const now = Date.now()
+  const uid = 123
+  const gid = 'album-1'
+  await recordGroupMediaMessage(chatId, 2, 6001, 'Наташа', 501, now - 3*60*1000, null, 9601, { type: 'photo', fileId: 'A1', fileUniqueId: 'UA1', mimeType: 'image/jpeg', caption: 'альбом', mediaGroupId: gid }, e)
+  await recordGroupMediaMessage(chatId, 2, 6002, 'Наташа', 501, now - 3*60*1000 + 1000, null, 9602, { type: 'photo', fileId: 'A2', fileUniqueId: 'UA2', mimeType: 'image/jpeg', caption: '', mediaGroupId: gid }, e)
+  // порядок
+  const albumRows = await loadGroupMediaAlbum(chatId, 2, gid, e)
+  check('album: загружено 2 элемента', Array.isArray(albumRows) && albumRows.length === 2)
+  check('album: порядок сохранён', albumRows && albumRows[0].fileId === 'A1' && albumRows[1].fileId === 'A2')
+  // поиск альбомов
+  sentMessages.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 6003, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e, {})
+  // повторная отправка
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 6004, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e, {})
+  check('album: отправлен sendMediaGroup', sentMediaGroups.length === 1)
+  check('album: 2 элемента в группе', sentMediaGroups[0] && Array.isArray(sentMediaGroups[0].media) && sentMediaGroups[0].media.length === 2)
+  check('album: верный thread_id', sentMediaGroups[0] && Number(sentMediaGroups[0].message_thread_id) === 2)
+  // неподдерживаемый тип
+  const db2 = fakeGroupDb()
+  const e2 = { ...env, DB: db2, MUSIC_CHAT_ID: String(chatId) }
+  const gid2 = 'album-2'
+  await recordGroupMediaMessage(chatId, 2, 6010, 'Наташа', 501, now - 2*60*1000, null, 9610, { type: 'photo', fileId: 'B1', fileUniqueId: 'UB1', mimeType: 'image/jpeg', mediaGroupId: gid2 }, e2)
+  await recordGroupMediaMessage(chatId, 2, 6011, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9611, { type: 'document', fileId: 'B2', fileUniqueId: 'UB2', mimeType: 'application/pdf', mediaGroupId: gid2 }, e2)
+  sentMessages.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 6012, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e2, {})
+  await handleMessage({ message_id: 6013, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e2, {})
+  check('album: неподдерживаемый тип не отправляет группу', sentMediaGroups.length === 0)
+  // недоступный file_id
+  const db3 = fakeGroupDb()
+  const e3 = { ...env, DB: db3, MUSIC_CHAT_ID: String(chatId) }
+  const gid3 = 'album-3'
+  await recordGroupMediaMessage(chatId, 2, 6020, 'Наташа', 501, now - 2*60*1000, null, 9620, { type: 'photo', fileId: null, fileUniqueId: 'UBAD', mimeType: 'image/jpeg', mediaGroupId: gid3 }, e3)
+  await recordGroupMediaMessage(chatId, 2, 6021, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9621, { type: 'photo', fileId: 'OK', fileUniqueId: 'UOK', mimeType: 'image/jpeg', mediaGroupId: gid3 }, e3)
+  sentMessages.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 6022, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e3, {})
+  await handleMessage({ message_id: 6023, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e3, {})
+  check('album: недоступный file_id не отправляет группу', sentMediaGroups.length === 0)
+  // отказ Telegram
+  const db4 = fakeGroupDb()
+  const e4 = { ...env, DB: db4, MUSIC_CHAT_ID: String(chatId) }
+  const gid4 = 'album-4'
+  await recordGroupMediaMessage(chatId, 2, 6030, 'Наташа', 501, now - 2*60*1000, null, 9630, { type: 'photo', fileId: 'REJECT', fileUniqueId: 'UREJ', mimeType: 'image/jpeg', mediaGroupId: gid4 }, e4)
+  await recordGroupMediaMessage(chatId, 2, 6031, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9631, { type: 'photo', fileId: 'REJECT2', fileUniqueId: 'UREJ2', mimeType: 'image/jpeg', mediaGroupId: gid4 }, e4)
+  sentMessages.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 6032, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e4, {})
+  await handleMessage({ message_id: 6033, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e4, {})
+  check('album: отказ Telegram отправил запрос', sentMediaGroups.length === 1)
+  check('album: отказ Telegram сообщил об ошибке', sentMessages.some((t) => String(t).includes('Не смогла отправить альбом')))
+  // D1 переживает перезапуск: проверка через loadMediaLastSearchIds
+  const ids = await loadMediaLastSearchIds(chatId, 2, uid, e)
+  check('album: D1 кэш сохранён', Array.isArray(ids) && ids.length > 0)
+}
+
+console.log('\n── Этап 2.4.1: полнота, disambiguation, лимиты ──')
+{
+  const chatId = -1002565914866
+  const uid = 321
+  // 10 элементов
+  const db10 = fakeGroupDb()
+  const e10 = { ...env, DB: db10, MUSIC_CHAT_ID: String(chatId) }
+  const now = Date.now()
+  const gid10 = 'album-10'
+  for (let i = 0; i < 10; i++) {
+    await recordGroupMediaMessage(chatId, 2, 7000 + i, 'Наташа', 501, now - 5*60*1000 + i*1000, null, 9700 + i, { type: 'photo', fileId: 'P' + i, fileUniqueId: 'U' + i, mimeType: 'image/jpeg', mediaGroupId: gid10 }, e10)
+  }
+  sentMessages.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7100, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e10, {})
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7101, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e10, {})
+  check('2.4.1: 10 элементов отправляются группой', sentMediaGroups.length === 1 && sentMediaGroups[0].media.length === 10)
+  // 11 элементов
+  const db11 = fakeGroupDb()
+  const e11 = { ...env, DB: db11, MUSIC_CHAT_ID: String(chatId) }
+  const gid11 = 'album-11'
+  for (let i = 0; i < 11; i++) {
+    await recordGroupMediaMessage(chatId, 2, 7200 + i, 'Наташа', 501, now - 5*60*1000 + i*1000, null, 9800 + i, { type: 'photo', fileId: 'Q' + i, fileUniqueId: 'V' + i, mimeType: 'image/jpeg', mediaGroupId: gid11 }, e11)
+  }
+  sentMessages.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7300, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e11, {})
+  await handleMessage({ message_id: 7301, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e11, {})
+  check('2.4.1: 11 элементов не отправляются одной группой', sentMediaGroups.length === 0)
+  check('2.4.1: 11 элементов дают понятное ограничение', sentMessages.some((t) => String(t).includes('больше 10 элементов')))
+  // disambiguation: неальбомный поиск не превращает фото в альбом
+  const dbD = fakeGroupDb()
+  const eD = { ...env, DB: dbD, MUSIC_CHAT_ID: String(chatId) }
+  const gidD = 'album-d'
+  await recordGroupMediaMessage(chatId, 2, 7400, 'Наташа', 501, now - 2*60*1000, null, 9900, { type: 'photo', fileId: 'D1', fileUniqueId: 'UD1', mimeType: 'image/jpeg', mediaGroupId: gidD }, eD)
+  await recordGroupMediaMessage(chatId, 2, 7401, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9901, { type: 'photo', fileId: 'D2', fileUniqueId: 'UD2', mimeType: 'image/jpeg', mediaGroupId: gidD }, eD)
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7402, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Покажи последние 5 фотографий', message_thread_id: 2 }, eD, {})
+  await handleMessage({ message_id: 7403, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, eD, {})
+  check('2.4.1: неальбомный выбор отправляет одно фото', sentPhotos.length === 1 && sentMediaGroups.length === 0)
+  // полнота: _albumCount из отдельной загрузки
+  const res = await loadMediaLastSearchResults(chatId, 2, uid, e10)
+  check('2.4.1: D1 хранит тип результата', Array.isArray(res) && res.length > 0 && res[0].albumGroupId === gid10)
+}
+console.log(`
+Итого: ${failed === 0 ? "все проверки прошли" : failed + " провалов"}`)
+console.log(`
+Итого: ${failed === 0 ? 'все проверки прошли' : failed + ' провалов'}`)
 process.exit(failed > 0 ? 1 : 0)
