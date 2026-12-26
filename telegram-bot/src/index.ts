@@ -167,6 +167,7 @@ import {
   loadLastAudio,
   mediaContextText,
   incomingMediaForVision,
+  extractTelegramMedia,
 } from './brain.js'
 
 /** Cloudflare Workers AI: биндинг [ai] в wrangler.toml — whisper без ключей (v0.3.29) */
@@ -284,6 +285,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_msgId_key"
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_updateId_key" ON "GroupDialogHistory"("chatId","thread_id","update_id") WHERE "msgId" IS NULL AND "update_id" IS NOT NULL;
 CREATE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_t_idx" ON "GroupDialogHistory"("chatId","thread_id","t");
 CREATE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_idx" ON "GroupDialogHistory"("chatId");
+CREATE TABLE IF NOT EXISTS "GroupMediaHistory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "update_id" INTEGER, "who" TEXT NOT NULL DEFAULT '', "userId" TEXT, "t" INTEGER NOT NULL, "createdAt" TEXT NOT NULL DEFAULT (datetime('now')), "mediaType" TEXT NOT NULL, "fileId" TEXT, "fileUniqueId" TEXT, "mimeType" TEXT, "fileName" TEXT, "fileSize" INTEGER, "width" INTEGER, "height" INTEGER, "duration" INTEGER, "caption" TEXT, "mediaGroupId" TEXT);
+CREATE INDEX IF NOT EXISTS "GroupMediaHistory_chatId_threadId_t_idx" ON "GroupMediaHistory"("chatId","thread_id","t");
+CREATE INDEX IF NOT EXISTS "GroupMediaHistory_chatId_threadId_type_t_idx" ON "GroupMediaHistory"("chatId","thread_id","mediaType","t");
+CREATE INDEX IF NOT EXISTS "GroupMediaHistory_fileUniqueId_idx" ON "GroupMediaHistory"("fileUniqueId");
+CREATE UNIQUE INDEX IF NOT EXISTS "GroupMediaHistory_chatId_threadId_msgId_key" ON "GroupMediaHistory"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "GroupMediaHistory_chatId_threadId_updateId_key" ON "GroupMediaHistory"("chatId","thread_id","update_id") WHERE "msgId" IS NULL AND "update_id" IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_threadId_msgId_key" ON "GroupChatterBuffer"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
 CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL DEFAULT 'processing', "started_at" INTEGER NOT NULL, "finished_at" INTEGER, "counter_incremented" INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS "ProcessedUpdate_finished_at_idx" ON "ProcessedUpdate"("finished_at");
@@ -1826,6 +1833,82 @@ async function answerOwnerGroupHistory(chatId: number, userId: number, command: 
 }
 
 /** Записать сообщение в общую историю группового диалога (независимо от GroupChatter). */
+async function d1RunRetry(
+  db: any,
+  sql: string,
+  params: any[],
+  chatId: number,
+  msgId: number | null,
+  label: string,
+): Promise<any> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await db.prepare(sql).bind(...params).run()
+    } catch (e) {
+      const m = String((e as any)?.message || e).toLowerCase()
+      if (m.includes('unique') || m.includes('constraint')) {
+        // Дубль — считаем успешным no-op, повтор не нужен.
+        return { success: true, meta: { changes: 0 } }
+      }
+      const permanent = /syntax|no such table|not null|readonly|type mismatch/.test(m)
+      if (permanent || attempt >= 2) {
+        console.error(label + ' failed', { chatId, msgId }, e)
+        return null
+      }
+      await new Promise((r) => setTimeout(r, 50 * (attempt + 1)))
+    }
+  }
+  return null
+}
+
+function buildGroupDialogInsert(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  msgId: number | null | undefined,
+  who: string,
+  text: string,
+  t: number,
+  replyToMsgId: number | null | undefined,
+  updateId: number | null | undefined,
+  mediaMarker?: string,
+): { sql: string; params: any[] } | null {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const marker = String(mediaMarker || '').trim()
+  const replyText = String(text || marker || '').trim().slice(0, 500)
+  if (!replyText) return null
+  const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
+  const safeReplyTo = replyToMsgId != null && Number.isFinite(Number(replyToMsgId)) ? Number(replyToMsgId) : null
+  const safeUpdateId = updateId != null && Number.isFinite(Number(updateId)) ? Number(updateId) : null
+  if (safeMsgId != null) {
+    return {
+      sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING',
+      params: [String(chatId), threadIdStr, safeMsgId, safeUpdateId, who, replyText, t, safeReplyTo],
+    }
+  }
+  if (safeUpdateId != null) {
+    return {
+      sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, update_id) WHERE msgId IS NULL AND update_id IS NOT NULL DO NOTHING',
+      params: [String(chatId), threadIdStr, null, safeUpdateId, who, replyText, t, safeReplyTo],
+    }
+  }
+  if (who === 'Дария') {
+    return {
+      sql: `INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId)
+        SELECT ?,?,?,?,?,?,?,?
+        WHERE NOT EXISTS (
+          SELECT 1 FROM GroupDialogHistory
+          WHERE chatId = ? AND thread_id = ? AND who = ? AND text = ? AND t >= ?
+        )`,
+      params: [String(chatId), threadIdStr, null, null, who, replyText, t, safeReplyTo,
+        String(chatId), threadIdStr, who, replyText, Date.now() - 10000],
+    }
+  }
+  return {
+    sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?)',
+    params: [String(chatId), threadIdStr, null, null, who, replyText, t, safeReplyTo],
+  }
+}
+
 async function recordDialogMessage(
   chatId: number,
   threadId: string | number | null | undefined,
@@ -1836,51 +1919,170 @@ async function recordDialogMessage(
   replyToMsgId: number | null | undefined,
   env: Env,
   updateId?: number | null,
+  mediaMarker?: string,
 ): Promise<void> {
-  const threadIdStr = threadId == null ? '' : String(threadId).trim()
-  const replyText = String(text || '').trim().slice(0, 500)
-  if (!replyText) return
+  const db = await ensureSchema(env)
+  if (!db) return
+  const insert = buildGroupDialogInsert(chatId, threadId, msgId, who, text, t, replyToMsgId, updateId, mediaMarker)
+  if (!insert) return
+  await d1RunRetry(db, insert.sql, insert.params, chatId, msgId != null ? Number(msgId) : null, 'recordDialogMessage')
+}
+
+async function d1BatchRetry(db: any, statements: any[], chatId: number, msgId: number | null, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await db.batch(statements)
+      return
+    } catch (e) {
+      const m = String((e as any)?.message || e).toLowerCase()
+      if (m.includes('unique') || m.includes('constraint')) return
+      const permanent = /syntax|no such table|not null|readonly|type mismatch/.test(m)
+      if (permanent || attempt >= 2) {
+        console.error(label + ' failed', { chatId, msgId }, e)
+        return
+      }
+      await new Promise((r) => setTimeout(r, 50 * (attempt + 1)))
+    }
+  }
+}
+
+async function recordGroupMessageWithMedia(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  msgId: number | null | undefined,
+  who: string,
+  userId: number | null | undefined,
+  t: number,
+  replyToMsgId: number | null | undefined,
+  updateId: number | null | undefined,
+  text: string,
+  mediaMarker: string | undefined,
+  media: {
+    type: string
+    fileId: string
+    fileUniqueId?: string | null
+    mimeType?: string | null
+    fileName?: string | null
+    fileSize?: number | null
+    width?: number | null
+    height?: number | null
+    duration?: number | null
+    caption?: string | null
+    mediaGroupId?: string | null
+  } | null,
+  env: Env,
+): Promise<void> {
   const db = await ensureSchema(env)
   if (!db) return
   const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
+  try {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const safeReplyTo = replyToMsgId != null && Number.isFinite(Number(replyToMsgId)) ? Number(replyToMsgId) : null
   const safeUpdateId = updateId != null && Number.isFinite(Number(updateId)) ? Number(updateId) : null
-  // Записи с Telegram message_id защищены уникальным индексом (ON CONFLICT DO NOTHING).
+  const statements: any[] = []
+  const dialog = buildGroupDialogInsert(chatId, threadId, msgId, who, text, t, replyToMsgId, updateId, mediaMarker)
+  if (dialog) statements.push(db.prepare(dialog.sql).bind(...dialog.params))
+  if (media) {
+    const mediaParams = [
+      String(chatId),
+      threadIdStr,
+      safeMsgId,
+      safeUpdateId,
+      who,
+      userId != null ? String(userId) : null,
+      t,
+      String(media.type || 'unknown'),
+      String(media.fileId || ''),
+      media.fileUniqueId ? String(media.fileUniqueId) : null,
+      media.mimeType ? String(media.mimeType) : null,
+      media.fileName ? String(media.fileName) : null,
+      media.fileSize != null ? Number(media.fileSize) : null,
+      media.width != null ? Number(media.width) : null,
+      media.height != null ? Number(media.height) : null,
+      media.duration != null ? Number(media.duration) : null,
+      media.caption ? String(media.caption).trim().slice(0, 500) : null,
+      media.mediaGroupId ? String(media.mediaGroupId) : null,
+    ]
+    let mediaSql = 'INSERT INTO GroupMediaHistory (chatId, thread_id, msgId, update_id, who, userId, t, mediaType, fileId, fileUniqueId, mimeType, fileName, fileSize, width, height, duration, caption, mediaGroupId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+    if (safeMsgId != null) mediaSql += ' ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING'
+    else if (safeUpdateId != null) mediaSql += ' ON CONFLICT(chatId, thread_id, update_id) WHERE msgId IS NULL AND update_id IS NOT NULL DO NOTHING'
+    statements.push(db.prepare(mediaSql).bind(...mediaParams))
+  }
+  if (!statements.length) return
+  if (typeof db.batch === 'function') {
+    await d1BatchRetry(db, statements, chatId, safeMsgId, 'recordGroupMessageWithMedia')
+    return
+  }
+  for (const st of statements) {
+    try { await st.run() } catch (e) { console.error('recordGroupMessageWithMedia failed', { chatId, msgId: safeMsgId }, e) }
+  }
+  } catch (e) {
+    console.error('recordGroupMessageWithMedia failed', { chatId, msgId: safeMsgId }, e)
+  }
+}
+
+async function recordGroupMediaMessage(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  msgId: number | null | undefined,
+  who: string,
+  userId: number | null | undefined,
+  t: number,
+  replyToMsgId: number | null | undefined,
+  updateId: number | null | undefined,
+  media: {
+    type: string
+    fileId: string
+    fileUniqueId?: string | null
+    mimeType?: string | null
+    fileName?: string | null
+    fileSize?: number | null
+    width?: number | null
+    height?: number | null
+    duration?: number | null
+    caption?: string | null
+    mediaGroupId?: string | null
+  },
+  env: Env,
+): Promise<void> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
+  const safeReplyTo = replyToMsgId != null && Number.isFinite(Number(replyToMsgId)) ? Number(replyToMsgId) : null
+  const safeUpdateId = updateId != null && Number.isFinite(Number(updateId)) ? Number(updateId) : null
+  const db = await ensureSchema(env)
+  if (!db) return
+  const params = [
+    String(chatId),
+    threadIdStr,
+    safeMsgId,
+    safeUpdateId,
+    who,
+    userId != null ? String(userId) : null,
+    t,
+    String(media.type || 'unknown'),
+    String(media.fileId || ''),
+    media.fileUniqueId ? String(media.fileUniqueId) : null,
+    media.mimeType ? String(media.mimeType) : null,
+    media.fileName ? String(media.fileName) : null,
+    media.fileSize != null ? Number(media.fileSize) : null,
+    media.width != null ? Number(media.width) : null,
+    media.height != null ? Number(media.height) : null,
+    media.duration != null ? Number(media.duration) : null,
+    media.caption ? String(media.caption).trim().slice(0, 500) : null,
+    media.mediaGroupId ? String(media.mediaGroupId) : null,
+  ]
+  const sql = 'INSERT INTO GroupMediaHistory (chatId, thread_id, msgId, update_id, who, userId, t, mediaType, fileId, fileUniqueId, mimeType, fileName, fileSize, width, height, duration, caption, mediaGroupId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
   if (safeMsgId != null) {
-    try {
-      await db.prepare('INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING')
-        .bind(String(chatId), threadIdStr, safeMsgId, safeUpdateId, who, replyText, t, safeReplyTo).run()
-    } catch (e) { console.error('recordDialogMessage error', e) }
+    const sqlWithConflict = sql + ' ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING'
+    await d1RunRetry(db, sqlWithConflict, params, chatId, safeMsgId, 'recordGroupMediaMessage')
     return
   }
-  // Записи без message_id, но с update_id (входящий webhook): защита через частичный уникальный индекс.
   if (safeUpdateId != null) {
-    try {
-      await db.prepare('INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, update_id) WHERE msgId IS NULL AND update_id IS NOT NULL DO NOTHING')
-        .bind(String(chatId), threadIdStr, null, safeUpdateId, who, replyText, t, safeReplyTo).run()
-    } catch (e) { console.error('recordDialogMessage error', e) }
+    const sqlWithConflict = sql + ' ON CONFLICT(chatId, thread_id, update_id) WHERE msgId IS NULL AND update_id IS NOT NULL DO NOTHING'
+    await d1RunRetry(db, sqlWithConflict, params, chatId, safeMsgId, 'recordGroupMediaMessage')
     return
   }
-  // Записи без message_id и без update_id (в основном ответы Дарии при voice/photo fallback):
-  // дедуплицируем по содержимому только для Дарии и только в узком окне 10 сек.
-  if (who === 'Дария') {
-    try {
-      await db.prepare(`INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId)
-        SELECT ?,?,?,?,?,?,?,?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM GroupDialogHistory
-          WHERE chatId = ? AND thread_id = ? AND who = ? AND text = ? AND t >= ?
-        )`)
-        .bind(String(chatId), threadIdStr, null, null, who, replyText, t, safeReplyTo,
-              String(chatId), threadIdStr, who, replyText, Date.now() - 10000).run()
-    } catch (e) { console.error('recordDialogMessage error', e) }
-    return
-  }
-  // Прочие записи без message_id и update_id — сохраняем всегда.
-  try {
-    await db.prepare('INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(String(chatId), threadIdStr, null, null, who, replyText, t, safeReplyTo).run()
-  } catch (e) { console.error('recordDialogMessage error', e) }
+  await d1RunRetry(db, sql, params, chatId, safeMsgId, 'recordGroupMediaMessage')
 }
 
 /** Записать ответ Дарии в общую историю (синхронно, чтобы следующий запрос видел). */
@@ -4355,8 +4557,16 @@ export async function clearGroupMemoriesExport(chatId: number, env: Env, threadI
 export async function recordBotDialogReplyExport(chatId: number, threadId: string | number | null | undefined, text: string, replyMsgId: number | null | undefined, env: Env, replyToMsgId?: number | null): Promise<void> {
   return recordBotDialogReply(chatId, threadId, text, replyMsgId, env, replyToMsgId)
 }
-export async function recordDialogMessageExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, text: string, t: number, replyToMsgId: number | null | undefined, env: Env, updateId?: number | null): Promise<void> {
-  return recordDialogMessage(chatId, threadId, msgId, who, text, t, replyToMsgId, env, updateId)
+export async function recordDialogMessageExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, text: string, t: number, replyToMsgId: number | null | undefined, env: Env, updateId?: number | null, mediaMarker?: string): Promise<void> {
+  return recordDialogMessage(chatId, threadId, msgId, who, text, t, replyToMsgId, env, updateId, mediaMarker)
+}
+
+export async function recordGroupMediaMessageExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, userId: number | null | undefined, t: number, replyToMsgId: number | null | undefined, updateId: number | null | undefined, media: any, env: Env): Promise<void> {
+  return recordGroupMediaMessage(chatId, threadId, msgId, who, userId, t, replyToMsgId, updateId, media, env)
+}
+
+export async function recordGroupMessageWithMediaExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, userId: number | null | undefined, t: number, replyToMsgId: number | null | undefined, updateId: number | null | undefined, text: string, mediaMarker: string | undefined, media: any, env: Env): Promise<void> {
+  return recordGroupMessageWithMedia(chatId, threadId, msgId, who, userId, t, replyToMsgId, updateId, text, mediaMarker, media, env)
 }
 export async function loadGroupHistoryAsHistoryExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
   return loadGroupHistoryAsHistory(chatId, threadId, env)
@@ -4518,11 +4728,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const text: string = incomingPlan.text
   // Общая история группового диалога: записываем каждое входящее сообщение,
   // независимо от GroupChatter и адресованности боту.
+  const incomingMedia = extractTelegramMedia(msg)
   if (isGroup) {
     // t = время отправки сообщения (Telegram date), чтобы порядок сохранялся
     // даже при неупорядоченной доставке webhook'ов.
     const msgTime = msg?.date ? Number(msg.date) * 1000 : Date.now()
-    await recordDialogMessage(chatId, threadId, msg?.message_id ?? null, authorLabel, text || msg?.caption || '', msgTime, msg?.reply_to_message?.message_id ?? null, env, deps?.updateId)
+    const dialogText = text || msg?.caption || (incomingMedia ? incomingMedia.marker : '')
+    await recordGroupMessageWithMedia(chatId, threadId, msg?.message_id ?? null, authorLabel, userId, msgTime, msg?.reply_to_message?.message_id ?? null, deps?.updateId, dialogText, incomingMedia?.marker, incomingMedia, env)
   }
   // Аудио без подписи тоже разбираем: в личке или по обращению (в группе иначе тишина).
   // Названия топиков кэшируем даже для сервисных сообщений без текста

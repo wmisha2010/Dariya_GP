@@ -66,6 +66,7 @@ import {
   planIncomingMedia,
   mediaContextText,
   incomingMediaForVision,
+  extractTelegramMedia,
   isChatHistoryQuestion,
   isGroupHistoryQuestion,
   isTranslateRequest,
@@ -4267,6 +4268,21 @@ console.log('── Coarena HTTP 503: fallback на следующий пров�
     console.error = realErr
   }
 }
+
+console.log('\n── extractTelegramMedia ──')
+check('media: photo', extractTelegramMedia({ photo: [{ file_id: 'p1', file_unique_id: 'u1', width: 10, height: 20, file_size: 3 }], caption: 'cap', media_group_id: 'g1' })?.fileId === 'p1' && extractTelegramMedia({ photo: [{ file_id: 'p1', file_unique_id: 'u1', width: 10, height: 20, file_size: 3 }], caption: 'cap', media_group_id: 'g1' })?.type === 'photo')
+check('media: photo fields', (() => { const m = extractTelegramMedia({ photo: [{ file_id: 'p1', file_unique_id: 'u1', width: 10, height: 20, file_size: 3 }] }); return m.fileUniqueId === 'u1' && m.width === 10 && m.height === 20 && m.fileSize === 3 && m.mimeType === 'image/jpeg' && m.caption === '' }))
+check('media: video', (() => { const m = extractTelegramMedia({ video: { file_id: 'v1', file_unique_id: 'uv', mime_type: 'video/mp4', file_name: 'v.mp4', file_size: 5, width: 320, height: 240, duration: 7 } }); return m?.type === 'video' && m.fileId === 'v1' && m.mimeType === 'video/mp4' && m.fileName === 'v.mp4' && m.width === 320 && m.height === 240 && m.duration === 7 }))
+check('media: animation', (() => { const m = extractTelegramMedia({ animation: { file_id: 'a1', file_unique_id: 'ua', mime_type: 'image/gif', file_name: 'a.gif', file_size: 9, width: 100, height: 100, duration: 2 } }); return m?.type === 'animation' && m.fileId === 'a1' && m.mimeType === 'image/gif' }))
+check('media: document', (() => { const m = extractTelegramMedia({ document: { file_id: 'd1', file_unique_id: 'ud', mime_type: 'application/pdf', file_name: 'd.pdf', file_size: 11 } }); return m?.type === 'document' && m.fileId === 'd1' && m.fileName === 'd.pdf' && m.fileSize === 11 }))
+check('media: audio document', (() => { const m = extractTelegramMedia({ document: { file_id: 'ad1', mime_type: 'audio/mpeg', file_name: 'song.mp3', file_size: 12, duration: 3 } }); return m?.type === 'audio' && m.fileId === 'ad1' && m.duration === 3 }))
+check('media: audio', (() => { const m = extractTelegramMedia({ audio: { file_id: 'au1', file_unique_id: 'uau', mime_type: 'audio/mpeg', file_name: 'a.mp3', file_size: 13, duration: 4 } }); return m?.type === 'audio' && m.fileId === 'au1' && m.duration === 4 }))
+check('media: voice', (() => { const m = extractTelegramMedia({ voice: { file_id: 'vo1', file_unique_id: 'uvo', mime_type: 'audio/ogg', file_size: 14, duration: 5 } }); return m?.type === 'voice' && m.fileId === 'vo1' && m.duration === 5 }))
+check('media: video_note', (() => { const m = extractTelegramMedia({ video_note: { file_id: 'vn1', file_unique_id: 'uvn', mime_type: 'video/mp4', file_size: 15, length: 240, duration: 6 } }); return m?.type === 'video_note' && m.fileId === 'vn1' && m.width === 240 && m.height === 240 && m.duration === 6 }))
+check('media: sticker', (() => { const m = extractTelegramMedia({ sticker: { file_id: 's1', file_unique_id: 'us', width: 512, height: 512, file_size: 16, is_animated: false } }); return m?.type === 'sticker' && m.fileId === 's1' && m.width === 512 && m.height === 512 }))
+check('media: no media', extractTelegramMedia({ text: 'hello' }) === null)
+check('media: null input', extractTelegramMedia(null) === null)
+check('media: incomplete photo', extractTelegramMedia({ photo: [{ width: 10 }] }) === null)
 
 console.log(`\nИтого: ${passed} прошло, ${failed} упало`)
 process.exit(failed ? 1 : 0)

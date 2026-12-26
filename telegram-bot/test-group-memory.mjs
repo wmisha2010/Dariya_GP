@@ -34,6 +34,7 @@ const {
   saveGroupMemoryCursorExport: saveGroupMemoryCursor,
   recordBotDialogReplyExport: recordBotDialogReply,
   recordDialogMessageExport: recordDialogMessage,
+  recordGroupMediaMessageExport: recordGroupMediaMessage,
   loadGroupHistoryAsHistoryExport: loadGroupHistoryAsHistory,
   handleMessage,
 } = mod
@@ -42,11 +43,18 @@ function fakeGroupDb() {
   const groupMemories = []
   const cursors = new Map()
   const groupDialogHistory = []
+  const groupMediaHistory = []
   return {
     groupMemories,
     cursors,
     groupDialogHistory,
+    groupMediaHistory,
     async exec() { return {} },
+    async batch(stmts) {
+      const out = []
+      for (const st of stmts || []) out.push(await st.run())
+      return out
+    },
     prepare(sql) {
       const q = String(sql)
       return {
@@ -90,6 +98,43 @@ function fakeGroupDb() {
                   text: String(text || '').trim().slice(0, 500),
                   t: Number(t) || Date.now(),
                   replyToMsgId: safeReplyTo,
+                })
+                return { success: true, meta: { changes: 1 } }
+              }
+              if (/INSERT INTO GroupMediaHistory/i.test(q)) {
+                let chatId, threadId, msgId, updateId, who, userId, t, mediaType, fileId, fileUniqueId, mimeType, fileName, fileSize, width, height, duration, caption, mediaGroupId
+                // args order matches recordGroupMediaMessage
+                [chatId, threadId, msgId, updateId, who, userId, t, mediaType, fileId, fileUniqueId, mimeType, fileName, fileSize, width, height, duration, caption, mediaGroupId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
+                const safeUpdateId = updateId != null && Number.isFinite(Number(updateId)) ? Number(updateId) : null
+                if (safeMsgId != null) {
+                  const dup = groupMediaHistory.some((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && Number(m.msgId) === safeMsgId)
+                  if (dup) return { success: true, meta: { changes: 0 } }
+                } else if (safeUpdateId != null) {
+                  const dup = groupMediaHistory.some((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && m.msgId == null && Number(m.update_id) === safeUpdateId)
+                  if (dup) return { success: true, meta: { changes: 0 } }
+                }
+                groupMediaHistory.push({
+                  id: groupMediaHistory.length + 1,
+                  chatId: String(chatId),
+                  threadId: threadIdStr,
+                  msgId: safeMsgId,
+                  update_id: safeUpdateId,
+                  who: String(who || ''),
+                  userId: userId != null ? String(userId) : null,
+                  t: Number(t) || Date.now(),
+                  mediaType: String(mediaType || ''),
+                  fileId: String(fileId || ''),
+                  fileUniqueId: fileUniqueId != null ? String(fileUniqueId) : null,
+                  mimeType: mimeType != null ? String(mimeType) : null,
+                  fileName: fileName != null ? String(fileName) : null,
+                  fileSize: fileSize != null ? Number(fileSize) : null,
+                  width: width != null ? Number(width) : null,
+                  height: height != null ? Number(height) : null,
+                  duration: duration != null ? Number(duration) : null,
+                  caption: caption != null ? String(caption) : null,
+                  mediaGroupId: mediaGroupId != null ? String(mediaGroupId) : null,
                 })
                 return { success: true, meta: { changes: 1 } }
               }
@@ -386,6 +431,41 @@ console.log('\n── GroupMemory: пустой список ──')
   await recordDialogMessage(42, null, 402, 'Пользователь', 'Приложение Lift', 1000, null, e)
   const hist = await loadGroupHistoryAsHistory(42, null, e)
   check('порядок по t: старое первым', hist[0]?.content?.includes('Приложение Lift'))
+}
+
+console.log('\n── Media history: save/dedup/isolation ──')
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  const media = { type: 'photo', fileId: 'FILE1', fileUniqueId: 'UNIQ1', mimeType: 'image/jpeg', width: 100, height: 200, caption: 'кот' }
+  await recordGroupMediaMessage(42, 2, 501, 'Пользователь', 7, 1000, null, 9001, media, e)
+  check('media: запись создана', db.groupMediaHistory.length === 1)
+  check('media: тип photo', db.groupMediaHistory[0].mediaType === 'photo')
+  check('media: fileId сохранён', db.groupMediaHistory[0].fileId === 'FILE1')
+  check('media: подпись сохранена', db.groupMediaHistory[0].caption === 'кот')
+  check('media: thread_id изолирован', db.groupMediaHistory[0].threadId === '2')
+  // повторная доставка по msgId
+  await recordGroupMediaMessage(42, 2, 501, 'Пользователь', 7, 1000, null, 9002, media, e)
+  check('media: дубль по msgId не создаётся', db.groupMediaHistory.length === 1)
+  // повторная доставка по update_id
+  await recordGroupMediaMessage(42, 2, null, 'Пользователь', 7, 1001, null, 9003, media, e)
+  await recordGroupMediaMessage(42, 2, null, 'Пользователь', 7, 1001, null, 9003, media, e)
+  check('media: дубль по update_id не создаётся', db.groupMediaHistory.length === 2)
+  // изоляция чатов и тем
+  await recordGroupMediaMessage(7, 5, 701, 'Другой', 9, 1002, null, 9004, { type: 'video', fileId: 'V1' }, e)
+  check('media: второй чат сохранён', db.groupMediaHistory.length === 3)
+  const chat42 = db.groupMediaHistory.filter((m) => m.chatId === '42')
+  const chat7 = db.groupMediaHistory.filter((m) => m.chatId === '7')
+  check('media: изоляция чатов', chat42.length === 2 && chat7.length === 1)
+}
+console.log('\n── Media history: empty text dialog ──')
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  await recordDialogMessage(42, null, 601, 'Пользователь', '', 1000, null, e, 9010, '[прислано изображение]')
+  check('dialog: медиа без подписи сохраняется с маркером', db.groupDialogHistory.length === 1 && db.groupDialogHistory[0].text === '[прислано изображение]')
+  await recordDialogMessage(42, null, 602, 'Пользователь', '', 1001, null, e, 9011, '')
+  check('dialog: пустое сообщение без маркера не сохраняется', db.groupDialogHistory.length === 1)
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' провалов'}`)

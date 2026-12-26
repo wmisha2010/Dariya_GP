@@ -3572,6 +3572,11 @@ function makeFloodDb(rows) {
   }))
   const db = {
     async exec() { return {} },
+    async batch(stmts) {
+      const out = []
+      for (const st of stmts || []) out.push(await st.run())
+      return out
+    },
     prepare(sql) {
       const q = String(sql)
       return {

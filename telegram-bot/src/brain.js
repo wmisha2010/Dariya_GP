@@ -2274,6 +2274,163 @@ export function attachmentMarker(typeOrMsg) {
 
 /** Вложение, которое надо показать модели: из текущего сообщения или,
  *  если его нет, из сообщения, на которое ответили. */
+export function extractTelegramMedia(msg) {
+  if (!msg || typeof msg !== 'object') return null
+  const caption = String(msg.caption || '').trim()
+  const mediaGroupId = msg.media_group_id ? String(msg.media_group_id) : null
+  const from = msg.from || {}
+  // photo
+  if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+    const best = msg.photo[msg.photo.length - 1]
+    if (best?.file_id) {
+      return {
+        type: 'photo',
+        marker: '[прислано изображение]',
+        fileId: String(best.file_id),
+        fileUniqueId: String(best.file_unique_id || best.file_id),
+        mimeType: 'image/jpeg',
+        fileName: '',
+        fileSize: Number(best.file_size) || null,
+        width: Number(best.width) || null,
+        height: Number(best.height) || null,
+        duration: null,
+        caption,
+        mediaGroupId,
+      }
+    }
+  }
+  // video
+  if (msg.video?.file_id) {
+    const v = msg.video
+    return {
+      type: 'video',
+      marker: '[прислано видео]',
+      fileId: String(v.file_id),
+      fileUniqueId: String(v.file_unique_id || v.file_id),
+      mimeType: String(v.mime_type || ''),
+      fileName: String(v.file_name || ''),
+      fileSize: Number(v.file_size) || null,
+      width: Number(v.width) || null,
+      height: Number(v.height) || null,
+      duration: Number(v.duration) || null,
+      caption,
+      mediaGroupId,
+    }
+  }
+  // animation (GIF)
+  if (msg.animation?.file_id) {
+    const a = msg.animation
+    return {
+      type: 'animation',
+      marker: '[прислана GIF-анимация]',
+      fileId: String(a.file_id),
+      fileUniqueId: String(a.file_unique_id || a.file_id),
+      mimeType: String(a.mime_type || ''),
+      fileName: String(a.file_name || ''),
+      fileSize: Number(a.file_size) || null,
+      width: Number(a.width) || null,
+      height: Number(a.height) || null,
+      duration: Number(a.duration) || null,
+      caption,
+      mediaGroupId,
+    }
+  }
+  // document (including audio document handled below)
+  if (msg.document?.file_id) {
+    const d = msg.document
+    const mime = String(d.mime_type || '').toLowerCase()
+    const name = String(d.file_name || '')
+    const isAudio = /^audio\//.test(mime) || /\.(mp3|ogg|wav|flac|m4a|aac|opus)$/i.test(name)
+    return {
+      type: isAudio ? 'audio' : 'document',
+      marker: isAudio ? '[прислано аудио]' : '[прислан документ]',
+      fileId: String(d.file_id),
+      fileUniqueId: String(d.file_unique_id || d.file_id),
+      mimeType: String(d.mime_type || ''),
+      fileName: name,
+      fileSize: Number(d.file_size) || null,
+      width: null,
+      height: null,
+      duration: Number(d.duration) || null,
+      caption,
+      mediaGroupId,
+    }
+  }
+  // audio
+  if (msg.audio?.file_id) {
+    const a = msg.audio
+    return {
+      type: 'audio',
+      marker: '[прислано аудио]',
+      fileId: String(a.file_id),
+      fileUniqueId: String(a.file_unique_id || a.file_id),
+      mimeType: String(a.mime_type || ''),
+      fileName: String(a.file_name || ''),
+      fileSize: Number(a.file_size) || null,
+      width: null,
+      height: null,
+      duration: Number(a.duration) || null,
+      caption,
+      mediaGroupId,
+    }
+  }
+  // voice
+  if (msg.voice?.file_id) {
+    const v = msg.voice
+    return {
+      type: 'voice',
+      marker: '[прислано голосовое]',
+      fileId: String(v.file_id),
+      fileUniqueId: String(v.file_unique_id || v.file_id),
+      mimeType: String(v.mime_type || ''),
+      fileName: '',
+      fileSize: Number(v.file_size) || null,
+      width: null,
+      height: null,
+      duration: Number(v.duration) || null,
+      caption,
+      mediaGroupId,
+    }
+  }
+  // video_note
+  if (msg.video_note?.file_id) {
+    const v = msg.video_note
+    return {
+      type: 'video_note',
+      marker: '[прислано видеосообщение]',
+      fileId: String(v.file_id),
+      fileUniqueId: String(v.file_unique_id || v.file_id),
+      mimeType: String(v.mime_type || 'video/mp4'),
+      fileName: '',
+      fileSize: Number(v.file_size) || null,
+      width: Number(v.length) || null,
+      height: Number(v.length) || null,
+      duration: Number(v.duration) || null,
+      caption,
+      mediaGroupId,
+    }
+  }
+  // sticker
+  if (msg.sticker?.file_id) {
+    const s = msg.sticker
+    return {
+      type: 'sticker',
+      marker: '[прислан стикер]',
+      fileId: String(s.file_id),
+      fileUniqueId: String(s.file_unique_id || s.file_id),
+      mimeType: String(s.mime_type || (s.is_video ? 'video/webm' : s.is_animated ? 'application/x-tgsticker' : 'image/webp')),
+      fileName: '',
+      fileSize: Number(s.file_size) || null,
+      width: Number(s.width) || null,
+      height: Number(s.height) || null,
+      duration: null,
+      caption: String(s.emoji || '').trim(),
+      mediaGroupId,
+    }
+  }
+  return null
+}
+
 export function incomingMediaForVision(msg) {
   if (Array.isArray(msg?.photo) && msg.photo.length > 0) {
     return { type: 'photo', photo: msg.photo, marker: attachmentMarker('photo'), fromReply: false }
