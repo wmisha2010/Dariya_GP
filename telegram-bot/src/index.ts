@@ -273,8 +273,9 @@ CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId"
 CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_t_idx" ON "GroupChatterBuffer"("chatId","t");
-CREATE TABLE IF NOT EXISTS "GroupDialogHistory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL, "replyToMsgId" INTEGER, "createdAt" TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS "GroupDialogHistory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "update_id" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL, "replyToMsgId" INTEGER, "createdAt" TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_msgId_key" ON "GroupDialogHistory"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_updateId_key" ON "GroupDialogHistory"("chatId","thread_id","update_id") WHERE "msgId" IS NULL AND "update_id" IS NOT NULL;
 CREATE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_t_idx" ON "GroupDialogHistory"("chatId","thread_id","t");
 CREATE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_idx" ON "GroupDialogHistory"("chatId");
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_threadId_msgId_key" ON "GroupChatterBuffer"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
@@ -305,6 +306,11 @@ async function migrateSchema(db: any): Promise<void> {
     'ALTER TABLE GroupCorrection ADD COLUMN sourceMessageId INTEGER',
     'ALTER TABLE GroupChatterBuffer ADD COLUMN thread_id TEXT NOT NULL DEFAULT \'\'',
     'ALTER TABLE GroupMemory ADD COLUMN thread_id TEXT NOT NULL DEFAULT \'\'',
+    'ALTER TABLE GroupDialogHistory ADD COLUMN update_id INTEGER',
+    'ALTER TABLE ProcessedUpdate ADD COLUMN status TEXT NOT NULL DEFAULT \'processing\'',
+    'ALTER TABLE ProcessedUpdate ADD COLUMN started_at INTEGER',
+    'ALTER TABLE ProcessedUpdate ADD COLUMN finished_at INTEGER',
+    'ALTER TABLE ProcessedUpdate ADD COLUMN counter_incremented INTEGER NOT NULL DEFAULT 0',
     "ALTER TABLE music_tracks ADD COLUMN shared_by_user_id TEXT NOT NULL DEFAULT ''",
   ]) {
     try { await db.exec(sql) } catch (e: any) {
@@ -324,6 +330,7 @@ async function migrateSchema(db: any): Promise<void> {
   try { await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS GroupChatterBuffer_chatId_threadId_msgId_key ON GroupChatterBuffer("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL') } catch { /* ignore */ }
   try { await db.exec('CREATE INDEX IF NOT EXISTS GroupChatterBuffer_chatId_threadId_t_idx ON GroupChatterBuffer("chatId","thread_id","t")') } catch { /* ignore */ }
   try { await db.exec('CREATE INDEX IF NOT EXISTS GroupMemory_chatId_threadId_id_idx ON GroupMemory("chatId","thread_id","id")') } catch { /* ignore */ }
+  try { await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS GroupDialogHistory_chatId_threadId_updateId_key ON GroupDialogHistory("chatId","thread_id","update_id") WHERE "msgId" IS NULL AND "update_id" IS NOT NULL') } catch { /* ignore */ }
   // Legacy rows keep thread_id = '' (already default).
 }
 
@@ -1196,6 +1203,290 @@ async function buildGroupHistoryContext(chatId: number, threadId: string | numbe
   return lines.join('\n')
 }
 
+/** Определить основную группу, доступную владельцу (bot_settings main_chat_id → env MUSIC_CHAT_ID → дефолт). */
+async function getPrimaryGroupChatId(db: any, env: Env): Promise<string> {
+  if (db) {
+    try {
+      const saved = await getBotSetting(db, 'main_chat_id')
+      if (saved) return String(saved)
+    } catch { /* ignore */ }
+  }
+  return String(env?.MUSIC_CHAT_ID || DEFAULT_MUSIC_CHAT_ID)
+}
+
+/** Загрузить историю группового диалога основной группы (все thread_id) с пометками темы.
+ *  Интеллектуальная выборка: сохраняет начало, развитие, завершение, цепочки ответов
+ *  и реплики, связанные с вопросом. Хронология сохраняется. */
+async function buildOwnerGroupHistoryContext(chatIdStr: string, env: Env, question?: string): Promise<string> {
+  const db = await ensureSchema(env)
+  if (!db) {
+    return '[Истории группового разговора пока нет. Скажи честно, что ничего не помнишь, не придумывай реплики, имена, события.]'
+  }
+  let total = 0
+  try {
+    const cres = await db.prepare('SELECT COUNT(*) AS c FROM GroupDialogHistory WHERE chatId = ?').bind(String(chatIdStr)).all()
+    total = Number((cres?.results || [])[0]?.c || 0)
+  } catch (e) { console.error('buildOwnerGroupHistoryContext count error', e) }
+  if (!total) {
+    return '[Истории группового разговора пока нет. Скажи честно, что ничего не помнишь, не придумывай реплики, имена, события.]'
+  }
+  const ORDER = 'ORDER BY t ASC, msgId IS NULL ASC, msgId ASC, id ASC'
+  const REVERSE_ORDER = 'ORDER BY t DESC, msgId IS NULL DESC, msgId DESC, id DESC'
+  const mapRow = (r: any) => ({ id: Number(r?.id), who: String(r?.who || ''), text: String(r?.text || ''), t: Number(r?.t) || 0, msgId: r?.msgId != null ? Number(r.msgId) : null, thread_id: String(r?.thread_id || '').trim(), replyToMsgId: r?.replyToMsgId != null ? Number(r.replyToMsgId) : null })
+  const seen = new Map<number, { row: any; priority: number }>()
+  const addRow = (r: any, priority: number) => {
+    const row = mapRow(r)
+    if (!row.id) return
+    const prev = seen.get(row.id)
+    if (!prev || priority < prev.priority) seen.set(row.id, { row, priority })
+  }
+  const topicNames = new Map<string, string>()
+  try {
+    const tres = await db.prepare('SELECT thread_id, name FROM forum_topics WHERE chat_id = ?').bind(String(chatIdStr)).all()
+    for (const tr of tres?.results || []) {
+      if (tr?.thread_id && tr?.name) topicNames.set(String(tr.thread_id), String(tr.name))
+    }
+  } catch { /* ignore */ }
+  const participantsSet = new Set<string>()
+  const threadsSet = new Set<string>()
+  try {
+    const dres = await db.prepare('SELECT DISTINCT 0 AS kind, who AS value FROM GroupDialogHistory WHERE chatId = ? UNION ALL SELECT DISTINCT 1 AS kind, thread_id AS value FROM GroupDialogHistory WHERE chatId = ?').bind(String(chatIdStr), String(chatIdStr)).all()
+    for (const r of dres?.results || []) {
+      const val = String(r?.value || '').trim()
+      if (!val) continue
+      if (Number(r?.kind) === 0) participantsSet.add(val)
+      else threadsSet.add(val)
+    }
+  } catch { /* ignore */ }
+  const participants = Array.from(participantsSet)
+  const threads = Array.from(threadsSet)
+  if (total <= 80) {
+    try {
+      const res = await db.prepare('SELECT id, who, text, t, msgId, thread_id, replyToMsgId FROM GroupDialogHistory WHERE chatId = ? ' + ORDER).bind(String(chatIdStr)).all()
+      for (const r of res?.results || []) addRow(r, 4)
+    } catch (e) { console.error('buildOwnerGroupHistoryContext load error', e) }
+  } else {
+    try {
+      const res = await db.prepare('SELECT id, who, text, t, msgId, thread_id, replyToMsgId FROM GroupDialogHistory WHERE chatId = ? ' + ORDER + ' LIMIT 15').bind(String(chatIdStr)).all()
+      for (const r of res?.results || []) addRow(r, 4)
+    } catch (e) { console.error('buildOwnerGroupHistoryContext head error', e) }
+    try {
+      const res = await db.prepare('SELECT id, who, text, t, msgId, thread_id, replyToMsgId FROM GroupDialogHistory WHERE chatId = ? ' + REVERSE_ORDER + ' LIMIT 40').bind(String(chatIdStr)).all()
+      for (const r of (res?.results || []).reverse()) addRow(r, 3)
+    } catch (e) { console.error('buildOwnerGroupHistoryContext tail error', e) }
+    try {
+      const res = await db.prepare('SELECT id, who, text, t, msgId, thread_id, replyToMsgId FROM GroupDialogHistory WHERE chatId = ? AND replyToMsgId IS NOT NULL ' + ORDER + ' LIMIT 50').bind(String(chatIdStr)).all()
+      for (const r of res?.results || []) addRow(r, 2)
+    } catch (e) { console.error('buildOwnerGroupHistoryContext reply error', e) }
+    const STOP = new Set(['что','как','где','когда','почему','зачем','сколько','какой','какая','какие','это','эта','этот','эти','наш','наша','наше','наши','вы','мы','он','она','они','был','была','было','были','ли','или','и','а','но','в','на','по','для','из','к','с','у','о','об','про','от','до','же','бы','не','ни','то','так','вот','там','тут','здесь','теперь','уже','ещё','еще','быть','этот','тот','этих','чего','кто'])
+    const q = String(question || '').toLowerCase()
+    const qWords = Array.from(new Set((q.match(/[a-zа-яё0-9]{3,}/gi) || []).map((w) => w.toLowerCase()).filter((w) => !STOP.has(w)))).slice(0, 6)
+    if (qWords.length) {
+      try {
+        const conditions = qWords.map(() => '(LOWER(who) LIKE ? OR LOWER(text) LIKE ?)').join(' OR ')
+        const params: any[] = [String(chatIdStr)]
+        for (const w of qWords) {
+          const like = '%' + w + '%'
+          params.push(like, like)
+        }
+        const res = await db.prepare('SELECT id, who, text, t, msgId, thread_id, replyToMsgId FROM GroupDialogHistory WHERE chatId = ? AND (' + conditions + ') ' + ORDER + ' LIMIT 20').bind(...params).all()
+        for (const r of res?.results || []) addRow(r, 1)
+      } catch (e) { console.error('buildOwnerGroupHistoryContext keyword error', e) }
+    }
+    const midCount = 10
+    for (let k = 1; k <= midCount; k++) {
+      const offset = Math.floor((total * k) / (midCount + 1))
+      if (offset <= 0 || offset >= total) continue
+      try {
+        const res = await db.prepare('SELECT id, who, text, t, msgId, thread_id, replyToMsgId FROM GroupDialogHistory WHERE chatId = ? ' + ORDER + ' LIMIT 1 OFFSET ?').bind(String(chatIdStr), offset).all()
+        for (const r of res?.results || []) addRow(r, 5)
+      } catch (e) { console.error('buildOwnerGroupHistoryContext middle error', e) }
+    }
+  }
+  const chosen = Array.from(seen.values()).sort((a, b) => a.row.t - b.row.t || ((a.row.msgId == null) ? 1 : 0) - ((b.row.msgId == null) ? 1 : 0) || (a.row.msgId || 0) - (b.row.msgId || 0) || a.row.id - b.row.id)
+  const firstT = chosen.length ? chosen[0].row.t : 0
+  const lastT = chosen.length ? chosen[chosen.length - 1].row.t : 0
+  const header = '[Обзор разговора: участники: ' + (participants.join(', ') || '—') + '; темы: ' + (threads.join(', ') || 'общая') + '; период: ' + (firstT ? new Date(firstT).toLocaleDateString('ru-RU') : '') + '–' + (lastT ? new Date(lastT).toLocaleDateString('ru-RU') : '') + '; всего реплик: ' + total + ']'
+  const buildLine = (item: any) => {
+    const r = item.row
+    const tid = r.thread_id
+    const topicName = tid ? (topicNames.get(tid) || tid) : ''
+    const topicLabel = tid ? '[тема: ' + topicName + ']' : '[общая]'
+    const when = r.t ? new Date(Number(r.t)).toLocaleString('ru-RU') : ''
+    const replyInfo = r.replyToMsgId != null ? ' (ответ на #' + r.replyToMsgId + ')' : ''
+    return topicLabel + ' ' + String(r.who || '') + (when ? ' (' + when + ')' : '') + replyInfo + ': ' + String(r.text || '')
+  }
+  const protectedIds = new Set<number>()
+  for (const { row, priority } of seen.values()) {
+    if (priority <= 2) protectedIds.add(row.id)
+  }
+  const sortedIds = chosen.map((c) => c.row.id)
+  for (let i = 0; i < Math.min(5, sortedIds.length); i++) protectedIds.add(sortedIds[i])
+  for (let i = Math.max(0, sortedIds.length - 20); i < sortedIds.length; i++) protectedIds.add(sortedIds[i])
+  const MAX_CTX = 8000
+  let chosenItems = [...chosen]
+  while (chosenItems.length > 0) {
+    const curLen = header.length + 2 + chosenItems.map((c) => buildLine(c).length + 1).reduce((a, b) => a + b, 0)
+    if (curLen <= MAX_CTX) break
+    let removeIndex = -1
+    let worstP = -1
+    for (let i = 0; i < chosenItems.length; i++) {
+      const id = chosenItems[i].row.id
+      if (protectedIds.has(id)) continue
+      const p = chosenItems[i].priority
+      if (p > worstP) { worstP = p; removeIndex = i }
+    }
+    if (removeIndex === -1) break
+    chosenItems.splice(removeIndex, 1)
+  }
+  const lines: string[] = []
+  lines.push('[Групповой разговор (основная группа; thread_id — тема, "" — общая/старая запись):]')
+  if (total > 20) lines.push(header)
+  for (const item of chosenItems) lines.push(buildLine(item))
+  if (db) {
+    try {
+      const res = await db.prepare('SELECT authorLabel, content, category, createdAt, thread_id FROM GroupMemory WHERE chatId = ? ORDER BY id DESC LIMIT 50').bind(String(chatIdStr)).all()
+      const mems = (res?.results || []).slice().reverse()
+      if (mems.length) {
+        lines.push('[Важные факты/события из памяти группы (дополнительно):]')
+        for (const m of mems) {
+          const tid = String(m?.thread_id || '').trim()
+          const topicLabel = tid ? '[тема ' + tid + ']' : ''
+          const when = m?.createdAt ? new Date(m.createdAt).toLocaleDateString('ru-RU') : ''
+          lines.push((topicLabel + ' ' + (m?.authorLabel ? m.authorLabel + ': ' : '') + (m?.content || '') + (m?.category ? ' [' + m.category + ']' : '') + (when ? ' (' + when + ')' : '')).trim())
+        }
+      }
+    } catch (e) { console.error('buildOwnerGroupHistoryContext mem error', e) }
+  }
+  let context = lines.join('\n')
+  if (context.length > MAX_CTX) {
+    const cut = context.length - MAX_CTX
+    const idx = context.indexOf('\n', cut)
+    context = '[...часть разговора обрезана, показаны реплики по приоритету...]\n' + (idx > 0 ? context.slice(idx + 1) : context.slice(cut))
+  }
+  context += '\nОтвечай только на основе этих данных. Связывай реплики разных участников, учитывай собственные предыдущие ответы, различай факты, предположения и шутки. Не придумывай сообщения, авторов и события. Если данных недостаточно — честно скажи, что не помнишь.'
+  return context
+}
+
+const OWNER_HISTORY_CONTEXT_TTL_MS = 30 * 60 * 1000
+const OWNER_HISTORY_CONTEXT_SOURCE = 'owner_group_history_context'
+
+function isOwnerHistoryClarification(text: string): boolean {
+  const t = String(text || '').trim()
+  if (!t) return false
+  if (t.length > 120) return false
+  // Короткие продолжения / уточнения предыдущего ответа.
+  if (/^(а(\s|$)|и(\s|$)|а\s+что|а\s+ещ[её]|а\s+почему|а\s+кто|а\s+как|а\s+когда|а\s+чем|а\s+где|чем|кто|как|где|когда|почему|подробнее|ещ[её])/i.test(t)) return true
+  // Вопросы, явно отсылающие к предыдущему ответу.
+  if (/\b(ещ[её]|тоже|ещё\s+что|а\s+ещё|и\s+чем|и\s+кто)\b/i.test(t) && t.length <= 80) return true
+  // Семантические уточнения по предыдущему разговору (только при наличии свежего контекста).
+  if (/что\s+(осталось\s+нереш[её]нным|так\s+и\s+не\s+решили|ещ[её]\s+обсуждали)/i.test(t)) return true
+  if (/кто\s+(был\s+против|возражал|не\s+согласился)/i.test(t)) return true
+  if (/какие\s+(были\s+возражения|вопросы\s+остались)/i.test(t)) return true
+  if (/чем\s+(вс[ёе]\s+)?закончилось/i.test(t)) return true
+  return false
+}
+
+interface OwnerHistoryContext {
+  question: string
+  answer: string
+  topic: string
+  updatedAt: number
+}
+
+async function loadOwnerHistoryContext(ownerChatId: number, userId: number, env: Env): Promise<OwnerHistoryContext | null> {
+  const db = await ensureSchema(env)
+  if (!db) return null
+  try {
+    const res = await db.prepare('SELECT content FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = ? ORDER BY id DESC LIMIT 1').bind(String(ownerChatId), String(userId), OWNER_HISTORY_CONTEXT_SOURCE).all()
+    const row = (res?.results || [])[0]
+    if (!row?.content) return null
+    const parsed = JSON.parse(String(row.content))
+    if (!parsed || typeof parsed !== 'object') return null
+    const ctx: OwnerHistoryContext = {
+      question: String(parsed.question || ''),
+      answer: String(parsed.answer || ''),
+      topic: String(parsed.topic || ''),
+      updatedAt: Number(parsed.updatedAt) || 0,
+    }
+    if (!ctx.question || !ctx.updatedAt) return null
+    if (Date.now() - ctx.updatedAt > OWNER_HISTORY_CONTEXT_TTL_MS) return null
+    return ctx
+  } catch (e) {
+    console.error('loadOwnerHistoryContext error', e)
+    return null
+  }
+}
+
+async function saveOwnerHistoryContext(ownerChatId: number, userId: number, question: string, answer: string, topic: string, env: Env): Promise<void> {
+  const db = await ensureSchema(env)
+  if (!db) return
+  try {
+    await db.prepare('DELETE FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = ?').bind(String(ownerChatId), String(userId), OWNER_HISTORY_CONTEXT_SOURCE).run()
+    const payload: OwnerHistoryContext = { question: String(question || '').trim(), answer: String(answer || '').trim(), topic: String(topic || '').trim(), updatedAt: Date.now() }
+    await db.prepare('INSERT INTO ChatMemory (chatId, userId, content, source, createdAt) VALUES (?, ?, ?, ?, ?)').bind(String(ownerChatId), String(userId), JSON.stringify(payload), OWNER_HISTORY_CONTEXT_SOURCE, new Date().toISOString()).run()
+  } catch (e) {
+    console.error('saveOwnerHistoryContext error', e)
+  }
+}
+
+/** Ответ владельцу в личке на вопрос о групповой истории. */
+async function answerOwnerGroupHistory(chatId: number, userId: number, command: string, env: Env): Promise<string> {
+  const db = await ensureSchema(env)
+  const primaryChatId = await getPrimaryGroupChatId(db, env)
+  const contextBlock = await buildOwnerGroupHistoryContext(primaryChatId, env, command)
+  const prevContext = await loadOwnerHistoryContext(chatId, userId, env)
+  const clarification = isOwnerHistoryClarification(command)
+  const usePrev = clarification && !!prevContext
+  let history: Array<{ role: 'user' | 'assistant'; content: string }> = [{ role: 'user', content: command }]
+  if (usePrev && prevContext) {
+    history = [
+      { role: 'user', content: prevContext.question },
+      { role: 'assistant', content: prevContext.answer },
+      { role: 'user', content: command },
+    ]
+  }
+  let reply: any = ''
+  try {
+    reply = await askLLM(history, {
+      coarenaKey: env.COARENA_API_KEY || '',
+      coarenaModel: env.COARENA_MODEL || '',
+      openrouterKey: env.OPENROUTER_API_KEY || '',
+      seekKey: env.SEEK_API_KEY || '',
+      seekBaseUrl: env.SEEK_BASE_URL || '',
+      seekModel: env.SEEK_MODEL || '',
+      megaseekKey: env.MEGASEEK_API_KEY || '',
+      megaseekBaseUrl: env.MEGASEEK_BASE_URL || '',
+      megaseekModel: env.MEGASEEK_MODEL || '',
+      tokenharborKey: env.TOKENHARBOR_API_KEY || '',
+      tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
+      tokenharborModel: env.TOKENHARBOR_MODEL || '',
+      dlKey: env.DL_API_KEY || '',
+      dlBaseUrl: env.DL_BASE_URL || '',
+      dlModel: env.DL_MODEL || '',
+      openrouterModel: env.OPENROUTER_MODEL || '',
+      geminiKey: env.GEMINI_API_KEY || '',
+      geminiBaseUrl: env.GEMINI_BASE_URL || '',
+      aiBinding: env.AI,
+      geminiModel: env.GEMINI_MODEL || '',
+      tz: env.TIMEZONE || 'Europe/Moscow',
+      groupHistoryContext: contextBlock,
+      memory: [],
+      groupMemory: [],
+      budgetMs: 25000,
+    })
+  } catch (e) {
+    console.error('answerOwnerGroupHistory error', e)
+  }
+  const replyText = String(reply || '').trim()
+  // Сохраняем компактный контекст для будущих уточнений.
+  const topic = (usePrev && prevContext) ? (prevContext.topic || command) : command
+  if (replyText) {
+    try { await saveOwnerHistoryContext(chatId, userId, command, replyText, topic, env) } catch (e) { console.error('saveOwnerHistoryContext error', e) }
+  }
+  return replyText
+}
+
 /** Записать сообщение в общую историю группового диалога (независимо от GroupChatter). */
 async function recordDialogMessage(
   chatId: number,
@@ -1206,6 +1497,7 @@ async function recordDialogMessage(
   t: number,
   replyToMsgId: number | null | undefined,
   env: Env,
+  updateId?: number | null,
 ): Promise<void> {
   const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const replyText = String(text || '').trim().slice(0, 500)
@@ -1214,9 +1506,42 @@ async function recordDialogMessage(
   if (!db) return
   const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
   const safeReplyTo = replyToMsgId != null && Number.isFinite(Number(replyToMsgId)) ? Number(replyToMsgId) : null
+  const safeUpdateId = updateId != null && Number.isFinite(Number(updateId)) ? Number(updateId) : null
+  // Записи с Telegram message_id защищены уникальным индексом (ON CONFLICT DO NOTHING).
+  if (safeMsgId != null) {
+    try {
+      await db.prepare('INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING')
+        .bind(String(chatId), threadIdStr, safeMsgId, safeUpdateId, who, replyText, t, safeReplyTo).run()
+    } catch (e) { console.error('recordDialogMessage error', e) }
+    return
+  }
+  // Записи без message_id, но с update_id (входящий webhook): защита через частичный уникальный индекс.
+  if (safeUpdateId != null) {
+    try {
+      await db.prepare('INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, update_id) WHERE msgId IS NULL AND update_id IS NOT NULL DO NOTHING')
+        .bind(String(chatId), threadIdStr, null, safeUpdateId, who, replyText, t, safeReplyTo).run()
+    } catch (e) { console.error('recordDialogMessage error', e) }
+    return
+  }
+  // Записи без message_id и без update_id (в основном ответы Дарии при voice/photo fallback):
+  // дедуплицируем по содержимому только для Дарии и только в узком окне 10 сек.
+  if (who === 'Дария') {
+    try {
+      await db.prepare(`INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId)
+        SELECT ?,?,?,?,?,?,?,?
+        WHERE NOT EXISTS (
+          SELECT 1 FROM GroupDialogHistory
+          WHERE chatId = ? AND thread_id = ? AND who = ? AND text = ? AND t >= ?
+        )`)
+        .bind(String(chatId), threadIdStr, null, null, who, replyText, t, safeReplyTo,
+              String(chatId), threadIdStr, who, replyText, Date.now() - 10000).run()
+    } catch (e) { console.error('recordDialogMessage error', e) }
+    return
+  }
+  // Прочие записи без message_id и update_id — сохраняем всегда.
   try {
-    await db.prepare('INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING')
-      .bind(String(chatId), threadIdStr, safeMsgId, who, replyText, t, safeReplyTo).run()
+    await db.prepare('INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?)')
+      .bind(String(chatId), threadIdStr, null, null, who, replyText, t, safeReplyTo).run()
   } catch (e) { console.error('recordDialogMessage error', e) }
 }
 
@@ -1227,9 +1552,11 @@ async function recordBotDialogReply(
   text: string,
   replyMsgId: number | null | undefined,
   env: Env,
+  replyToMsgId?: number | null,
 ): Promise<void> {
   const safeReplyMsgId = replyMsgId && Number(replyMsgId) > 0 ? Number(replyMsgId) : null
-  await recordDialogMessage(chatId, threadId, safeReplyMsgId, 'Дария', text, Date.now(), null, env)
+  const safeReplyToMsgId = replyToMsgId && Number(replyToMsgId) > 0 ? Number(replyToMsgId) : null
+  await recordDialogMessage(chatId, threadId, safeReplyMsgId, 'Дария', text, Date.now(), safeReplyToMsgId, env)
 }
 
 /** Загрузить историю группового диалога как массив сообщений для модели. */
@@ -1239,8 +1566,8 @@ async function loadGroupHistoryAsHistory(chatId: number, threadId: string | numb
   let buf: Array<{ who: string; text: string; t: number; id: number }> = []
   if (db) {
     try {
-      const res = await db.prepare('SELECT id, who, text, t FROM GroupDialogHistory WHERE chatId = ? AND thread_id = ? ORDER BY t ASC, id ASC').bind(String(chatId), threadIdStr).all()
-      buf = (res?.results || []).map((r: any) => ({ who: String(r.who || ''), text: String(r.text || ''), t: Number(r.t), id: Number(r.id) }))
+      const res = await db.prepare('SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = ? ORDER BY t ASC, CASE WHEN msgId IS NULL THEN 1 ELSE 0 END ASC, msgId ASC, id ASC').bind(String(chatId), threadIdStr).all()
+      buf = (res?.results || []).map((r: any) => ({ who: String(r.who || ''), text: String(r.text || ''), t: Number(r.t), id: Number(r.id), msgId: r.msgId != null ? Number(r.msgId) : null }))
     } catch (e) { console.error('loadGroupHistoryAsHistory error', e) }
   }
   if (!buf.length) return []
@@ -3381,7 +3708,7 @@ async function sendDocument(token: string, chatId: number, b64: string, mime: st
  *  Сначала качаем сами (hotlink-защита и http→https не мешают) и проверяем,
  *  что это настоящий JPEG/PNG не больше лимита; не вышло — отдаём URL Telegram.
  *  Возвращает ok (фото ушло) и captionSent (подпись реально прикреплена). */
-async function sendPhotoUrl(token: string, chatId: number, url: string, caption: string, replyTo?: number): Promise<{ ok: boolean; captionSent: boolean }> {
+async function sendPhotoUrl(token: string, chatId: number, url: string, caption: string, replyTo?: number): Promise<{ ok: boolean; captionSent: boolean; messageId: number }> {
   const cap = photoCaptionHtml(caption)
   const base: Record<string, unknown> = { chat_id: chatId }
   if (cap) { base.caption = cap; base.parse_mode = 'HTML' }
@@ -3401,8 +3728,8 @@ async function sendPhotoUrl(token: string, chatId: number, url: string, caption:
           const form = new FormData()
           for (const [k, v] of Object.entries(base)) form.append(k, String(v))
           form.append('photo', new Blob([bytes], { type }), type === 'image/png' ? 'daria.png' : 'daria.jpg')
-          const sent: any = await (await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: 'POST', body: form })).json().catch(() => null)
-          if (sent?.ok) return { ok: true, captionSent: Boolean(cap) }
+                    const sent: any = await (await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: 'POST', body: form })).json().catch(() => null)
+          if (sent?.ok) return { ok: true, captionSent: Boolean(cap), messageId: Number(sent?.result?.message_id) || 0 }
         }
       }
     }
@@ -3410,20 +3737,25 @@ async function sendPhotoUrl(token: string, chatId: number, url: string, caption:
   // 2) URL напрямую: Telegram сам сходит за картинкой
   try {
     const sent: any = await tgCall(token, 'sendPhoto', { ...base, photo: url })
-    return { ok: sent?.ok === true, captionSent: Boolean(cap) }
+    return { ok: sent?.ok === true, captionSent: Boolean(cap), messageId: Number(sent?.result?.message_id) || 0 }
   } catch {
-    return { ok: false, captionSent: false }
+    return { ok: false, captionSent: false, messageId: 0 }
   }
 }
 
 /** Ответ с картинкой: короткий — подписью к фото, длинный — фото без подписи
  *  и полный текст следом. Любой отказ Telegram → false (шлём обычным текстом). */
-async function sendPhotoReply(token: string, chatId: number, text: string, url: string, replyTo?: number): Promise<boolean> {
+async function sendPhotoReply(token: string, chatId: number, text: string, url: string, replyTo?: number): Promise<{ ok: boolean; messageId: number }> {
   const sent = await sendPhotoUrl(token, chatId, url, text, replyTo)
-  if (!sent.ok) return false
+  if (!sent.ok) return { ok: false, messageId: 0 }
+  let messageId = sent.messageId
   // Длинный разбор не влез в подпись — фото ушло без неё, текст целиком следом
-  if (!sent.captionSent) await sendMessage(token, chatId, text, replyTo)
-  return true
+  if (!sent.captionSent) {
+    const r = await sendMessage(token, chatId, text, replyTo)
+    const m = Number((r as any)?.result?.message_id) || 0
+    if (m) messageId = m
+  }
+  return { ok: true, messageId }
 }
 
 /** Голосовое в Telegram (v0.3.35): sendVoice официально хочет OGG/Opus, mp3
@@ -3679,11 +4011,11 @@ export async function deleteGroupMemoryExport(chatId: number, id: number, env: E
 export async function clearGroupMemoriesExport(chatId: number, env: Env, threadId?: string | number | null): Promise<void> {
   return clearGroupMemories(chatId, env, threadId)
 }
-export async function recordBotDialogReplyExport(chatId: number, threadId: string | number | null | undefined, text: string, replyMsgId: number | null | undefined, env: Env): Promise<void> {
-  return recordBotDialogReply(chatId, threadId, text, replyMsgId, env)
+export async function recordBotDialogReplyExport(chatId: number, threadId: string | number | null | undefined, text: string, replyMsgId: number | null | undefined, env: Env, replyToMsgId?: number | null): Promise<void> {
+  return recordBotDialogReply(chatId, threadId, text, replyMsgId, env, replyToMsgId)
 }
-export async function recordDialogMessageExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, text: string, t: number, replyToMsgId: number | null | undefined, env: Env): Promise<void> {
-  return recordDialogMessage(chatId, threadId, msgId, who, text, t, replyToMsgId, env)
+export async function recordDialogMessageExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, text: string, t: number, replyToMsgId: number | null | undefined, env: Env, updateId?: number | null): Promise<void> {
+  return recordDialogMessage(chatId, threadId, msgId, who, text, t, replyToMsgId, env, updateId)
 }
 export async function loadGroupHistoryAsHistoryExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
   return loadGroupHistoryAsHistory(chatId, threadId, env)
@@ -3694,6 +4026,67 @@ export async function loadGroupMemoryCursorExport(chatId: number, threadId: stri
 export async function saveGroupMemoryCursorExport(chatId: number, threadId: string | number | null | undefined, oldCursor: number, newCursor: number, env: Env): Promise<boolean> {
   return saveGroupMemoryCursor(chatId, threadId, oldCursor, newCursor, env)
 }
+/** Триггер личного запроса владельца о групповой истории.
+ *  Включает явные вопросы (isGroupHistoryQuestion) и короткие уточнения,
+ *  чтобы работать после cold start без in-memory кэша. */
+async function isOwnerGroupHistoryTrigger(text: string, env?: Env): Promise<boolean> {
+  const t = String(text || '').trim()
+  if (!t) return false
+  if (isGroupHistoryQuestion(t)) return true
+  // Короткие уточнения / продолжения разговора о группе.
+  if (t.length <= 80 && /^(а(\s|$)|и(\s|$)|а\s+что|а\s+ещ[её]|а\s+до|подробнее|ещ[её]|что\s+ещ[её]|что\s+еще)/i.test(t)) return true
+  // Вопросы о согласии, возражениях и незавершённых вопросах в групповой истории.
+  if (/(кто\s+(был\s+)?(против|возражал|не\s+согласился)|кто\s+(поддержал|согласился)|все\s+согласились|согласились\s+с)/i.test(t)) return true
+  if (/(что\s+(осталось|так\s+и\s+не\s+решили)|какие\s+(вопросы\s+)?остались\s+открытыми|что\s+так\s+и\s+не\s+решили)/i.test(t)) return true
+  if (/(поддержал\s+(эту\s+)?идею|согласился\s+с\s+[A-Za-zА-ЯЁ])/i.test(t)) return true
+  // Любое упоминание группового разговора / участников
+  if (/(о\s*ч[её]м|обсуждали|говорили|говори|пропустил|закончил|отвечал|предложил|сказал|реплик|разговор|договорились|договарива|решили|начали|в\s*итоге|вчера|позавчера)/i.test(t)) return true
+  // Естественные вопросы: вопросительный знак + признак связи с групповой историей.
+  if (/\?/.test(t)) {
+    // История-существительные: прямой признак намерения обратиться к прошлому разговору.
+    if (/(разговор|чат|история|обсуждение|тема|реплика|сообщение|участник|групп)/i.test(t)) return true
+    // Если в истории группы есть слово из вопроса — вопрос, скорее всего, о ней.
+    if (env) {
+      try {
+        const db = await ensureSchema(env)
+        if (db) {
+          const primaryChatId = await getPrimaryGroupChatId(db, env)
+          const res = await db.prepare('SELECT who, text FROM GroupDialogHistory WHERE chatId = ?').bind(String(primaryChatId)).all()
+          const words = new Set<string>()
+          for (const r of res?.results || []) {
+            const src = `${r?.who || ''} ${r?.text || ''}`
+            for (const m of String(src).matchAll(/[A-Za-zА-ЯЁ][A-Za-zа-яё0-9]{2,}/g)) words.add(String(m[0]).toLowerCase())
+          }
+          for (const m of t.matchAll(/[A-Za-zА-ЯЁ][A-Za-zа-яё0-9]{2,}/g)) {
+            if (words.has(String(m[0]).toLowerCase())) return true
+          }
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  return false
+}
+
+export async function isOwnerGroupHistoryTriggerExport(text: string, env?: Env): Promise<boolean> {
+  return isOwnerGroupHistoryTrigger(text, env)
+}
+
+export function isOwnerHistoryClarificationExport(text: string): boolean {
+  return isOwnerHistoryClarification(text)
+}
+
+export async function loadOwnerHistoryContextExport(ownerChatId: number, userId: number, env: Env): Promise<any> {
+  return loadOwnerHistoryContext(ownerChatId, userId, env)
+}
+
+export async function buildOwnerGroupHistoryContextExport(chatIdStr: string, env: Env, question?: string): Promise<string> {
+  return buildOwnerGroupHistoryContext(chatIdStr, env, question)
+}
+
+export async function saveOwnerHistoryContextExport(ownerChatId: number, userId: number, question: string, answer: string, topic: string, env: Env): Promise<void> {
+  return saveOwnerHistoryContext(ownerChatId, userId, question, answer, topic, env)
+}
+
 export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, deps: MessageDeps = {}): Promise<void> {
   const isPrivate = msg.chat?.type === 'private'
   const isGroup = !isPrivate
@@ -3723,7 +4116,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Общая история группового диалога: записываем каждое входящее сообщение,
   // независимо от GroupChatter и адресованности боту.
   if (isGroup) {
-    await recordDialogMessage(chatId, threadId, msg?.message_id ?? null, authorLabel, text || msg?.caption || '', Date.now(), msg?.reply_to_message?.message_id ?? null, env)
+    // t = время отправки сообщения (Telegram date), чтобы порядок сохранялся
+    // даже при неупорядоченной доставке webhook'ов.
+    const msgTime = msg?.date ? Number(msg.date) * 1000 : Date.now()
+    await recordDialogMessage(chatId, threadId, msg?.message_id ?? null, authorLabel, text || msg?.caption || '', msgTime, msg?.reply_to_message?.message_id ?? null, env, deps?.updateId)
   }
   // Аудио без подписи тоже разбираем: в личке или по обращению (в группе иначе тишина).
   // Названия топиков кэшируем даже для сервисных сообщений без текста
@@ -3755,6 +4151,21 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Команды управления долговременной памятью группы
   // В группе — как раньше. В личке — только для владельца (OWNER_ID), показывает все чаты.
   const groupMemoryCmdAllowed = isGroup || isOwner
+  // Личный доступ владельца к истории группового диалога (только чтение).
+  const ownerGroupHistoryAt = (globalThis as any).__ownerGroupHistoryAt || ((globalThis as any).__ownerGroupHistoryAt = new Map())
+  if (isPrivate && !isOwner && isGroupHistoryQuestion(text)) {
+    await sendMessage(token, chatId, 'Эта функция доступна только владельцу бота.')
+    return
+  }
+  if (isPrivate && isOwner && (await isOwnerGroupHistoryTrigger(text, env))) {
+    ownerGroupHistoryAt.set(userId, Date.now())
+    const reply = await answerOwnerGroupHistory(chatId, userId, text, env)
+    const replyText = String(reply || '').trim() || 'Не смогла ответить.'
+    await sendMessage(token, chatId, replyText)
+    await appendMessage(chatId, userId, 'user', text, env)
+    await appendMessage(chatId, userId, 'assistant', replyText, env)
+    return
+  }
   // Отладка для владельца в личке
   if (isOwner && isPrivate && /^проверь\s+память$/i.test(lowerText)) {
     const db = await ensureSchema(env)
@@ -4378,6 +4789,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // env.AI), честный откат на текст, если синтез не удался. Голос вошёл — статус
   // «записывает голосовое» вместо «печатает».
   const wantsVoice = isVoice
+  let lastSentMessageId = 0
   const maybeVoiceReply = async (reply: string): Promise<boolean> => {
     if (!wantsVoice || !VOICE_MIRROR) return false
     // Слишком длинный ответ (история/рассказ) — голосом не озвучиваем,
@@ -4392,15 +4804,34 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       stopTyping()
       const r = await sendVoice(token, chatId, t.audioB64, t.mime || 'audio/mpeg', isPrivate ? undefined : msg.message_id)
       if (!r?.ok) return false
+      lastSentMessageId = 0
+      try { const j: any = await r.json(); lastSentMessageId = Number(j?.result?.message_id) || 0 } catch { /* ignore */ }
       // озвучили не всё (нарезка ~1200 симв по предложению) — хвост отправляем текстом
       const spokenEnd = (typeof t.saidOriginalEnd === 'number' && t.saidOriginalEnd > 0) ? t.saidOriginalEnd : (t.said ? t.said.length : 0)
       const rest = spokenEnd < reply.length ? reply.slice(spokenEnd).trim() : ''
-      if (rest) await sendMessageStopped(token, chatId, rest, isPrivate ? undefined : msg.message_id)
+      if (rest) {
+        const r2 = await sendMessageStopped(token, chatId, rest, isPrivate ? undefined : msg.message_id)
+        const m = Number((r2 as any)?.result?.message_id) || 0
+        if (m) lastSentMessageId = m
+      }
       return true
     } catch (e) {
       stopTyping()
       return false
     }
+  }
+
+  // Вспомогательная отправка текстового ответа Дарии с записью в GroupDialogHistory.
+  // Используется в ранних ветках обработки, чтобы ответы не выпадали из истории.
+  const sendTextAndRecord = async (replyText: string): Promise<void> => {
+    let sentId = 0
+    if (await maybeVoiceReply(replyText)) {
+      sentId = lastSentMessageId
+    } else {
+      const s = await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+      sentId = Number((s as any)?.result?.message_id) || 0
+    }
+    if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, sentId || null, env, msg?.message_id ?? null)
   }
 
   // Голое фото/GIF без подписи — дефолтный вопрос из чистого плана
@@ -4411,12 +4842,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   if (isVoice) {
     const audio = await tgFileB64(token, msg.voice.file_id, msg.voice.mime_type || 'audio/ogg')
     if (!audio) {
-      await sendMessageStopped(token, chatId, 'Не смогла скачать голосовое — Telegram не отдал файл 🙈 Попробуй ещё раз!', isPrivate ? undefined : msg.message_id)
+      const _v1 = await sendMessageStopped(token, chatId, 'Не смогла скачать голосовое — Telegram не отдал файл 🙈 Попробуй ещё раз!', isPrivate ? undefined : msg.message_id)
+      if (isGroup) await recordBotDialogReply(chatId, threadId, 'Не смогла скачать голосовое — Telegram не отдал файл 🙈 Попробуй ещё раз!', Number((_v1 as any)?.result?.message_id) || null, env, msg?.message_id ?? null)
       return
     }
     const r = await transcribeAudio(audio.b64, audio.mime, sttOptions(env))
     if (!r.text) {
-      await sendMessageStopped(token, chatId, 'Не расслышала голосовое 😅 Сервис расшифровки не ответил. Попробуй ещё раз — или напиши текстом!', isPrivate ? undefined : msg.message_id)
+      const _v2 = await sendMessageStopped(token, chatId, 'Не расслышала голосовое 😅 Сервис расшифровки не ответил. Попробуй ещё раз — или напиши текстом!', isPrivate ? undefined : msg.message_id)
+      if (isGroup) await recordBotDialogReply(chatId, threadId, 'Не расслышала голосовое 😅 Сервис расшифровки не ответил. Попробуй ещё раз — или напиши текстом!', Number((_v2 as any)?.result?.message_id) || null, env, msg?.message_id ?? null)
       return
     }
     // расшифровка — главное содержание; подпись (если была) идёт дополнением
@@ -4593,7 +5026,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         || (!!listState && (!!listAction || listPick !== null))
         || await hasMusicNoResult(db, chatId, command)
       if (musicAttempt) {
-        await sendMessageStopped(token, chatId, MUSIC_MEMBERS_ONLY_REPLY, isPrivate ? undefined : msg.message_id)
+                 const _m1 = await sendMessageStopped(token, chatId, MUSIC_MEMBERS_ONLY_REPLY, isPrivate ? undefined : msg.message_id)
+         if (isGroup) await recordBotDialogReply(chatId, threadId, MUSIC_MEMBERS_ONLY_REPLY, Number((_m1 as any)?.result?.message_id) || null, env, msg?.message_id ?? null)
         return
       }
     } else {
@@ -4642,7 +5076,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (pronounAsk) {
         const lastAuthor = continueState ?? await loadMusicLastAuthor(db, chatId)
         if (!lastAuthor) {
-          await sendMessageStopped(token, chatId, 'Чьи треки? Напиши имя или ник — покажу из каталога.', isPrivate ? undefined : msg.message_id)
+                     const _m2 = await sendMessageStopped(token, chatId, 'Чьи треки? Напиши имя или ник — покажу из каталога.', isPrivate ? undefined : msg.message_id)
+           if (isGroup) await recordBotDialogReply(chatId, threadId, 'Чьи треки? Напиши имя или ник — покажу из каталога.', Number((_m2 as any)?.result?.message_id) || null, env, msg?.message_id ?? null)
           stopTyping()
           return
         }
@@ -4772,7 +5207,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       timerAskPending.delete(timerScope)
       const tz = resolveTimezone(city)!
       const reply = newYearCountdownText(tz, city)
-      if (!(await maybeVoiceReply(reply))) await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+      await sendTextAndRecord(reply)
       await appendMessage(chatId, userId, 'user', command, env)
       await appendMessage(chatId, userId, 'assistant', reply, env)
       return
@@ -4952,11 +5387,15 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (llmReply) reply = llmReply
     }
     // «погода» голосом → голосом; синтез упал → обычный текст
-        if (!(await maybeVoiceReply(reply))) await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+    let quickSentId = 0
+    if (!(await maybeVoiceReply(reply))) {
+      const sent = await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+      quickSentId = Number((sent as any)?.result?.message_id) || 0
+    }
     const quickStoredText = isGroup ? `${authorLabel}: ${command}` : command
     await appendMessage(chatId, userId, 'user', quickStoredText, env)
     await appendMessage(chatId, userId, 'assistant', reply, env)
-    if (isGroup) await recordBotDialogReply(chatId, threadId, reply, null, env)
+    if (isGroup) await recordBotDialogReply(chatId, threadId, reply, quickSentId || null, env, msg?.message_id ?? null)
     for (const f of extractFactsRegex(command)) await saveFact(chatId, userId, f, env)
     return
   }
@@ -5023,7 +5462,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       pollinationsKey: env.POLLINATIONS_API_KEY || '',
     })
     if (r.image) {
-            await sendDocumentStopped(token, chatId, r.image.b64, r.image.mime, `🎨 ${imagePrompt}`, isPrivate ? undefined : msg.message_id)
+            const _docSent = await sendDocumentStopped(token, chatId, r.image.b64, r.image.mime, `🎨 ${imagePrompt}`, isPrivate ? undefined : msg.message_id)
+            if (isGroup) await recordBotDialogReply(chatId, threadId, `[нарисовала картинку: ${imagePrompt}]`, Number((_docSent as any)?.result?.message_id) || null, env, msg?.message_id ?? null)
       if (wantsVoice) await maybeVoiceReply('Держи, нарисовала 😏')
       history.push({ role: 'user', content: userStoredText }, { role: 'assistant', content: `[нарисовала картинку: ${imagePrompt}]` })
       while (history.length > HISTORY_MAX_TURNS * 2) history.shift()
@@ -5037,7 +5477,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const paintReply = tried.length
       ? `Не вышло нарисовать 😅 Попробовала: ${tried.join('; ')}.${r?.lastError ? ' Последняя ошибка: ' + r.lastError : ''}`
       : NO_PAINT[Math.floor(Math.random() * NO_PAINT.length)]
-    if (!(await maybeVoiceReply(paintReply))) await sendMessageStopped(token, chatId, paintReply, isPrivate ? undefined : msg.message_id)
+    await sendTextAndRecord(paintReply)
     return
   }
 
@@ -5057,14 +5497,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (city !== storedCity) await saveTimerCity(chatId, userId, city, env)
       const tz = resolveTimezone(city)!
       const reply = newYearCountdownText(tz, city)
-      if (!(await maybeVoiceReply(reply))) await sendMessageStopped(token, chatId, reply, isPrivate ? undefined : msg.message_id)
+      await sendTextAndRecord(reply)
       await appendMessage(chatId, userId, 'user', userStoredText, env)
       await appendMessage(chatId, userId, 'assistant', reply, env)
       return
     }
     const ask = 'В каком городе или стране ты? Скажи — посчитаю таймер по твоему времени 😏 (или /timer Москва)'
     timerAskPending.set(timerScope, Date.now())
-    if (!(await maybeVoiceReply(ask))) await sendMessageStopped(token, chatId, ask, isPrivate ? undefined : msg.message_id)
+    await sendTextAndRecord(ask)
     await appendMessage(chatId, userId, 'assistant', ask, env)
     return
   }
@@ -5075,7 +5515,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   if (visionMedia?.type === 'photo') {
     photo = await photoToB64(token, visionMedia.photo)
     if (!photo && !text) {
-      await sendMessageStopped(token, chatId, 'Не смогла открыть картинку — Telegram не отдал файл 🙈 Попробуй ещё раз!', isPrivate ? undefined : msg.message_id)
+      const _p1 = await sendMessageStopped(token, chatId, 'Не смогла открыть картинку — Telegram не отдал файл 🙈 Попробуй ещё раз!', isPrivate ? undefined : msg.message_id)
+      if (isGroup) await recordBotDialogReply(chatId, threadId, 'Не смогла открыть картинку — Telegram не отдал файл 🙈 Попробуй ещё раз!', Number((_p1 as any)?.result?.message_id) || null, env, msg?.message_id ?? null)
       return
     }
   } else if (visionMedia?.type === 'animation') {
@@ -5112,7 +5553,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     history.push({ role: 'user', content: userStoredText }, { role: 'assistant', content: sourceReply })
     await appendMessage(chatId, userId, 'user', userStoredText, env)
     await appendMessage(chatId, userId, 'assistant', sourceReply, env)
-    if (!(await maybeVoiceReply(sourceReply))) await sendMessageStopped(token, chatId, sourceReply, isPrivate ? undefined : msg.message_id)
+    await sendTextAndRecord(sourceReply)
     return
   }
   history.push({ role: 'user', content: userStoredText }) // в контекст — итоговый вопрос (фото или подпись)
@@ -5276,7 +5717,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const askTopic = repeatSearch
       ? 'Что именно поискать заново? Назови тему — повторю поиск по свежим данным 😏'
       : 'Что именно поискать? Назови тему — поищу по свежим данным 😏'
-    if (!(await maybeVoiceReply(askTopic))) await sendMessageStopped(token, chatId, askTopic, isPrivate ? undefined : msg.message_id)
+    await sendTextAndRecord(askTopic)
     await appendMessage(chatId, userId, 'assistant', askTopic, env)
     return
   }
@@ -5313,7 +5754,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   if (!(isMedia && !text) && weatherCityMissing(seed)) {
     const askCity = 'В каком городе смотреть погоду? Скажи — посмотрю точные данные 😏'
     weatherAskPending.set(`${chatId}:${userId}`, Date.now())
-    if (!(await maybeVoiceReply(askCity))) await sendMessageStopped(token, chatId, askCity, isPrivate ? undefined : msg.message_id)
+    await sendTextAndRecord(askCity)
     await appendMessage(chatId, userId, 'assistant', askCity, env)
     return
   }
@@ -5486,7 +5927,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     await clearLastSearchState(chatId, userId, env)
     const failText = `Не получилось получить прогноз погоды${city ? ' для ' + city : ''}. Попробуй ещё раз через минуту.`
     await appendMessage(chatId, userId, 'assistant', failText, env)
-    if (!(await maybeVoiceReply(failText))) await sendMessageStopped(token, chatId, failText, isPrivate ? undefined : msg.message_id)
+    await sendTextAndRecord(failText)
     return
   }
 
@@ -5510,7 +5951,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       await clearLastSearchState(chatId, userId, env)
     }
     for (const f of extractFactsRegex(command)) await saveFact(chatId, userId, f, env)
-    if (!(await maybeVoiceReply(weatherCard))) await sendMessageStopped(token, chatId, weatherCard, isPrivate ? undefined : msg.message_id)
+    await sendTextAndRecord(weatherCard)
     return
   }
 
@@ -5682,19 +6123,23 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if (!replyMessageId) await clearLastSearchState(chatId, userId, env)
   }
   for (const f of extractFactsRegex(command)) await saveFact(chatId, userId, f, env)
-  if (isGroup) await recordBotDialogReply(chatId, threadId, reply, null, env)
+  // Ответ Дарии записывается после отправки, чтобы сохранить реальный Telegram message_id.
 
   // голосовое вошло — голосовое выйдет; TTS не удался → обычный текст.
   // Есть картинка из выдачи — фото первым (подпись или текст следом), а любой
   // отказ Telegram (не тот формат, размер, битый URL) → обычный sendMessage.
   let sentTelegramId = 0
-  if (!(await maybeVoiceReply(reply))) {
+  if (await maybeVoiceReply(reply)) {
+    sentTelegramId = lastSentMessageId
+  } else {
     // Первая картинка бывает не картинкой (og:image с URL страницы) — пробуем
     // до трёх кандидатов, пока Telegram не примет фото; иначе обычный текст
     let withPhoto = false
     for (const url of photoCandidates.slice(0, 3)) {
-      if (await sendPhotoReplyStopped(token, chatId, reply, url, isPrivate ? undefined : msg.message_id)) {
+      const photoResult = await sendPhotoReplyStopped(token, chatId, reply, url, isPrivate ? undefined : msg.message_id)
+      if (photoResult.ok) {
         withPhoto = true
+        sentTelegramId = photoResult.messageId
         break
       }
     }
@@ -5705,6 +6150,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       sentTelegramId = Number((sent as any)?.result?.message_id) || 0
     }
   }
+  if (isGroup) await recordBotDialogReply(chatId, threadId, reply, sentTelegramId || null, env, msg?.message_id ?? null)
   // Снимок сводки — после отправки: ключ — telegram message_id сообщения,
   // на которое собеседник будет отвечать реплаем.
   if (newsDigest) {

@@ -54,12 +54,30 @@ function fakeGroupDb() {
           return {
             async run() {
               if (/INSERT INTO GroupDialogHistory/i.test(q)) {
-                const [chatId, threadId, msgId, who, text, t, replyToMsgId] = args
+                let chatId, threadId, msgId, updateId, who, text, t, replyToMsgId
+                if (args.length >= 8) {
+                  [chatId, threadId, msgId, updateId, who, text, t, replyToMsgId] = args
+                } else {
+                  [chatId, threadId, msgId, who, text, t, replyToMsgId] = args
+                  updateId = null
+                }
                 const threadIdStr = threadId == null ? '' : String(threadId).trim()
                 const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
+                const safeUpdateId = updateId != null && Number.isFinite(Number(updateId)) ? Number(updateId) : null
+                const safeReplyTo = replyToMsgId != null && Number.isFinite(Number(replyToMsgId)) ? Number(replyToMsgId) : null
                 // дедуп по msgId
                 if (safeMsgId != null) {
                   const dup = groupDialogHistory.some((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && Number(m.msgId) === safeMsgId)
+                  if (dup) return { success: true, meta: { changes: 0 } }
+                }
+                // дедуп по update_id
+                if (safeMsgId == null && safeUpdateId != null) {
+                  const dup = groupDialogHistory.some((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && m.msgId == null && Number(m.update_id) === safeUpdateId)
+                  if (dup) return { success: true, meta: { changes: 0 } }
+                }
+                // Дария без msgId/updateId: дедуп по содержимому в окне 10 сек
+                if (safeMsgId == null && safeUpdateId == null && String(who) === 'Дария') {
+                  const dup = groupDialogHistory.some((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && m.who === 'Дария' && m.text === String(text || '').trim().slice(0, 500) && Number(m.t) >= (Number(t) || Date.now()) - 10000)
                   if (dup) return { success: true, meta: { changes: 0 } }
                 }
                 groupDialogHistory.push({
@@ -67,10 +85,11 @@ function fakeGroupDb() {
                   chatId: String(chatId),
                   threadId: threadIdStr,
                   msgId: safeMsgId,
+                  update_id: safeUpdateId,
                   who: String(who || ''),
-                  text: String(text || ''),
+                  text: String(text || '').trim().slice(0, 500),
                   t: Number(t) || Date.now(),
-                  replyToMsgId: replyToMsgId != null ? Number(replyToMsgId) : null,
+                  replyToMsgId: safeReplyTo,
                 })
                 return { success: true, meta: { changes: 1 } }
               }
@@ -154,6 +173,11 @@ function fakeGroupDb() {
                 const [chatId, threadId] = args
                 const threadIdStr = threadId == null ? '' : String(threadId).trim()
                 return { results: groupDialogHistory.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr).sort((a, b) => a.t - b.t || a.id - b.id).map((m) => ({ id: m.id, who: m.who, text: m.text, t: m.t })) }
+              }
+              if (q.includes('SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = ?')) {
+                const [chatId, threadId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                return { results: groupDialogHistory.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr).sort((a, b) => a.t - b.t || ((a.msgId == null) ? 1 : 0) - ((b.msgId == null) ? 1 : 0) || (a.msgId || 0) - (b.msgId || 0) || a.id - b.id).map((m) => ({ id: m.id, who: m.who, text: m.text, t: m.t, msgId: m.msgId != null ? m.msgId : null })) }
               }
               if (/SELECT chatId, userId, content FROM ChatMemory WHERE chatId IN/i.test(q)) {
                 return { results: [] }
