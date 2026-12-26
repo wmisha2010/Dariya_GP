@@ -67,6 +67,7 @@ import {
   mediaContextText,
   incomingMediaForVision,
   isChatHistoryQuestion,
+  isGroupHistoryQuestion,
   isTranslateRequest,
   isSelfOrUserTalk,
   threadSearchSeed,
@@ -2970,6 +2971,26 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('region info: DE валюта', priceRegionInfo('DE').currency === '€')
   }
   check('search: история чата распознана', isChatHistoryQuestion('что мы обсуждали в этом чате'))
+  // Group history intent
+  check('group history: пропустил', isGroupHistoryQuestion('Что я пропустил?'))
+  check('group history: о чём говорили', isGroupHistoryQuestion('О чём тут говорили?'))
+  check('group history: введи в курс', isGroupHistoryQuestion('Введи меня в курс дела'))
+  check('group history: что за Lift', isGroupHistoryQuestion('Что за Lift?'))
+  check('group history: откуда тема', isGroupHistoryQuestion('Откуда эта тема взялась?'))
+  check('group history: почему обсуждают', isGroupHistoryQuestion('Почему обсуждают Гарри Поттера?'))
+  check('group history: кто предложил', isGroupHistoryQuestion('Кто это предложил?'))
+  check('group history: что ответил Вадим', isGroupHistoryQuestion('Что Вадим ответил?'))
+  check('group history: кто первый начал', isGroupHistoryQuestion('Кто первый начал?'))
+  check('group history: почему решили', isGroupHistoryQuestion('Почему вы так решили?'))
+  check('group history: с чего началось', isGroupHistoryQuestion('С чего всё началось?'))
+  check('group history: чем закончилось', isGroupHistoryQuestion('Чем закончился разговор?'))
+  check('group history: что в итоге', isGroupHistoryQuestion('Что в итоге решили?'))
+  check('group history: вернёмся', isGroupHistoryQuestion('Вернёмся к разговору про кинотеатр'))
+  check('group history: что там решили', isGroupHistoryQuestion('Что там решили?'))
+  check('group history: что было до этого', isGroupHistoryQuestion('А что было до этого?'))
+  check('group history: почему он так сказал', isGroupHistoryQuestion('Почему он так сказал?'))
+  check('group history: обычное сообщение не срабатывает', !isGroupHistoryQuestion('Давайте посмотрим фильм'))
+  check('group history: привет не срабатывает', !isGroupHistoryQuestion('Привет всем'))
   check('search: «погугли» без темы — голая команда', isBareSearchCommand('погугли'))
   check('search: «да погугли» — голая команда', isBareSearchCommand('да погугли'))
   check('search: «погугли курс» — не голая', !isBareSearchCommand('погугли курс доллара'))

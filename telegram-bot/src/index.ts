@@ -70,6 +70,7 @@ import {
   repeatSearchSeed,
   isOrphanPersonDetail,
   isChatHistoryQuestion,
+  isGroupHistoryQuestion,
   isTranslateRequest,
   canGluePersonDetail,
   searchStateIsCurrent,
@@ -1134,6 +1135,44 @@ async function buildGroupContext(chatId: number, on: boolean, env: Env): Promise
     '[Свежий контекст группы — реплики участников за последние минуты, говорили между собой, не с тобой; используй как фон, если он помогает ответу]',
     ...fresh.map((m) => `${m.who}: ${m.text}`),
   ].join('\n')
+}
+
+/** Расширенная история группового разговора для ответа на вопросы о прошлом.
+ *  Источники: GroupChatterBuffer (последние реплики) + GroupMemory (факты/события).
+ *  Возвращает текстовый блок. Если данных нет — пустая строка. */
+async function buildGroupHistoryContext(chatId: number, env: Env): Promise<string> {
+  const lines: string[] = []
+  const db = await ensureSchema(env)
+  // 1) GroupChatterBuffer — последние реплики с авторами и временем
+  let buf: Array<{ who: string; text: string; t: number; msgId?: number }> = []
+  if (db) {
+    try {
+      const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+      buf = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: Number(r.t), msgId: r.msgId != null ? Number(r.msgId) : undefined }))
+    } catch (e) { console.error('buildGroupHistoryContext buf error', e) }
+  }
+  if (!buf.length) buf = groupChatter.get(chatId) || []
+  if (buf.length) {
+    lines.push('[Реплики участников (последние сохранённые)]:')
+    for (const m of buf) {
+      const when = m.t ? new Date(m.t).toLocaleString('ru-RU') : ''
+      lines.push(`${m.who}${when ? ` (${when})` : ''}: ${m.text}`)
+    }
+  }
+  // 2) GroupMemory — важные факты/события/договорённости
+  try {
+    const mems = await loadGroupMemories(chatId, env, 100)
+    if (mems.length) {
+      lines.push('[Важные факты/события из памяти группы]:')
+      for (const m of mems) {
+        const when = m.createdAt ? new Date(m.createdAt).toLocaleDateString('ru-RU') : ''
+        lines.push(`${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content}${m.category ? ` [${m.category}]` : ''}${when ? ` (${when})` : ''}`)
+      }
+    }
+  } catch (e) { console.error('buildGroupHistoryContext mem error', e) }
+  if (!lines.length) return '[Истории группового разговора недостаточно для достоверного ответа. Скажи честно, что не помнишь или история неполная, не придумывай реплики, имена, события и решения.]'
+  lines.push('Отвечай только на основе этих данных. Не придумывай реплики, имена, события и решения. Если данных недостаточно для достоверного ответа — честно скажи, что не помнишь или история неполная.')
+  return lines.join('\n')
 }
 
 /** Тексты свежей болтовни группы — запасной источник города для «погода?» в группе */
@@ -4995,6 +5034,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000
   const freshMemories = groupMemoryList.filter((m) => !m.lastUsedAt || new Date(m.lastUsedAt).getTime() < oneDayAgo)
   const groupMemoryStrings = freshMemories.map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU')})`)
+  // Расширенная история группового разговора — только для вопросов о прошлом
+  const groupHistoryContext = (isGroup && isGroupHistoryQuestion(command)) ? await buildGroupHistoryContext(chatId, env) : ''
 
   // 2а) Сначала интернет, потом ответ: поиск на КАЖДЫЙ вопрос (v0.3.19, не
   // только по ключевым словам — владелец попросил «хоть что спрошу — должна
@@ -5127,7 +5168,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // иначе «ему 51 год сейчас» уйдёт запросом в пустоту
   // Вопросы о нашем разговоре/переписке — только по истории, без веб-поиска
   const historyQuestion = isChatHistoryQuestion(command)
-  const searchWanted = !historyQuestion && (searchOnly || detailMode || repeatSearch || offerReply || !!personQuery || !!purchaseSearch || !!threadSearch || !!followUp || !!subscriptionSeed ||
+  // Вопросы о истории/контексте групповой беседы — отвечаем по GroupChatterBuffer/GroupMemory
+  const groupHistoryQuestion = isGroup && isGroupHistoryQuestion(command)
+  const searchWanted = !historyQuestion && !groupHistoryQuestion && (searchOnly || detailMode || repeatSearch || offerReply || !!personQuery || !!purchaseSearch || !!threadSearch || !!followUp || !!subscriptionSeed ||
     (!isOrphanPersonDetail(command) && shouldSearchWeb(searchCommand, {
       afterPersonSearch: lastPersonSearch,
       replyText: incomingPlan.quotedText || '',
@@ -5465,6 +5508,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     creatorQuestion,
     memory: memoryFacts,
     groupMemory: groupMemoryStrings,
+    groupHistoryContext,
     senderContext,
     groupChatter: isPrivate ? '' : await buildGroupContext(chatId, chatterOn, env),
     experience: allExperienceStrings,
