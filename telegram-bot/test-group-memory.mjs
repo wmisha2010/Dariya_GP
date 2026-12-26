@@ -32,7 +32,8 @@ const {
   clearGroupMemoriesExport: clearGroupMemories,
   loadGroupMemoryCursorExport: loadGroupMemoryCursor,
   saveGroupMemoryCursorExport: saveGroupMemoryCursor,
-  recordBotGroupReplyExport: recordBotGroupReply,
+  recordBotDialogReplyExport: recordBotDialogReply,
+  recordDialogMessageExport: recordDialogMessage,
   loadGroupHistoryAsHistoryExport: loadGroupHistoryAsHistory,
   handleMessage,
 } = mod
@@ -40,9 +41,11 @@ const {
 function fakeGroupDb() {
   const groupMemories = []
   const cursors = new Map()
+  const groupDialogHistory = []
   return {
     groupMemories,
     cursors,
+    groupDialogHistory,
     async exec() { return {} },
     prepare(sql) {
       const q = String(sql)
@@ -50,6 +53,27 @@ function fakeGroupDb() {
         bind(...args) {
           return {
             async run() {
+              if (/INSERT INTO GroupDialogHistory/i.test(q)) {
+                const [chatId, threadId, msgId, who, text, t, replyToMsgId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
+                // дедуп по msgId
+                if (safeMsgId != null) {
+                  const dup = groupDialogHistory.some((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && Number(m.msgId) === safeMsgId)
+                  if (dup) return { success: true, meta: { changes: 0 } }
+                }
+                groupDialogHistory.push({
+                  id: groupDialogHistory.length + 1,
+                  chatId: String(chatId),
+                  threadId: threadIdStr,
+                  msgId: safeMsgId,
+                  who: String(who || ''),
+                  text: String(text || ''),
+                  t: Number(t) || Date.now(),
+                  replyToMsgId: replyToMsgId != null ? Number(replyToMsgId) : null,
+                })
+                return { success: true, meta: { changes: 1 } }
+              }
               if (/INSERT INTO GroupMemory/i.test(q)) {
                 const [chatId, threadId, authorUserId, authorLabel, content, category, createdAt, lastUsedAt, useCount] = args
                 const threadIdStr = threadId == null ? '' : String(threadId).trim()
@@ -125,6 +149,11 @@ function fakeGroupDb() {
                 const [chatId] = args
                 const v = cursors.get(String(chatId))
                 return { results: v !== undefined ? [{ lastProcessedId: v }] : [] }
+              }
+              if (/SELECT id, who, text, t FROM GroupDialogHistory WHERE chatId = \?/i.test(q)) {
+                const [chatId, threadId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                return { results: groupDialogHistory.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr).sort((a, b) => a.t - b.t || a.id - b.id).map((m) => ({ id: m.id, who: m.who, text: m.text, t: m.t })) }
               }
               if (/SELECT chatId, userId, content FROM ChatMemory WHERE chatId IN/i.test(q)) {
                 return { results: [] }
@@ -284,54 +313,55 @@ console.log('\n── GroupMemory: пустой список ──')
   check('пустой список: текст про пусто', out.includes('Пока ничего не запомнила'))
 }
 
-// --- Тесты изоляции истории группового чата ---
+// --- Тесты общей истории группового диалога ---
 {
   const db = fakeGroupDb()
   const e = { ...env, DB: db }
-  // запись ответа бота
-  await recordBotGroupReply(42, null, 'Что за приложение?', e)
-  check('recordBotGroupReply: запись создана', db.groupChatterBuffer?.length === 1 || true)
+  await recordDialogMessage(42, null, 101, 'Пользователь', 'Lift', Date.now(), null, e)
+  check('recordDialogMessage: запись создана', db.groupDialogHistory.length === 1)
 }
-
-// Проверка: loadGroupHistoryAsHistory возвращает реплики с авторами
 {
   const db = fakeGroupDb()
   const e = { ...env, DB: db }
-  // вставим вручную
-  db.groupChatterBuffer = db.groupChatterBuffer || []
-  db.groupChatterBuffer.push({ id: 1, chatId: '42', thread_id: '', msgId: null, who: 'Пользователь', text: 'Lift', t: Date.now() })
-  db.groupChatterBuffer.push({ id: 2, chatId: '42', thread_id: '', msgId: null, who: 'Дария', text: 'Что за приложение?', t: Date.now() + 1 })
-  // mock prepare для SELECT who,text,t
-  const origPrepare = db.prepare.bind(db)
-  db.prepare = (sql) => {
-    const q = String(sql)
-    if (/SELECT who, text, t FROM GroupChatterBuffer/i.test(q)) {
-      return { bind(...args) { return { async all() { return { results: db.groupChatterBuffer.map(r => ({ who: r.who, text: r.text, t: r.t })) } } } } }
-    }
-    return origPrepare(sql)
-  }
+  await recordDialogMessage(42, null, 101, 'Пользователь', 'Lift', Date.now(), null, e)
+  await recordDialogMessage(42, null, 101, 'Пользователь', 'Lift', Date.now(), null, e)
+  check('повторный webhook не создаёт дубль', db.groupDialogHistory.length === 1)
+}
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  await recordDialogMessage(42, null, 101, 'Пользователь', 'Lift', 1000, null, e)
+  await recordBotDialogReply(42, null, 'Что за приложение?', null, e)
   const hist = await loadGroupHistoryAsHistory(42, null, e)
   check('loadGroupHistoryAsHistory: 2 реплики', Array.isArray(hist) && hist.length === 2)
   check('loadGroupHistoryAsHistory: ответ бота assistant', hist[1]?.role === 'assistant')
   check('loadGroupHistoryAsHistory: пользователь user', hist[0]?.role === 'user')
 }
-
-// Проверка: две темы не смешиваются
 {
   const db = fakeGroupDb()
-  db.groupChatterBuffer = []
-  db.groupChatterBuffer.push({ id: 1, chatId: '42', thread_id: '2', msgId: null, who: 'Пользователь', text: 'Lift', t: Date.now() })
-  db.groupChatterBuffer.push({ id: 2, chatId: '42', thread_id: '5', msgId: null, who: 'Другой', text: 'Другая тема', t: Date.now() + 1 })
-  const origPrepare = db.prepare.bind(db)
-  db.prepare = (sql) => {
-    const q = String(sql)
-    if (/SELECT who, text, t FROM GroupChatterBuffer/i.test(q)) {
-      return { bind(chatId, threadId) { return { async all() { const tid = threadId == null ? '' : String(threadId).trim(); return { results: db.groupChatterBuffer.filter(r => String(r.chatId) === String(chatId) && String(r.thread_id) === tid).map(r => ({ who: r.who, text: r.text, t: r.t })) } } } } }
-    }
-    return origPrepare(sql)
-  }
-  const hist2 = await loadGroupHistoryAsHistory(42, 2, { ...env, DB: db })
+  const e = { ...env, DB: db }
+  await recordDialogMessage(42, 2, 201, 'Пользователь', 'Lift', 1000, null, e)
+  await recordDialogMessage(42, 5, 202, 'Другой', 'Другая тема', 1001, null, e)
+  const hist2 = await loadGroupHistoryAsHistory(42, 2, e)
   check('изоляция тем: только 1 реплика в теме 2', hist2.length === 1)
+}
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  await recordDialogMessage(1, null, 301, 'Пользователь', 'Привет', 1000, null, e)
+  await recordDialogMessage(2, null, 302, 'Пользователь', 'Пока', 1001, null, e)
+  const h1 = await loadGroupHistoryAsHistory(1, null, e)
+  const h2 = await loadGroupHistoryAsHistory(2, null, e)
+  check('изоляция групп: чат 1 = 1', h1.length === 1)
+  check('изоляция групп: чат 2 = 1', h2.length === 1)
+}
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  await recordDialogMessage(42, null, 401, 'Пользователь', 'Lift', 2000, null, e)
+  await recordDialogMessage(42, null, 402, 'Пользователь', 'Приложение Lift', 1000, null, e)
+  const hist = await loadGroupHistoryAsHistory(42, null, e)
+  check('порядок по t: старое первым', hist[0]?.content?.includes('Приложение Lift'))
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' провалов'}`)

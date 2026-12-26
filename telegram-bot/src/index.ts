@@ -273,6 +273,10 @@ CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId"
 CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_t_idx" ON "GroupChatterBuffer"("chatId","t");
+CREATE TABLE IF NOT EXISTS "GroupDialogHistory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL, "replyToMsgId" INTEGER, "createdAt" TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE UNIQUE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_msgId_key" ON "GroupDialogHistory"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_t_idx" ON "GroupDialogHistory"("chatId","thread_id","t");
+CREATE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_idx" ON "GroupDialogHistory"("chatId");
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_threadId_msgId_key" ON "GroupChatterBuffer"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
 CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL DEFAULT 'processing', "started_at" INTEGER NOT NULL, "finished_at" INTEGER, "counter_incremented" INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS "ProcessedUpdate_finished_at_idx" ON "ProcessedUpdate"("finished_at");
@@ -1192,33 +1196,51 @@ async function buildGroupHistoryContext(chatId: number, threadId: string | numbe
   return lines.join('\n')
 }
 
-/** Записать ответ бота в буфер группового чата, чтобы Дария помнила свои реплики. */
-async function recordBotGroupReply(chatId: number, threadId: string | number | null | undefined, text: string, env: Env): Promise<void> {
-  const t = Date.now()
-  const threadIdNum = threadId == null ? NaN : Number(threadId)
-  const threadIdStr = Number.isFinite(threadIdNum) && threadIdNum !== 0 ? String(threadIdNum) : ''
-  const chatIdNum = Number(chatId)
-  // GroupChatter ведётся только в разрешённой теме 2 супергруппы.
-  if (chatIdNum === -1002565914866 && threadIdStr !== '2') return
-  const replyText = String(text || '').trim().slice(0, 200)
+/** Записать сообщение в общую историю группового диалога (независимо от GroupChatter). */
+async function recordDialogMessage(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  msgId: number | null | undefined,
+  who: string,
+  text: string,
+  t: number,
+  replyToMsgId: number | null | undefined,
+  env: Env,
+): Promise<void> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const replyText = String(text || '').trim().slice(0, 500)
   if (!replyText) return
   const db = await ensureSchema(env)
   if (!db) return
+  const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
+  const safeReplyTo = replyToMsgId != null && Number.isFinite(Number(replyToMsgId)) ? Number(replyToMsgId) : null
   try {
-    await db.prepare('INSERT INTO GroupChatterBuffer (chatId, thread_id, msgId, who, text, t) VALUES (?,?,?,?,?,?)').bind(String(chatId), threadIdStr, null, 'Дария', replyText, t).run()
-    await db.prepare('DELETE FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? AND id NOT IN (SELECT id FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t DESC LIMIT ?)').bind(String(chatId), threadIdStr, String(chatId), threadIdStr, GROUP_CHATTER_MAX).run()
-  } catch (e) { console.error('recordBotGroupReply error', e) }
+    await db.prepare('INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING')
+      .bind(String(chatId), threadIdStr, safeMsgId, who, replyText, t, safeReplyTo).run()
+  } catch (e) { console.error('recordDialogMessage error', e) }
 }
 
-/** Загрузить историю группового чата как массив сообщений для модели. */
+/** Записать ответ Дарии в общую историю (синхронно, чтобы следующий запрос видел). */
+async function recordBotDialogReply(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  text: string,
+  replyMsgId: number | null | undefined,
+  env: Env,
+): Promise<void> {
+  const safeReplyMsgId = replyMsgId && Number(replyMsgId) > 0 ? Number(replyMsgId) : null
+  await recordDialogMessage(chatId, threadId, safeReplyMsgId, 'Дария', text, Date.now(), null, env)
+}
+
+/** Загрузить историю группового диалога как массив сообщений для модели. */
 async function loadGroupHistoryAsHistory(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
   const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const db = await ensureSchema(env)
-  let buf: Array<{ who: string; text: string; t: number }> = []
+  let buf: Array<{ who: string; text: string; t: number; id: number }> = []
   if (db) {
     try {
-      const res = await db.prepare('SELECT who, text, t FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t ASC').bind(String(chatId), threadIdStr).all()
-      buf = (res?.results || []).map((r: any) => ({ who: String(r.who || ''), text: String(r.text || ''), t: Number(r.t) }))
+      const res = await db.prepare('SELECT id, who, text, t FROM GroupDialogHistory WHERE chatId = ? AND thread_id = ? ORDER BY t ASC, id ASC').bind(String(chatId), threadIdStr).all()
+      buf = (res?.results || []).map((r: any) => ({ who: String(r.who || ''), text: String(r.text || ''), t: Number(r.t), id: Number(r.id) }))
     } catch (e) { console.error('loadGroupHistoryAsHistory error', e) }
   }
   if (!buf.length) return []
@@ -3657,8 +3679,11 @@ export async function deleteGroupMemoryExport(chatId: number, id: number, env: E
 export async function clearGroupMemoriesExport(chatId: number, env: Env, threadId?: string | number | null): Promise<void> {
   return clearGroupMemories(chatId, env, threadId)
 }
-export async function recordBotGroupReplyExport(chatId: number, threadId: string | number | null | undefined, text: string, env: Env): Promise<void> {
-  return recordBotGroupReply(chatId, threadId, text, env)
+export async function recordBotDialogReplyExport(chatId: number, threadId: string | number | null | undefined, text: string, replyMsgId: number | null | undefined, env: Env): Promise<void> {
+  return recordBotDialogReply(chatId, threadId, text, replyMsgId, env)
+}
+export async function recordDialogMessageExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, text: string, t: number, replyToMsgId: number | null | undefined, env: Env): Promise<void> {
+  return recordDialogMessage(chatId, threadId, msgId, who, text, t, replyToMsgId, env)
 }
 export async function loadGroupHistoryAsHistoryExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
   return loadGroupHistoryAsHistory(chatId, threadId, env)
@@ -3695,6 +3720,11 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const isVoice = incomingPlan.isVoice
   const isMedia = incomingPlan.isMedia
   const text: string = incomingPlan.text
+  // Общая история группового диалога: записываем каждое входящее сообщение,
+  // независимо от GroupChatter и адресованности боту.
+  if (isGroup) {
+    await recordDialogMessage(chatId, threadId, msg?.message_id ?? null, authorLabel, text || msg?.caption || '', Date.now(), msg?.reply_to_message?.message_id ?? null, env)
+  }
   // Аудио без подписи тоже разбираем: в личке или по обращению (в группе иначе тишина).
   // Названия топиков кэшируем даже для сервисных сообщений без текста
   // (forum_topic_created / forum_topic_edited), иначе автоопределение
@@ -4926,7 +4956,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const quickStoredText = isGroup ? `${authorLabel}: ${command}` : command
     await appendMessage(chatId, userId, 'user', quickStoredText, env)
     await appendMessage(chatId, userId, 'assistant', reply, env)
-    if (isGroup && chatterOn) void recordBotGroupReply(chatId, threadId, reply, env)
+    if (isGroup) await recordBotDialogReply(chatId, threadId, reply, null, env)
     for (const f of extractFactsRegex(command)) await saveFact(chatId, userId, f, env)
     return
   }
@@ -5652,7 +5682,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if (!replyMessageId) await clearLastSearchState(chatId, userId, env)
   }
   for (const f of extractFactsRegex(command)) await saveFact(chatId, userId, f, env)
-  if (isGroup && chatterOn) void recordBotGroupReply(chatId, threadId, reply, env)
+  if (isGroup) await recordBotDialogReply(chatId, threadId, reply, null, env)
 
   // голосовое вошло — голосовое выйдет; TTS не удался → обычный текст.
   // Есть картинка из выдачи — фото первым (подпись или текст следом), а любой
