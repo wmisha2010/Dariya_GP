@@ -253,7 +253,7 @@ const timerCityCache = new Map<string, string>()
 const lastBirthdayAt = new Map<string, number>()
 const floodRecapRecentAt = new Map<string, number>() // chatId:threadId -> время последнего пересказа «Флуда»
 /** Ожидание ответа на вопрос «В каком городе и стране живёшь?» для пересказа «Флуда» (in-memory, 30 мин). */
-const floodRecapTzPending = new Map<string, { chatId: number; userId: number; threadId: number | undefined; originalText: string; createdAt: number }>()
+const floodRecapTzPending = new Map<string, { chatId: number; sourceChatId: number; userId: number; threadId: number | undefined; originalText: string; createdAt: number }>()
 /** Кэш часового пояса пользователя (IANA) для пересказа «Флуда»: chatId:userId -> tz. */
 const userTimezoneCache = new Map<string, string>()
 /** Названия топиков форума: chatId:threadId → имя (кэш поверх D1) */
@@ -461,7 +461,7 @@ const FLOOD_TZ_PENDING_SOURCE = 'flood_tz_pending'
 function floodTzPendingKey(chatId: number, threadId: number | undefined, userId: number): string {
   return `ftp:${chatId}:${threadId ?? ''}:${userId}`
 }
-async function loadFloodTzPending(chatId: number, threadId: number | undefined, userId: number, env: Env): Promise<{ chatId: number; userId: number; threadId: number | undefined; originalText: string; createdAt: number } | null> {
+async function loadFloodTzPending(chatId: number, threadId: number | undefined, userId: number, env: Env): Promise<{ chatId: number; sourceChatId: number; userId: number; threadId: number | undefined; originalText: string; createdAt: number } | null> {
   const key = floodTzPendingKey(chatId, threadId, userId)
   const cached = floodRecapTzPending.get(key)
   if (cached && Date.now() - cached.createdAt < 30 * 60 * 1000) return cached
@@ -476,16 +476,17 @@ async function loadFloodTzPending(chatId: number, threadId: number | undefined, 
       if (!parsed) continue
       if (Number(parsed.threadId ?? -1) !== Number(threadId ?? -1)) continue
       if (Date.now() - Number(parsed.createdAt || 0) >= 30 * 60 * 1000) continue
-      const v = { chatId: Number(parsed.chatId ?? chatId), userId: Number(parsed.userId ?? userId), threadId: parsed.threadId != null ? Number(parsed.threadId) : undefined, originalText: String(parsed.originalText || ''), createdAt: Number(parsed.createdAt || Date.now()) }
+      const v = { chatId: Number(parsed.chatId ?? chatId), sourceChatId: Number(parsed.sourceChatId ?? parsed.chatId ?? chatId), userId: Number(parsed.userId ?? userId), threadId: parsed.threadId != null ? Number(parsed.threadId) : undefined, originalText: String(parsed.originalText || ''), createdAt: Number(parsed.createdAt || Date.now()) }
       floodRecapTzPending.set(key, v)
       return v
     }
   } catch (e) { console.error('loadFloodTzPending error', e) }
   return null
 }
-async function saveFloodTzPending(chatId: number, threadId: number | undefined, userId: number, originalText: string, env: Env): Promise<void> {
+async function saveFloodTzPending(chatId: number, threadId: number | undefined, userId: number, originalText: string, env: Env, sourceChatId?: number): Promise<void> {
   const key = floodTzPendingKey(chatId, threadId, userId)
-  const v = { chatId, userId, threadId, originalText, createdAt: Date.now() }
+  const sc = Number(sourceChatId ?? chatId)
+  const v = { chatId, sourceChatId: sc, userId, threadId, originalText, createdAt: Date.now() }
   floodRecapTzPending.set(key, v)
   const db = await ensureSchema(env)
   if (!db) return
@@ -4440,11 +4441,11 @@ function isFloodRecapRequest(text: string, afterRecap: boolean = false): boolean
   return /(обсуждал|говорил|было|происходил|случил|писал|делал|узнал)/i.test(t)
 }
 
-async function runFloodRecap(chatId: number, recapThreadId: number | undefined, questionText: string, userTz: string, env: Env, msg: any, token: string): Promise<void> {
-  const _floodRecapKey = String(chatId) + ':' + String(recapThreadId ?? '')
+async function runFloodRecap(sourceChatId: number, replyChatId: number, recapThreadId: number | undefined, questionText: string, userTz: string, env: Env, msg: any, token: string): Promise<void> {
+  const _floodRecapKey = String(replyChatId) + ':' + String(recapThreadId ?? '')
   try {
     const _floodPeriod = parseFloodRecapPeriod(questionText, userTz, Date.now())
-    const contextBlock = await buildFloodRecapContext(Number(chatId), env, questionText, userTz, Date.now())
+    const contextBlock = await buildFloodRecapContext(Number(sourceChatId), env, questionText, userTz, Date.now())
     const empty = /Истории ветки «Флуд» пока нет/.test(contextBlock)
     let replyText = ''
     if (empty) {
@@ -4480,9 +4481,9 @@ async function runFloodRecap(chatId: number, recapThreadId: number | undefined, 
       })
       replyText = String(reply || '').trim() || 'Не смогла составить пересказ — попробуй ещё раз.'
     }
-    const sent = await sendMessage(token, chatId, replyText, msg?.message_id ?? undefined, undefined, recapThreadId)
+    const sent = await sendMessage(token, replyChatId, replyText, msg?.message_id ?? undefined, undefined, recapThreadId)
     const sentId = Number((sent as any)?.result?.message_id) || 0
-    await recordBotDialogReply(chatId, recapThreadId ?? msg?.message_thread_id, replyText, sentId || null, env, msg?.message_id ?? null)
+    await recordBotDialogReply(replyChatId, recapThreadId ?? msg?.message_thread_id, replyText, sentId || null, env, msg?.message_id ?? null)
     floodRecapRecentAt.set(_floodRecapKey, Date.now())
   } catch (e) {
     console.error('flood recap error', e)
@@ -4533,19 +4534,24 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   if (!text && !isMedia && !isVoice && !incomingPlan.audioOnly) return
 
-  // Пересказ ветки «Флуд» (thread_id=2): доступен любому участнику группы.
-  // Отвечаем в исходную ветку; история берётся только из thread_id=2.
+  // Пересказ ветки «Флуд» (thread_id=2): доступен любому участнику группы,
+  // а также авторизованным создателям в личном чате.
+  const _creatorIds = [env.OWNER_ID, env.OWNER_USER_ID, '5025858663'].filter((v) => v != null && String(v).trim() !== '').map((v) => String(v).trim())
+  const _isCreator = isPrivate && _creatorIds.includes(String(userId))
+  const _floodAllowed = isGroup || _isCreator
+  const _targetGroupChatId = _isCreator ? Number(await getPrimaryGroupChatId(catalogDb, env)) : chatId
   const _floodRecapKey = String(chatId) + ':' + String(threadId ?? '')
-  const _floodAfterRecap = isGroup && (floodRecapRecentAt.get(_floodRecapKey) || 0) > Date.now() - 30 * 60 * 1000
+  const _floodAfterRecap = _floodAllowed && (floodRecapRecentAt.get(_floodRecapKey) || 0) > Date.now() - 30 * 60 * 1000
   // Обработка ожидающего ответа на вопрос о часовом поясе (30 мин TTL).
-  const _pendingTz = isGroup ? await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env) : null
-  if (isGroup && _pendingTz) {
+  const _pendingTz = _floodAllowed ? await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env) : null
+  if (_floodAllowed && _pendingTz) {
     const tz = resolveTimezoneInput(text)
     const pendingThread = _pendingTz.threadId
     if (tz) {
       await saveUserTimezone(chatId, userId, tz, env)
       await deleteFloodTzPending(chatId, pendingThread, userId, env)
-      await runFloodRecap(chatId, pendingThread, _pendingTz.originalText, tz, env, msg, token)
+      const _pendingSource = Number((_pendingTz as any).sourceChatId ?? _targetGroupChatId)
+      await runFloodRecap(_pendingSource, chatId, pendingThread, _pendingTz.originalText, tz, env, msg, token)
       return
     }
     // Не распознали — уточняющий вопрос, pending остаётся.
@@ -4554,7 +4560,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
 
   // Самостоятельный ввод часового пояса (город/страна или IANA) — сохраняем/меняем.
-  if (isGroup) {
+  if (_floodAllowed) {
     const _tzInput = resolveTimezoneInput(text)
     if (_tzInput && !isFloodRecapRequest(text, false) && String(text || '').trim().length <= 80) {
       await saveUserTimezone(chatId, userId, _tzInput, env)
@@ -4563,18 +4569,18 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }
   }
 
-  if (isGroup && isFloodRecapRequest(text, _floodAfterRecap)) {
+  if (_floodAllowed && isFloodRecapRequest(text, _floodAfterRecap)) {
     const recapThreadId = threadId != null ? Number(threadId) : undefined
     let tz = await loadUserTimezone(chatId, userId, env)
     // Временной запрос без сохранённого tz — сначала спрашиваем город.
     const _hasPeriod = parseFloodRecapPeriod(text, 'Europe/Moscow', Date.now()) !== null
     if (!tz && _hasPeriod) {
-      await saveFloodTzPending(chatId, recapThreadId, userId, text, env)
+      await saveFloodTzPending(chatId, recapThreadId, userId, text, env, _targetGroupChatId)
       await sendMessage(token, chatId, 'А ты в каком городе и стране живёшь? Хочу учитывать твоё местное время 😉', msg?.message_id ?? undefined, undefined, recapThreadId)
       return
     }
     if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
-    await runFloodRecap(chatId, recapThreadId, text, tz, env, msg, token)
+    await runFloodRecap(_targetGroupChatId, chatId, recapThreadId, text, tz, env, msg, token)
     return
   }
 

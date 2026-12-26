@@ -3771,4 +3771,42 @@ function mskDayStart(ms) { return Math.floor((ms + MSK_OFF) / 86400000) * 864000
   check('flood large: LLM вызван', llmSystems.length > beforeLlm)
 }
 
+// ── Flood Recap в личке для создателей ──
+{
+  const creatorId = 5025858663
+  const privateChat = creatorId
+  const targetGroup = -1002565914866
+  // без tz спрашивает город
+  {
+    const db = makeFloodDb([])
+    const before = sentMessages.length
+    await handleMessage({ message_id: 9201, date: Math.floor(Date.now() / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'Что было за последние 2 часа?' }, { ...env, DB: db }, ctx)
+    await Promise.all(bg.splice(0))
+    check('private creator: первый запрос без tz спрашивает город', sentMessages[sentMessages.length - 1].includes('А ты в каком городе'))
+  }
+  // сохраняем tz
+  {
+    const db0 = makeFloodDb([])
+    await handleMessage({ message_id: 9200, date: Math.floor(Date.now() / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'Москва' }, { ...env, DB: db0 }, ctx)
+    await Promise.all(bg.splice(0))
+  }
+  // с сохранённым tz пересказ не web search
+  {
+    const db = makeFloodDb([{ chatId: targetGroup, thread_id: '2', who: 'Аня', text: 'тестовое сообщение флуда', t: Date.now() - 1000 }])
+    const beforeLlm = llmSystems.length
+    await handleMessage({ message_id: 9202, date: Math.floor(Date.now() / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'Что было за последние 2 часа?' }, { ...env, DB: db }, ctx)
+    await Promise.all(bg.splice(0))
+    check('private creator: пересказ вызван (LLM)', llmSystems.length > beforeLlm)
+  }
+  // обычный участник в личке не получает Flood-пересказ
+  {
+    const db = makeFloodDb([{ chatId: targetGroup, thread_id: '2', who: 'Аня', text: 'секрет', t: Date.now() - 1000 }])
+    const beforeLlm = llmSystems.length
+    const beforeSent = sentMessages.length
+    await handleMessage({ message_id: 9203, date: Math.floor(Date.now() / 1000), chat: { id: 999, type: 'private' }, from: { id: 999, is_bot: false, first_name: 'Обычный' }, text: 'Что было за последние 2 часа?' }, { ...env, DB: db }, ctx)
+    await Promise.all(bg.splice(0))
+    check('private ordinary: не обращается к Flood-источнику', !llmSystems.slice(beforeLlm).join('\n').includes('секрет'))
+  }
+}
+
 process.exit(failed === 0 ? 0 : 1)
