@@ -785,7 +785,7 @@ async function saveGroupMemory(chatId: number, authorUserId: string | null, auth
   if (!db) return false
   try {
     // Дедуп по content (точное совпадение) и по подстроке
-    const existing = await db.prepare("SELECT id, content FROM GroupMemory WHERE chatId = ?").bind(String(chatId)).all()
+    const existing = await db.prepare("SELECT id, content FROM GroupMemory WHERE chatId = ? AND thread_id = ?").bind(String(chatId), threadIdStr).all()
     const rows = existing?.results ?? []
     for (const r of rows) {
       const c = String(r?.content || '')
@@ -796,7 +796,7 @@ async function saveGroupMemory(chatId: number, authorUserId: string | null, auth
     // Лимит 100: если превышен, удаляем наименее полезные
     if (rows.length >= 100) {
       // Удаляем самые старые с низким useCount (кроме важных событий)
-      await db.prepare("DELETE FROM GroupMemory WHERE chatId = ? AND id IN (SELECT id FROM GroupMemory WHERE chatId = ? AND category NOT IN ('event','agreement') ORDER BY useCount ASC, createdAt ASC LIMIT 5)").bind(String(chatId), String(chatId)).run()
+      await db.prepare("DELETE FROM GroupMemory WHERE chatId = ? AND thread_id = ? AND id IN (SELECT id FROM GroupMemory WHERE chatId = ? AND thread_id = ? AND category NOT IN ('event','agreement') ORDER BY useCount ASC, createdAt ASC LIMIT 5)").bind(String(chatId), threadIdStr, String(chatId), threadIdStr).run()
     }
     await db.prepare('INSERT INTO GroupMemory (chatId, thread_id, authorUserId, authorLabel, content, category, createdAt, lastUsedAt, useCount) VALUES (?,?,?,?,?,?,?,?,?)')
       .bind(String(chatId), threadIdStr, authorUserId ? String(authorUserId) : null, String(authorLabel || '').slice(0, 60), text, String(category || 'fact').slice(0, 20), new Date().toISOString(), null, 0).run()
@@ -847,11 +847,12 @@ async function loadAllGroupMemories(env: Env, limit: number = 200): Promise<Arra
   }
 }
 
-async function deleteGroupMemory(chatId: number, id: number, env: Env): Promise<boolean> {
+async function deleteGroupMemory(chatId: number, id: number, env: Env, threadId?: string | number | null): Promise<boolean> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const db = await ensureSchema(env)
   if (!db) return false
   try {
-    await db.prepare("DELETE FROM GroupMemory WHERE chatId = ? AND id = ?").bind(String(chatId), id).run()
+    await db.prepare("DELETE FROM GroupMemory WHERE chatId = ? AND thread_id = ? AND id = ?").bind(String(chatId), threadIdStr, id).run()
     return true
   } catch (e) {
     console.error('deleteGroupMemory error', e)
@@ -859,14 +860,13 @@ async function deleteGroupMemory(chatId: number, id: number, env: Env): Promise<
   }
 }
 
-async function clearGroupMemories(chatId: number, env: Env): Promise<void> {
+async function clearGroupMemories(chatId: number, env: Env, threadId?: string | number | null): Promise<void> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const db = await ensureSchema(env)
   if (!db) return
   try {
-    await db.prepare("DELETE FROM GroupMemory WHERE chatId = ?").bind(String(chatId)).run()
-  } catch (e) {
-    console.error('clearGroupMemories error', e)
-  }
+    await db.prepare("DELETE FROM GroupMemory WHERE chatId = ? AND thread_id = ?").bind(String(chatId), threadIdStr).run()
+  } catch (e) { console.error('clearGroupMemories error', e) }
 }
 
 /** Гибридное извлечение воспоминаний: запускается, если есть ≥5 новых реплик в буфере. */
@@ -919,14 +919,13 @@ async function maybeExtractGroupMemories(chatId: number, threadId: string | numb
   }
 }
 
-async function markGroupMemoryUsed(chatId: number, id: number, env: Env): Promise<void> {
+async function markGroupMemoryUsed(chatId: number, id: number, env: Env, threadId?: string | number | null): Promise<void> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const db = await ensureSchema(env)
   if (!db) return
   try {
-    await db.prepare("UPDATE GroupMemory SET lastUsedAt = ?, useCount = useCount + 1 WHERE chatId = ? AND id = ?").bind(new Date().toISOString(), String(chatId), id).run()
-  } catch (e) {
-    console.error('markGroupMemoryUsed error', e)
-  }
+    await db.prepare("UPDATE GroupMemory SET lastUsedAt = ?, useCount = useCount + 1 WHERE chatId = ? AND thread_id = ? AND id = ?").bind(new Date().toISOString(), String(chatId), threadIdStr, id).run()
+  } catch (e) { console.error('markGroupMemoryUsed error', e) }
 }
 
 /** Извлечение воспоминаний из контекста через LLM. Возвращает массив {who, what, category}. */
@@ -1194,13 +1193,14 @@ async function buildGroupHistoryContext(chatId: number, threadId: string | numbe
 }
 
 /** Тексты свежей болтовни группы — запасной источник города для «погода?» в группе */
-async function groupChatterTexts(chatId: number, env: Env): Promise<string[]> {
+async function groupChatterTexts(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<string[]> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   let buf = groupChatter.get(chatId) || []
   if (!buf.length) {
     const db = await ensureSchema(env)
     if (db) {
       try {
-        const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+        const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t ASC').bind(String(chatId), threadIdStr).all()
         const loaded = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: r.t, msgId: r.msgId }))
         if (loaded.length) { buf = loaded; groupChatter.set(chatId, buf) }
       } catch (e) { console.error('groupChatterTexts load error', e) }
@@ -3615,11 +3615,11 @@ export async function saveGroupMemoryExport(chatId: number, authorUserId: string
 export async function loadGroupMemoriesExport(chatId: number, env: Env, limit?: number) {
   return loadGroupMemories(chatId, env, limit)
 }
-export async function deleteGroupMemoryExport(chatId: number, id: number, env: Env): Promise<boolean> {
-  return deleteGroupMemory(chatId, id, env)
+export async function deleteGroupMemoryExport(chatId: number, id: number, env: Env, threadId?: string | number | null): Promise<boolean> {
+  return deleteGroupMemory(chatId, id, env, threadId)
 }
-export async function clearGroupMemoriesExport(chatId: number, env: Env): Promise<void> {
-  return clearGroupMemories(chatId, env)
+export async function clearGroupMemoriesExport(chatId: number, env: Env, threadId?: string | number | null): Promise<void> {
+  return clearGroupMemories(chatId, env, threadId)
 }
 export async function loadGroupMemoryCursorExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<number> {
   return loadGroupMemoryCursor(chatId, threadId, env)
@@ -3758,7 +3758,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         return
       }
       const target = list[num - 1]
-      await deleteGroupMemory(Number(target.chatId), target.id, env)
+      await deleteGroupMemory(Number(target.chatId), target.id, env, threadId)
       await sendMessage(token, chatId, `Удалила воспоминание ${num}.`)
       return
     }
@@ -3767,7 +3767,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       await sendMessage(token, chatId, `Нет воспоминания с номером ${num}. Всего: ${mems.length}`, isPrivate ? undefined : msg.message_id)
       return
     }
-    await deleteGroupMemory(chatId, mems[num - 1].id, env)
+    await deleteGroupMemory(chatId, mems[num - 1].id, env, threadId)
     await sendMessage(token, chatId, `Удалила воспоминание ${num}.`, isPrivate ? undefined : msg.message_id)
     return
   }
@@ -3789,7 +3789,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       groupMemoryClearPending.delete(chatId)
       await sendMessage(token, chatId, 'Все воспоминания очищены.')
     } else {
-      await clearGroupMemories(chatId, env)
+      await clearGroupMemories(chatId, env, threadId)
       groupMemoryClearPending.delete(chatId)
       await sendMessage(token, chatId, 'Все воспоминания группы очищены.', isPrivate ? undefined : msg.message_id)
     }
@@ -5074,7 +5074,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // своя история → цитата из reply (withCityContext идёт с конца).
   const storedCity = await loadWeatherCity(chatId, userId, env)
   const cityHints = (isGroup
-    ? [...memoryFacts, ...(await groupChatterTexts(chatId, env)), ...(storedCity ? [`погода в ${storedCity}`] : []), ...prevUserTexts, quotedContext]
+    ? [...memoryFacts, ...(await groupChatterTexts(chatId, threadId, env)), ...(storedCity ? [`погода в ${storedCity}`] : []), ...prevUserTexts, quotedContext]
     : [...memoryFacts, ...(storedCity ? [`погода в ${storedCity}`] : []), ...prevUserTexts]).filter(Boolean)
   // «Погугли / поищи / проверь / жду» без темы: ищем то, о чём говорили в
   // предыдущих репликах (город, тему погоды), а не само слово «погугли».
@@ -5547,7 +5547,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
   // Помечаем переданные воспоминания как использованные
   if (isGroup && freshMemories.length) {
-    for (const m of freshMemories) void markGroupMemoryUsed(chatId, m.id, env)
+    for (const m of freshMemories) void markGroupMemoryUsed(chatId, m.id, env, threadId)
   }
 
   let reply: string

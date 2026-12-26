@@ -68,17 +68,19 @@ function fakeGroupDb() {
                 })
                 return { success: true, meta: { changes: 1 } }
               }
-              if (/DELETE FROM GroupMemory WHERE chatId = \? AND id = \?/i.test(q)) {
-                const [chatId, id] = args
-                const idx = groupMemories.findIndex((m) => String(m.chatId) === String(chatId) && Number(m.id) === Number(id))
+              if (/DELETE FROM GroupMemory WHERE chatId = \? AND thread_id = \? AND id = \?/i.test(q)) {
+                const [chatId, threadId, id] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                const idx = groupMemories.findIndex((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && Number(m.id) === Number(id))
                 if (idx >= 0) { groupMemories.splice(idx, 1); return { success: true, meta: { changes: 1 } } }
                 return { success: true, meta: { changes: 0 } }
               }
-              if (/DELETE FROM GroupMemory WHERE chatId = \?$/i.test(q)) {
-                const [chatId] = args
+              if (/DELETE FROM GroupMemory WHERE chatId = \? AND thread_id = \?$/i.test(q)) {
+                const [chatId, threadId] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
                 let removed = 0
                 for (let i = groupMemories.length - 1; i >= 0; i--) {
-                  if (String(groupMemories[i].chatId) === String(chatId)) { groupMemories.splice(i, 1); removed++ }
+                  if (String(groupMemories[i].chatId) === String(chatId) && String(groupMemories[i].threadId || '') === threadIdStr) { groupMemories.splice(i, 1); removed++ }
                 }
                 return { success: true, meta: { changes: removed } }
               }
@@ -189,11 +191,11 @@ console.log('\n── GroupMemory: delete/clear ──')
   await saveGroupMemory(2, null, 'Лена', 'предпочтение кофе', 'preference', e)
   const mems = await loadGroupMemories(2, e, 100)
   check('до удаления: 2 воспоминания', mems.length === 2)
-  const delOk = await deleteGroupMemory(2, mems[0].id, e)
+     const delOk = await deleteGroupMemory(2, mems[0].id, e, null)
   check('deleteGroupMemory: успешно', delOk === true)
   const after = await loadGroupMemories(2, e, 100)
   check('после удаления: 1 воспоминание', after.length === 1)
-  await clearGroupMemories(2, e)
+     await clearGroupMemories(2, e, null)
   const cleared = await loadGroupMemories(2, e, 100)
   check('clearGroupMemories: 0 воспоминаний', cleared.length === 0)
 }
