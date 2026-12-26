@@ -5901,7 +5901,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
 
   // Повторная отправка найденного файла по file_id (этап 2.3).
-  const resendIdx = isMediaResendRequest(text) ? parseMediaResendIndex(text) : null
+  let resendIdx = isMediaResendRequest(text) ? parseMediaResendIndex(text) : null
+  // Если номер не указан явно, но это явная команда отправки и есть кэш,
+  // по умолчанию берём первый найденный результат.
+  if (resendIdx == null && isMediaResendRequest(text)) resendIdx = 1
   const lastResults = (resendIdx != null && Number.isFinite(Number(userId)) && Number(userId) > 0) ? await loadMediaLastSearchResults(chatId, threadId, userId, env) : null
   if (resendIdx != null && lastResults && lastResults.length > 0) {
     try {
@@ -5926,7 +5929,11 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         return
       }
       const albumGroupId = target.albumGroupId ? String(target.albumGroupId) : ''
-      if (albumGroupId) {
+      // Альбом отправляем целиком только по явному запросу на альбом.
+      // Упоминание альбома в родительном/предложном падеже или отрицание
+      // («только одно фото из альбома», «не весь альбом») означает одиночное фото.
+      const resendWantsAlbum = Boolean(albumGroupId) && /(?<![а-яёa-zА-ЯЁA-Z])альбом(?![а-яёa-zА-ЯЁA-Z])/i.test(text) && !/(?:фото|один|одна|одно|одного|перв|только|не\s+весь)/i.test(text)
+      if (albumGroupId && resendWantsAlbum) {
         const albumItems = await loadGroupMediaAlbum(chatId, threadId, albumGroupId, env)
         const validItems = Array.isArray(albumItems) ? albumItems.filter((x: any) => x && x.fileId) : []
         const allPhotoVideo = Array.isArray(albumItems) && albumItems.length > 0 && albumItems.every((x: any) => x?.mediaType === 'photo' || x?.mediaType === 'video')

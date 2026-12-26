@@ -4098,7 +4098,7 @@ export function fixFalseGoogled(text) {
  *  Консервативно: только явные глаголы, чтобы не перехватывать болтовню. */
 export function extractImageIntent(text) {
   const t = String(text || '').trim()
-  if (!t || /^не/i.test(t)) return null // «не рисуй» — отказ, не заказ
+  if (!t || /^не\b/i.test(t)) return null // «не рисуй» — отказ, не заказ
   // Вопрос «как нарисовать …?» — не заказ, а просьба объяснить
   if (/^как\s/i.test(t)) return null
   // Ищем команду рисования не только в начале (голосовая расшифровка бывает с хвостами)
@@ -8684,11 +8684,16 @@ export function newYearCountdownText(tz, city) {
 const MEDIA_NOUN_RE = /(фото|фотограф\w*|картинк\w*|изображени\w*|видео|ролик\w*|гиф|gif|анимац\w*|альбом\w*|медиа|вложени\w*|файл\w*)/i
 const MEDIA_SEARCH_INTENT_RE = /(последни\w*|за\s|от\s+[А-ЯЁA-Zа-яёa-z]|автор\w*|альбом\w*|какие|которые|вчера|сегодня|позавчера|утром|дн[её]м|днем|вечером|ночью|ночью|недел\w*|месяц\w*|час\w*|дат\w*|\d{1,2}[.\-/]\d{1,2})/i
 
+const MEDIA_SEARCH_SPECIFIC_RE = /(последни\w*|за\s|от\s+[А-ЯЁA-Zа-яёa-z]|автор\w*|какие|которые|вчера|сегодня|позавчера|утром|дн[её]м|днем|вечером|ночью|недел\w*|месяц\w*|час\w*|дат\w*|\d{1,2}[.-/]\d{1,2})/i
+
 export function isMediaSearchRequest(text) {
   const t = String(text || '').trim()
   if (!t || t.length > 200) return false
   if (!MEDIA_NOUN_RE.test(t)) return false
   if (!MEDIA_SEARCH_INTENT_RE.test(t)) return false
+  // Явная команда повторной отправки не должна считаться поиском,
+  // даже если в ней есть слово «альбом».
+  if (isMediaResendRequest(t) && !MEDIA_SEARCH_SPECIFIC_RE.test(t)) return false
   return true
 }
 
@@ -8766,9 +8771,9 @@ export function parseMediaResendIndex(text) {
   for (const [w,n] of words) if (t.includes(w)) return n
   const bare = t.match(/^[№#]?\s*(\d{1,2})\s*$/)
   if (bare) { const n = Number(bare[1]); if (n >= 1 && n <= 50) return n }
-  const mv = t.match(/(?:отправь|пришли|скинь|кинь|дай|покажи|показать|оригинал).{0,20}?(\d{1,2})/i)
+  const mv = t.match(/(?:отправь|пришли|скинь|кинь|дай|покажи|показать|оригинал).{0,20}?(\d{1,2})\b/i)
   if (mv) { const n = Number(mv[1]); if (n >= 1 && n <= 50) return n }
-  const mt = t.match(/(\d{1,2})\s*(?:фото|картинк|изображени|видео|альбом|медиа|файл|номер|шт)/i)
+  const mt = t.match(/\b(\d{1,2})\s*(?:фото|картинк|изображени|видео|альбом|медиа|файл|номер|шт)/i)
   if (mt) { const n = Number(mt[1]); if (n >= 1 && n <= 50) return n }
   return null
 }

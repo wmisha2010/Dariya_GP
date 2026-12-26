@@ -830,7 +830,7 @@ console.log('\n── Альбомы (этап 2.4) ──')
   await handleMessage({ message_id: 6003, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e, {})
   // повторная отправка
   sentMediaGroups.length = 0
-  await handleMessage({ message_id: 6004, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e, {})
+  await handleMessage({ message_id: 6004, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь альбом 1', message_thread_id: 2 }, e, {})
   check('album: отправлен sendMediaGroup', sentMediaGroups.length === 1)
   check('album: 2 элемента в группе', sentMediaGroups[0] && Array.isArray(sentMediaGroups[0].media) && sentMediaGroups[0].media.length === 2)
   check('album: верный thread_id', sentMediaGroups[0] && Number(sentMediaGroups[0].message_thread_id) === 2)
@@ -843,7 +843,7 @@ console.log('\n── Альбомы (этап 2.4) ──')
   sentMessages.length = 0
   sentMediaGroups.length = 0
   await handleMessage({ message_id: 6012, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e2, {})
-  await handleMessage({ message_id: 6013, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e2, {})
+  await handleMessage({ message_id: 6013, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь альбом 1', message_thread_id: 2 }, e2, {})
   check('album: неподдерживаемый тип не отправляет группу', sentMediaGroups.length === 0)
   // недоступный file_id
   const db3 = fakeGroupDb()
@@ -854,7 +854,7 @@ console.log('\n── Альбомы (этап 2.4) ──')
   sentMessages.length = 0
   sentMediaGroups.length = 0
   await handleMessage({ message_id: 6022, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e3, {})
-  await handleMessage({ message_id: 6023, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e3, {})
+  await handleMessage({ message_id: 6023, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь альбом 1', message_thread_id: 2 }, e3, {})
   check('album: недоступный file_id не отправляет группу', sentMediaGroups.length === 0)
   // отказ Telegram
   const db4 = fakeGroupDb()
@@ -865,7 +865,7 @@ console.log('\n── Альбомы (этап 2.4) ──')
   sentMessages.length = 0
   sentMediaGroups.length = 0
   await handleMessage({ message_id: 6032, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e4, {})
-  await handleMessage({ message_id: 6033, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e4, {})
+  await handleMessage({ message_id: 6033, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь альбом 1', message_thread_id: 2 }, e4, {})
   check('album: отказ Telegram отправил запрос', sentMediaGroups.length === 1)
   check('album: отказ Telegram сообщил об ошибке', sentMessages.some((t) => String(t).includes('Не смогла отправить альбом')))
   // D1 переживает перезапуск: проверка через loadMediaLastSearchIds
@@ -889,7 +889,7 @@ console.log('\n── Этап 2.4.1: полнота, disambiguation, лимит
   sentMediaGroups.length = 0
   await handleMessage({ message_id: 7100, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e10, {})
   sentMediaGroups.length = 0
-  await handleMessage({ message_id: 7101, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e10, {})
+  await handleMessage({ message_id: 7101, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь альбом 1', message_thread_id: 2 }, e10, {})
   check('2.4.1: 10 элементов отправляются группой', sentMediaGroups.length === 1 && sentMediaGroups[0].media.length === 10)
   // 11 элементов
   const db11 = fakeGroupDb()
@@ -901,7 +901,7 @@ console.log('\n── Этап 2.4.1: полнота, disambiguation, лимит
   sentMessages.length = 0
   sentMediaGroups.length = 0
   await handleMessage({ message_id: 7300, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, e11, {})
-  await handleMessage({ message_id: 7301, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: '1', message_thread_id: 2 }, e11, {})
+  await handleMessage({ message_id: 7301, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь альбом 1', message_thread_id: 2 }, e11, {})
   check('2.4.1: 11 элементов не отправляются одной группой', sentMediaGroups.length === 0)
   check('2.4.1: 11 элементов дают понятное ограничение', sentMessages.some((t) => String(t).includes('больше 10 элементов')))
   // disambiguation: неальбомный поиск не превращает фото в альбом
@@ -919,6 +919,78 @@ console.log('\n── Этап 2.4.1: полнота, disambiguation, лимит
   // полнота: _albumCount из отдельной загрузки
   const res = await loadMediaLastSearchResults(chatId, 2, uid, e10)
   check('2.4.1: D1 хранит тип результата', Array.isArray(res) && res.length > 0 && res[0].albumGroupId === gid10)
+
+  // Явный запрос на альбом против одиночного фото (этап 2.4.2)
+  const dbS = fakeGroupDb()
+  const eS = { ...env, DB: dbS, MUSIC_CHAT_ID: String(chatId) }
+  const gidS = 'album-s'
+  await recordGroupMediaMessage(chatId, 2, 7500, 'Наташа', 501, now - 2*60*1000, null, 9950, { type: 'photo', fileId: 'S1', fileUniqueId: 'US1', mimeType: 'image/jpeg', caption: 'альбом', mediaGroupId: gidS }, eS)
+  await recordGroupMediaMessage(chatId, 2, 7501, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9951, { type: 'photo', fileId: 'S2', fileUniqueId: 'US2', mimeType: 'image/jpeg', caption: '', mediaGroupId: gidS }, eS)
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7502, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, eS, {})
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7503, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь первое фото', message_thread_id: 2 }, eS, {})
+  check('2.4.2: явный запрос на фото отправляет один sendPhoto', sentPhotos.length === 1 && sentMediaGroups.length === 0)
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7504, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь только одно фото из альбома', message_thread_id: 2 }, eS, {})
+  check('2.4.2: «только одно фото из альбома» отправляет один sendPhoto', sentPhotos.length === 1 && sentMediaGroups.length === 0)
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7505, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь не весь альбом', message_thread_id: 2 }, eS, {})
+  check('2.4.2: «не весь альбом» отправляет один sendPhoto', sentPhotos.length === 1 && sentMediaGroups.length === 0)
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7506, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь альбом 1', message_thread_id: 2 }, eS, {})
+  check('2.4.2: явный запрос на альбом отправляет sendMediaGroup', sentMediaGroups.length === 1 && sentMediaGroups[0].media.length === 2)
+
+  const dbI = fakeGroupDb()
+  const eI = { ...env, DB: dbI, MUSIC_CHAT_ID: String(chatId) }
+  const gidI = 'album-i'
+  await recordGroupMediaMessage(chatId, 2, 7600, 'Наташа', 501, now - 2*60*1000, null, 9960, { type: 'photo', fileId: 'I1', fileUniqueId: 'UI1', mimeType: 'image/jpeg', mediaGroupId: gidI }, eI)
+  await recordGroupMediaMessage(chatId, 2, 7601, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9961, { type: 'photo', fileId: 'I2', fileUniqueId: 'UI2', mimeType: 'image/jpeg', mediaGroupId: gidI }, eI)
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7602, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, eI, {})
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7603, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь альбом 1', message_thread_id: 3 }, eI, {})
+  check('2.4.2: чужая ветка не использует кэш альбома', sentPhotos.length === 0 && sentMediaGroups.length === 0)
+
+  const dbU = fakeGroupDb()
+  const eU = { ...env, DB: dbU, MUSIC_CHAT_ID: String(chatId) }
+  const gidU = 'album-u'
+  await recordGroupMediaMessage(chatId, 2, 7700, 'Наташа', 501, now - 2*60*1000, null, 9970, { type: 'photo', fileId: 'U1', fileUniqueId: 'UU1', mimeType: 'image/jpeg', mediaGroupId: gidU }, eU)
+  await recordGroupMediaMessage(chatId, 2, 7701, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9971, { type: 'photo', fileId: 'U2', fileUniqueId: 'UU2', mimeType: 'image/jpeg', mediaGroupId: gidU }, eU)
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7702, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди альбом за прошлую неделю', message_thread_id: 2 }, eU, {})
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7703, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: 999, is_bot: false, first_name: 'Другой' }, text: 'Отправь альбом 1', message_thread_id: 2 }, eU, {})
+  check('2.4.2: чужой пользователь не использует кэш альбома', sentPhotos.length === 0 && sentMediaGroups.length === 0)
+
+  // Диагностика реального сценария
+  const dbR = fakeGroupDb()
+  const eR = { ...env, DB: dbR, MUSIC_CHAT_ID: String(chatId) }
+  const gidR = 'album-r'
+  await recordGroupMediaMessage(chatId, 2, 7800, 'Наташа', 501, now - 2*60*1000, null, 9980, { type: 'photo', fileId: 'R1', fileUniqueId: 'UR1', mimeType: 'image/jpeg', caption: 'первое', mediaGroupId: gidR }, eR)
+  await recordGroupMediaMessage(chatId, 2, 7801, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9981, { type: 'photo', fileId: 'R2', fileUniqueId: 'UR2', mimeType: 'image/jpeg', caption: 'второе', mediaGroupId: gidR }, eR)
+  await recordGroupMediaMessage(chatId, 2, 7802, 'Наташа', 501, now - 2*60*1000 + 2000, null, 9982, { type: 'photo', fileId: 'R3', fileUniqueId: 'UR3', mimeType: 'image/jpeg', caption: 'третье', mediaGroupId: gidR }, eR)
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7803, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди последний альбом', message_thread_id: 2 }, eR, {})
+  const cached = await loadMediaLastSearchResults(chatId, 2, uid, eR)
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7804, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь первое фото', message_thread_id: 2 }, eR, {})
+  check('диагностика: «Найди последний альбом» → «Отправь первое фото» отправляет один sendPhoto', sentPhotos.length === 1 && sentMediaGroups.length === 0)
 }
 console.log(`
 Итого: ${failed === 0 ? "все проверки прошли" : failed + " провалов"}`)
