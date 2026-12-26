@@ -3511,6 +3511,44 @@ function chatterMsg(id, chatId = -1002565914866, threadId = 2) {
   check('direct address other topic: ответ отправлен', sentMessages.length > beforeSent)
 }
 
+// ── Справочник возможностей (помощь) ──
+{
+  const beforeSent = sentMessages.length
+  const ownerEnv = { ...env, OWNER_USER_ID: '42' }
+  await handleMessage({ message_id: 9991, date: Math.floor(Date.now() / 1000), chat: { id: 42, type: 'private' }, from: { id: 42, is_bot: false, first_name: 'Даниил', username: 'owner' }, text: 'помощь' }, ownerEnv, ctx)
+  await Promise.all(bg.splice(0))
+  const out = sentMessages.slice(beforeSent).join('\n')
+  check('help: ответ отправлен', sentMessages.length > beforeSent)
+  check('help: есть раздел История', /История групповых разговоров/.test(out))
+  check('help: есть раздел Поиск товаров', /Поиск товаров и цен/.test(out))
+  check('help: владелец видит создатель-раздел', /Создатель/.test(out))
+}
+{
+  const beforeSent = sentMessages.length
+  await handleMessage({ message_id: 9992, date: Math.floor(Date.now() / 1000), chat: { id: 7, type: 'private' }, from: { id: 7, is_bot: false, first_name: 'Участник' }, text: 'Что ты умеешь?' }, env, ctx)
+  await Promise.all(bg.splice(0))
+  const out = sentMessages.slice(beforeSent).join('\n')
+  check('help: обычный участник получает справочник', sentMessages.length > beforeSent)
+  check('help: обычный участник не видит создатель-раздел', !/Создатель/.test(out))
+}
+// ── Второй создатель (Nata) ──
+{
+  const beforeSent = sentMessages.length
+  const nataEnv = { ...env, OWNER_USER_ID: '1323849345' }
+  await handleMessage({ message_id: 9993, date: Math.floor(Date.now() / 1000), chat: { id: 5025858663, type: 'private' }, from: { id: 5025858663, is_bot: false, first_name: 'Nata', username: 'NV95Nata' }, text: 'помощь' }, nataEnv, ctx)
+  await Promise.all(bg.splice(0))
+  const out = sentMessages.slice(beforeSent).join('\n')
+  check('nata: справочник отправлен', sentMessages.length > beforeSent)
+  check('nata: видит создатель-раздел', /Создатель/.test(out))
+}
+{
+  const beforeSent = sentMessages.length
+  await handleMessage({ message_id: 9994, date: Math.floor(Date.now() / 1000), chat: { id: 7, type: 'private' }, from: { id: 7, is_bot: false, first_name: 'Участник' }, text: 'исправления' }, env, ctx)
+  await Promise.all(bg.splice(0))
+  const out = sentMessages.slice(beforeSent).join('\n')
+  check('ordinary: не видит исправления (нет ответа или отказ)', !/Обучение на исправлениях/.test(out))
+}
+
 const _bundleSrc = fs.readFileSync(outfile, 'utf8')
 check('chatter: порог 15 сообщений сохранён', _bundleSrc.includes('const threshold = 15'))
 check('chatter: вероятность 25% сохранена', _bundleSrc.includes('const prob = 0.25'))

@@ -1369,6 +1369,164 @@ async function buildOwnerGroupHistoryContext(chatIdStr: string, env: Env, questi
   return context
 }
 
+/** Пересказ ветки «Флуд» (thread_id=2): только история этой ветки, без смешения групп/тем. */
+async function buildFloodRecapContext(chatId: number, env: Env, question?: string): Promise<string> {
+  const db = await ensureSchema(env)
+  if (!db) return '[Истории ветки «Флуд» пока нет. Скажи честно, что ничего не помнишь.]'
+  const chatIdStr = String(chatId)
+  let total = 0
+  try {
+    const cres = await db.prepare("SELECT COUNT(*) AS c FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2'").bind(chatIdStr).all()
+    total = Number((cres?.results || [])[0]?.c || 0)
+  } catch (e) { console.error('buildFloodRecapContext count error', e) }
+  if (!total) {
+    return '[Истории ветки «Флуд» пока нет. Скажи честно, что ничего не помнишь, не придумывай реплики, имена, события.]'
+  }
+  const ORDER = 'ORDER BY t ASC, msgId IS NULL ASC, msgId ASC, id ASC'
+  const REVERSE_ORDER = 'ORDER BY t DESC, msgId IS NULL DESC, msgId DESC, id DESC'
+  const mapRow = (r: any) => ({ id: Number(r?.id), who: String(r?.who || ''), text: String(r?.text || ''), t: Number(r?.t) || 0, msgId: r?.msgId != null ? Number(r.msgId) : null })
+  const seen = new Map<number, { row: any; priority: number }>()
+  const addRow = (r: any, priority: number) => {
+    const row = mapRow(r)
+    if (!row.id) return
+    const prev = seen.get(row.id)
+    if (!prev || priority < prev.priority) seen.set(row.id, { row, priority })
+  }
+  if (total <= 120) {
+    try {
+      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + ORDER).bind(chatIdStr).all()
+      for (const r of res?.results || []) addRow(r, 4)
+    } catch (e) { console.error('buildFloodRecapContext load error', e) }
+  } else {
+    try {
+      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + ORDER + ' LIMIT 15').bind(chatIdStr).all()
+      for (const r of res?.results || []) addRow(r, 4)
+    } catch (e) { console.error('buildFloodRecapContext head error', e) }
+    try {
+      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + REVERSE_ORDER + ' LIMIT 40').bind(chatIdStr).all()
+      for (const r of (res?.results || []).reverse()) addRow(r, 3)
+    } catch (e) { console.error('buildFloodRecapContext tail error', e) }
+    try {
+      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' AND replyToMsgId IS NOT NULL " + ORDER + ' LIMIT 30').bind(chatIdStr).all()
+      for (const r of res?.results || []) addRow(r, 2)
+    } catch (e) { /* ignore */ }
+    // Ключевые слова из вопроса.
+    const STOP = new Set(['что','как','где','когда','почему','зачем','сколько','кто','это','было','были','тут','там'])
+    const qWords = Array.from(new Set((String(question || '').match(/[a-zа-яё0-9]{3,}/gi) || []).map((w) => w.toLowerCase()).filter((w) => !STOP.has(w)))).slice(0, 6)
+    if (qWords.length) {
+      try {
+        const conditions = qWords.map(() => 'LOWER(text) LIKE ?').join(' OR ')
+        const params: any[] = [chatIdStr]
+        for (const w of qWords) params.push('%' + w + '%')
+        const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' AND (" + conditions + ') ' + ORDER + ' LIMIT 20').bind(...params).all()
+        for (const r of res?.results || []) addRow(r, 1)
+      } catch (e) { /* ignore */ }
+    }
+    // Средние точки.
+    for (let k = 1; k <= 6; k++) {
+      const offset = Math.floor((total * k) / 7)
+      if (offset <= 0 || offset >= total) continue
+      try {
+        const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + ORDER + ' LIMIT 1 OFFSET ?').bind(chatIdStr, offset).all()
+        for (const r of res?.results || []) addRow(r, 5)
+      } catch (e) { /* ignore */ }
+    }
+  }
+  const chosen = Array.from(seen.values()).sort((a, b) => a.row.t - b.row.t || a.row.id - b.row.id)
+  const rows = chosen.map((c) => c.row)
+  const topicName = 'Флуд'
+  const participantsSet = new Set<string>()
+  for (const r of rows) if (r.who) participantsSet.add(r.who)
+  const participants = Array.from(participantsSet)
+  const firstT = rows.length ? rows[0].t : 0
+  const lastT = rows.length ? rows[rows.length - 1].t : 0
+  const header = '[Ветка «Флуд»: участники: ' + (participants.join(', ') || '—') + '; период: ' + (firstT ? new Date(firstT).toLocaleDateString('ru-RU') : '') + '–' + (lastT ? new Date(lastT).toLocaleDateString('ru-RU') : '') + '; всего реплик: ' + total + ']'
+  const MAX_CTX = 8000
+  const lines: string[] = []
+  lines.push('[Разговор в ветке «Флуд» (thread_id=2):]')
+  if (total > 20) lines.push(header)
+  for (const r of rows) {
+    const when = r.t ? new Date(Number(r.t)).toLocaleString('ru-RU') : ''
+    lines.push('[' + topicName + '] ' + String(r.who || '') + (when ? ' (' + when + ')' : '') + ': ' + String(r.text || ''))
+  }
+  let context = lines.join('\n')
+  if (context.length > MAX_CTX) {
+    const cut = context.length - MAX_CTX
+    const idx = context.indexOf('\n', cut)
+    context = '[...часть разговора обрезана...]\n' + (idx > 0 ? context.slice(idx + 1) : context.slice(cut))
+  }
+  context += '\nСоставь краткий естественный пересказ только на основе этих данных: основные темы, интересные события, важные договорённости, кто участвовал и что говорил, интересные моменты общения с Дарией. Не придумывай сообщения, авторов и события. Если данных недостаточно — честно скажи, что не помнишь.'
+  return context
+}
+
+/** Запрос справки/возможностей Дарии. Узкое распознавание, чтобы не перехватывать обычные вопросы. */
+function isHelpRequest(text: string): boolean {
+  const t = String(text || '').trim()
+  if (!t || t.length > 120) return false
+  // Прямые ключевые слова помощи.
+  if (/(^|\s)(помощь|help|команды|возможности|что\s+ты\s+умеешь|что\s+умеешь|какие\s+команды|что\s+можешь)(\s|$|[?!])/i.test(t)) return true
+  // Конкретные вопросы о функциях: только если есть тема помощи.
+  if (/как\s+(посмотреть|узнать|пользоваться)/i.test(t) &&
+      /(исправления|обучение|конфликт|применён|применен|истори|обсужда|поиск\s+товар|возможност|команд|функци)/i.test(t)) return true
+  // Точная фраза «покажи возможности».
+  if (/покажи\s+возможност/i.test(t)) return true
+  return false
+}
+
+/** Справочник возможностей Дарии: полный для создателей, публичный для остальных. */
+function buildHelpText(isOwner: boolean): string {
+  const lines: string[] = []
+  lines.push('Привет! Я Дария 😈 — что умею:')
+  lines.push('')
+  lines.push('История групповых разговоров:')
+  lines.push('• В группе: «Что я пропустил?», «Что тут было?» — пересказ ветки «Флуд»')
+  lines.push('• Владелец в личке: вопросы о групповой истории')
+  lines.push('')
+  lines.push('Память и исправления:')
+  lines.push('• Запоминаю факты о собеседниках и группе')
+  lines.push('• Исправления: «нет, не так» — учту')
+  lines.push('')
+  lines.push('Поиск товаров и цен:')
+  lines.push('• «Сколько стоит …», «найди … на Ozon/Wildberries/Яндекс Маркете/AliExpress»')
+  lines.push('• Универсальный поиск по магазинам')
+  lines.push('')
+  lines.push('Интернет-поиск и новости:')
+  lines.push('• Свежие данные: погода, новости, курсы, время, даты')
+  lines.push('')
+  lines.push('Погода:')
+  lines.push('• «Погода в Москве», «прогноз на завтра»')
+  lines.push('')
+  lines.push('Голосовые сообщения:')
+  lines.push('• Голосовое → отвечу голосом (в личке)')
+  lines.push('')
+  lines.push('Генерация изображений:')
+  lines.push('• «Нарисуй кота», «нарисуй в стиле акварели»')
+  lines.push('')
+  lines.push('Музыкальный каталог:')
+  lines.push('• /music, /random, /tracks, импорт аудио в музыкальной ветке')
+  lines.push('')
+  lines.push('Дни рождения:')
+  lines.push('• Напоминания и поздравления')
+  lines.push('')
+  lines.push('Фото:')
+  lines.push('• Опишу и прокомментирую присланное фото')
+  lines.push('')
+  lines.push('Команды:')
+  lines.push('• /start — начать')
+  lines.push('• /help — эта справка')
+  lines.push('• /reset, /new — очистить контекст')
+  lines.push('• /timer — таймер до Нового года')
+  if (isOwner) {
+    lines.push('')
+    lines.push('Создатель (только в личке):')
+    lines.push('• Просмотр истории группы: «Что обсуждали?»')
+    lines.push('• «исправления», «обучение», «конфликты», «применённые»')
+    lines.push('• Саморазвитие: «предложения», «предложение N», «одобрить N», «отклонить N»')
+    lines.push('• /set_music_topic — привязка музыкальной ветки')
+  }
+  return lines.join('\n')
+}
+
 const OWNER_HISTORY_CONTEXT_TTL_MS = 30 * 60 * 1000
 const OWNER_HISTORY_CONTEXT_SOURCE = 'owner_group_history_context'
 
@@ -1777,7 +1935,10 @@ async function topicNameFor(db: any, chatId: string, threadId: string, msg: any)
 async function ownerMatch(db: any, from: any, env: Env): Promise<{ ok: boolean; via: string }> {
   const id = String(from?.id || '')
   if (!id) return { ok: false, via: 'no_id' }
+  // Поддержка нескольких создателей: основной (env) + второй (NV95Nata).
   if (env.OWNER_USER_ID && id === String(env.OWNER_USER_ID)) return { ok: true, via: 'env_id' }
+  if (env.OWNER_ID && id === String(env.OWNER_ID)) return { ok: true, via: 'env_id' }
+  if (id === '5025858663') return { ok: true, via: 'owner_id' }
   const saved = await getBotSetting(db, 'owner_user_id')
   if (saved && id === saved) return { ok: true, via: 'saved_id' }
   const username = String(from?.username || '').replace(/^@/, '').toLowerCase()
@@ -4088,6 +4249,16 @@ export async function saveOwnerHistoryContextExport(ownerChatId: number, userId:
   return saveOwnerHistoryContext(ownerChatId, userId, question, answer, topic, env)
 }
 
+/** Запрос на пересказ ветки «Флуд» (thread_id=2) — естественные формулировки. */
+function isFloodRecapRequest(text: string): boolean {
+  const t = String(text || '').trim()
+  if (!t || t.length > 90) return false
+  // Не перехватывать вопросы с конкретными темами (погода, цена, товар и т.п.).
+  if (/(погод|цен|товар|курс|новост|время|дат|картин|музык|день\s*рожд)/i.test(t)) return false
+  if (!/(пропустил|что\s+(тут\s+)?было\b|о\s*ч[её]м\s+говорили|что\s+интересного|что\s+обсуждали|пока\s+меня\s+не\s+было|что\s+произошло|перескажи|расскажи\s+что\s+было|что\s+тут\s+происходило|что\s+там\s+было)/i.test(t)) return false
+  return true
+}
+
 export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, deps: MessageDeps = {}): Promise<void> {
   const isPrivate = msg.chat?.type === 'private'
   const isGroup = !isPrivate
@@ -4132,6 +4303,56 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   if (!text && !isMedia && !isVoice && !incomingPlan.audioOnly) return
 
+  // Пересказ ветки «Флуд» (thread_id=2): доступен любому участнику группы.
+  // Отвечаем в исходную ветку; история берётся только из thread_id=2.
+  if (isGroup && isFloodRecapRequest(text)) {
+    const recapThreadId = threadId != null ? Number(threadId) : undefined
+    try {
+      const contextBlock = await buildFloodRecapContext(Number(chatId), env, text)
+      const empty = /Истории ветки «Флуд» пока нет/.test(contextBlock)
+      let replyText = ''
+      if (empty) {
+        replyText = 'В ветке «Флуд» пока ничего не было — нечего пересказывать 😊'
+      } else {
+        const history = [{ role: 'user', content: text }]
+        const reply = await askLLM(history, {
+          coarenaKey: env.COARENA_API_KEY || '',
+          coarenaModel: env.COARENA_MODEL || '',
+          openrouterKey: env.OPENROUTER_API_KEY || '',
+          seekKey: env.SEEK_API_KEY || '',
+          seekBaseUrl: env.SEEK_BASE_URL || '',
+          seekModel: env.SEEK_MODEL || '',
+          megaseekKey: env.MEGASEEK_API_KEY || '',
+          megaseekBaseUrl: env.MEGASEEK_BASE_URL || '',
+          megaseekModel: env.MEGASEEK_MODEL || '',
+          tokenharborKey: env.TOKENHARBOR_API_KEY || '',
+          tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
+          tokenharborModel: env.TOKENHARBOR_MODEL || '',
+          dlKey: env.DL_API_KEY || '',
+          dlBaseUrl: env.DL_BASE_URL || '',
+          dlModel: env.DL_MODEL || '',
+          openrouterModel: env.OPENROUTER_MODEL || '',
+          geminiKey: env.GEMINI_API_KEY || '',
+          geminiBaseUrl: env.GEMINI_BASE_URL || '',
+          aiBinding: env.AI,
+          geminiModel: env.GEMINI_MODEL || '',
+          tz: env.TIMEZONE || 'Europe/Moscow',
+          groupHistoryContext: contextBlock,
+          memory: [],
+          groupMemory: [],
+          budgetMs: 25000,
+        })
+        replyText = String(reply || '').trim() || 'Не смогла составить пересказ — попробуй ещё раз.'
+      }
+      const sent = await sendMessage(token, chatId, replyText, msg?.message_id ?? undefined, undefined, recapThreadId)
+      const sentId = Number((sent as any)?.result?.message_id) || 0
+      await recordBotDialogReply(chatId, recapThreadId ?? threadId, replyText, sentId || null, env, msg?.message_id ?? null)
+    } catch (e) {
+      console.error('flood recap error', e)
+    }
+    return
+  }
+
   const lowerText = text.toLowerCase().trim()
   // Запись события качества: исправление пользователя (эвристика)
   if (/\b(нет,?\s+не так|неправильн|ошибк|ты ошиб|неверно|не то)\b/i.test(lowerText)) {
@@ -4147,8 +4368,17 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       ctx?.waitUntil?.(saveGroupCorrection(Number(chatId), String(userId), authorLabel, text, detection.category, detection.confidence, env, msg?.message_id ?? null).catch(() => {}))
     }
   }
-  const ownerIds = [env.OWNER_ID, env.OWNER_USER_ID].filter((v) => v != null && String(v).trim() !== '').map((v) => String(v).trim())
+  const ownerIds = [env.OWNER_ID, env.OWNER_USER_ID, '5025858663'].filter((v) => v != null && String(v).trim() !== '').map((v) => String(v).trim())
   const isOwner = isPrivate && ownerIds.includes(String(msg.from?.id ?? '').trim())
+
+  // Справочник возможностей Дарии (в личке и группе).
+  if (isHelpRequest(text)) {
+    const helpText = buildHelpText(isOwner)
+    await sendMessage(token, chatId, helpText, isPrivate ? undefined : msg.message_id)
+    if (isGroup) await recordBotDialogReply(chatId, threadId, helpText, null, env, msg?.message_id ?? null)
+    return
+  }
+
   // Команды управления долговременной памятью группы
   // В группе — как раньше. В личке — только для владельца (OWNER_ID), показывает все чаты.
   const groupMemoryCmdAllowed = isGroup || isOwner
@@ -4431,10 +4661,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     return
   }
   if (/^\/help(?:@\w+)?\s*$/i.test(text)) {
-    const tz = env.TIMEZONE || 'Europe/Moscow'
-    const webAppUrl = env.WEB_APP_URL || DEFAULT_WEB_APP_URL
-    const quick = resolveCommand('/help', { tz, webAppUrl })
-    await sendMessage(token, chatId, quick.text || 'Напиши /help — расскажу, что умею 😏', isPrivate ? undefined : msg.message_id)
+    const helpText = buildHelpText(isOwner)
+    await sendMessage(token, chatId, helpText, isPrivate ? undefined : msg.message_id)
     return
   }
 
