@@ -3558,4 +3558,217 @@ check('chatter: разрешён только чат -1002565914866', _bundleSrc
 check('chatter: сравнение только по точному ID чата', _bundleSrc.includes('chatId === GROUP_CHATTER_ALLOWED_CHAT_ID'))
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' упало'}`)
+// ── Вспомогательная фейковая БД для истории «Флуда» ──
+function makeFloodDb(rows) {
+  const all = (rows || []).map((r, i) => ({
+    id: r.id != null ? r.id : i + 1,
+    chatId: String(r.chatId),
+    thread_id: String(r.thread_id == null ? '2' : r.thread_id),
+    who: r.who || 'Тестер',
+    text: r.text || '',
+    t: Number(r.t),
+    msgId: r.msgId != null ? r.msgId : null,
+    replyToMsgId: r.replyToMsgId != null ? r.replyToMsgId : null,
+  }))
+  const db = {
+    async exec() { return {} },
+    prepare(sql) {
+      const q = String(sql)
+      return {
+        bind(...args) {
+          return {
+            async all() {
+              if (!/FROM GroupDialogHistory/i.test(q)) return { results: [], success: true }
+              let list = all.slice()
+              list = list.filter((r) => r.chatId === String(args[0]))
+              if (/thread_id = '2'/.test(q)) list = list.filter((r) => r.thread_id === '2')
+              const ti = q.indexOf('t >= ?')
+              if (ti >= 0) {
+                const before = q.slice(0, ti)
+                const pos = (before.match(/\?/g) || []).length
+                const from = Number(args[pos])
+                const to = Number(args[pos + 1])
+                list = list.filter((r) => r.t >= from && r.t <= to)
+              }
+              let offsetVal = 0
+              if (/OFFSET \?/.test(q)) {
+                const oi = q.indexOf('OFFSET ?')
+                const before = q.slice(0, oi)
+                const pos = (before.match(/\?/g) || []).length
+                offsetVal = Number(args[pos])
+              }
+              const likeCount = (q.match(/LOWER\(text\) LIKE \?/g) || []).length
+              if (likeCount > 0) {
+                const words = args.slice(1, 1 + likeCount).map((w) => String(w).replace(/%/g, '').toLowerCase())
+                list = list.filter((r) => words.some((w) => r.text.toLowerCase().includes(w)))
+              }
+              if (/replyToMsgId IS NOT NULL/.test(q)) list = list.filter((r) => r.replyToMsgId != null)
+              if (/ORDER BY t DESC/.test(q)) list.sort((a, b) => b.t - a.t || b.id - a.id)
+              else list.sort((a, b) => a.t - b.t || a.id - b.id)
+              if (/COUNT\(\*\)/.test(q)) return { results: [{ c: list.length }], success: true }
+              const limM = q.match(/LIMIT (\d+)/)
+              const lim = limM ? Number(limM[1]) : list.length
+              list = list.slice(offsetVal, offsetVal + lim)
+              return { results: list.map((r) => ({ id: r.id, who: r.who, text: r.text, t: r.t, msgId: r.msgId })), success: true }
+            },
+            async run() { return { success: true, meta: { changes: 1 } } },
+          }
+        },
+      }
+    },
+  }
+  return db
+}
+const MSK_OFF = 3 * 3600 * 1000
+function mskDayStart(ms) { return Math.floor((ms + MSK_OFF) / 86400000) * 86400000 - MSK_OFF }
+// Предварительно сохраняем часовой пояс для пользователя 42 (Москва), чтобы существующие тесты периодов работали.
+{
+  const chat = -1002565914866
+  const db = makeFloodDb([])
+  await handleMessage({ message_id: 9099, date: Math.floor(Date.now() / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Москва', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+}
+
+// ── Пересказ «Флуда»: временные периоды ──
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const rows = [
+    { chatId: chat, thread_id: '2', who: 'Аня', text: 'старое сообщение', t: now - 5 * 3600 * 1000 },
+    { chatId: chat, thread_id: '2', who: 'Борис', text: 'свежее сообщение', t: now - 1 * 3600 * 1000 },
+    { chatId: chat, thread_id: '3', who: 'Коля', text: 'другая ветка', t: now - 30 * 60 * 1000 },
+  ]
+  const db = makeFloodDb(rows)
+  const beforeLlm = llmSystems.length
+  await handleMessage({ message_id: 9101, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Что было за последние два часа?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const ctxText = llmSystems.slice(beforeLlm).join('\n')
+  check('flood 2h: свежее попало', /свежее сообщение/.test(ctxText))
+  check('flood 2h: старое не попало', !/старое сообщение/.test(ctxText))
+  check('flood 2h: другая ветка не попала', !/другая ветка/.test(ctxText))
+}
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const dayStart = mskDayStart(now)
+  const rows = [
+    { chatId: chat, thread_id: '2', who: 'Аня', text: 'вчерашнее сообщение', t: dayStart - 12 * 3600 * 1000 },
+    { chatId: chat, thread_id: '2', who: 'Борис', text: 'сегодняшнее сообщение', t: dayStart + 1 * 3600 * 1000 },
+  ]
+  const db = makeFloodDb(rows)
+  const beforeLlm = llmSystems.length
+  await handleMessage({ message_id: 9102, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'А вчера?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const ctxText = llmSystems.slice(beforeLlm).join('\n')
+  check('flood вчера: вчерашнее попало', /вчерашнее сообщение/.test(ctxText))
+  check('flood вчера: сегодняшнее не попало', !/сегодняшнее сообщение/.test(ctxText))
+}
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const dayStart = mskDayStart(now)
+  const rows = [
+    { chatId: chat, thread_id: '2', who: 'Аня', text: 'утреннее сообщение', t: dayStart + 8 * 3600 * 1000 },
+    { chatId: chat, thread_id: '2', who: 'Борис', text: 'дневное сообщение', t: dayStart + 14 * 3600 * 1000 },
+  ]
+  const db = makeFloodDb(rows)
+  const beforeLlm = llmSystems.length
+  await handleMessage({ message_id: 9103, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'А утром что было?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const ctxText = llmSystems.slice(beforeLlm).join('\n')
+  check('flood утром: утреннее попало', /утреннее сообщение/.test(ctxText))
+  check('flood утром: дневное не попало', !/дневное сообщение/.test(ctxText))
+}
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const dayStart = mskDayStart(now)
+  const rows = [
+    { chatId: chat, thread_id: '2', who: 'Аня', text: 'ночное сообщение', t: dayStart + 2 * 3600 * 1000 },
+    { chatId: chat, thread_id: '2', who: 'Борис', text: 'дневное сообщение', t: dayStart + 14 * 3600 * 1000 },
+  ]
+  const db = makeFloodDb(rows)
+  const beforeLlm = llmSystems.length
+  await handleMessage({ message_id: 9104, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Что было ночью?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const ctxText = llmSystems.slice(beforeLlm).join('\n')
+  check('flood ночью: ночное попало', /ночное сообщение/.test(ctxText))
+  check('flood ночью: дневное не попало', !/дневное сообщение/.test(ctxText))
+}
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const dayStart = mskDayStart(now)
+  const rows = [
+    { chatId: chat, thread_id: '2', who: 'Аня', text: 'сегодняшнее сообщение', t: dayStart + 1 * 3600 * 1000 },
+    { chatId: chat, thread_id: '2', who: 'Борис', text: 'вчерашнее сообщение', t: dayStart - 12 * 3600 * 1000 },
+  ]
+  const db = makeFloodDb(rows)
+  const beforeLlm = llmSystems.length
+  await handleMessage({ message_id: 9105, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Что сегодня обсуждали?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const ctxText = llmSystems.slice(beforeLlm).join('\n')
+  check('flood сегодня: сегодняшнее попало', /сегодняшнее сообщение/.test(ctxText))
+  check('flood сегодня: вчерашнее не попало', !/вчерашнее сообщение/.test(ctxText))
+}
+// пустая история за период
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const db = makeFloodDb([])
+  const beforeSent = sentMessages.length
+  await handleMessage({ message_id: 9106, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Что было утром?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const out = sentMessages.slice(beforeSent).join('\n')
+  check('flood empty period: ответ отправлен', sentMessages.length > beforeSent)
+  check('flood empty period: честное сообщение', /ничего не было|не помню|пока ничего не было/i.test(out))
+}
+// без временного уточнения — прежнее поведение (все сообщения)
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const dayStart = mskDayStart(now)
+  const rows = [
+    { chatId: chat, thread_id: '2', who: 'Аня', text: 'сообщение первое', t: dayStart - 86400 * 1000 },
+    { chatId: chat, thread_id: '2', who: 'Борис', text: 'сообщение второе', t: dayStart + 1 * 3600 * 1000 },
+  ]
+  const db = makeFloodDb(rows)
+  const beforeLlm = llmSystems.length
+  await handleMessage({ message_id: 9107, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Что было?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const ctxText = llmSystems.slice(beforeLlm).join('\n')
+  check('flood no period: оба сообщения попали', /сообщение первое/.test(ctxText) && /сообщение второе/.test(ctxText))
+}
+// короткое уточнение после пересказа
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const dayStart = mskDayStart(now)
+  const rows = [
+    { chatId: chat, thread_id: '2', who: 'Аня', text: 'вчерашнее сообщение', t: dayStart - 12 * 3600 * 1000 },
+  ]
+  const db = makeFloodDb(rows)
+  await handleMessage({ message_id: 9108, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Что было?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const beforeLlm = llmSystems.length
+  await handleMessage({ message_id: 9109, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'А вчера?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const ctxText = llmSystems.slice(beforeLlm).join('\n')
+  check('flood short followup: пересказ вызван', llmSystems.length > beforeLlm)
+  check('flood short followup: история передана', /вчерашнее сообщение/.test(ctxText))
+}
+// большие объёмы истории за период
+{
+  const chat = -1002565914866
+  const now = Date.now()
+  const dayStart = mskDayStart(now)
+  const rows = []
+  for (let i = 0; i < 200; i++) rows.push({ chatId: chat, thread_id: '2', who: 'Тестер', text: 'строка истории ' + i, t: dayStart + (i % 10) * 60 * 1000 })
+  const db = makeFloodDb(rows)
+  const beforeLlm = llmSystems.length
+  await handleMessage({ message_id: 9110, date: Math.floor(now / 1000), chat: { id: chat, type: 'supergroup' }, from: { id: 42, is_bot: false, first_name: 'Тестер' }, text: 'Что сегодня обсуждали?', message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check('flood large: LLM вызван', llmSystems.length > beforeLlm)
+}
+
 process.exit(failed === 0 ? 0 : 1)

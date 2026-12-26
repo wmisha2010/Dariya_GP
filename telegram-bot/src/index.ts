@@ -251,6 +251,11 @@ const timerAskPending = new Map<string, number>()
 const timerCityCache = new Map<string, string>()
 /** Последний ответ про дни рождения в чате (timestamp) — для склейки коротких уточнений вроде «А у Юли?». */
 const lastBirthdayAt = new Map<string, number>()
+const floodRecapRecentAt = new Map<string, number>() // chatId:threadId -> время последнего пересказа «Флуда»
+/** Ожидание ответа на вопрос «В каком городе и стране живёшь?» для пересказа «Флуда» (in-memory, 30 мин). */
+const floodRecapTzPending = new Map<string, { chatId: number; userId: number; threadId: number | undefined; originalText: string; createdAt: number }>()
+/** Кэш часового пояса пользователя (IANA) для пересказа «Флуда»: chatId:userId -> tz. */
+const userTimezoneCache = new Map<string, string>()
 /** Названия топиков форума: chatId:threadId → имя (кэш поверх D1) */
 const forumTopicNames = new Map<string, string>()
 const HISTORY_MAX_TURNS = 8
@@ -422,6 +427,111 @@ async function saveTimerCity(chatId: number, userId: number, city: string, env: 
     await db.prepare("DELETE FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'timer'").bind(String(chatId), String(userId)).run()
     await db.prepare('INSERT INTO ChatMemory (chatId, userId, content, source, createdAt) VALUES (?,?,?,?,?)').bind(String(chatId), String(userId), `__timer_city__:${c}`, 'timer', new Date().toISOString()).run()
   } catch (e) { console.error('saveTimerCity error', e) }
+}
+
+const TZ_GLOBAL_CHAT_ID = 'global_tz'
+async function loadUserTimezone(_chatId: number, userId: number, env: Env): Promise<string | null> {
+  const scope = `tz:${userId}`
+  if (userTimezoneCache.has(scope)) return userTimezoneCache.get(scope)!
+  const db = await ensureSchema(env)
+  if (!db) return null
+  try {
+    const res = await db.prepare("SELECT content FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'timezone' ORDER BY id DESC LIMIT 1").bind(TZ_GLOBAL_CHAT_ID, String(userId)).all()
+    const raw = res?.results?.[0]?.content
+    if (raw) {
+      const tz = String(raw).replace(/^__timezone__:/, '').trim()
+      if (tz) { userTimezoneCache.set(scope, tz); return tz }
+    }
+  } catch (e) { console.error('loadUserTimezone error', e) }
+  return null
+}
+async function saveUserTimezone(_chatId: number, userId: number, tz: string, env: Env): Promise<void> {
+  const c = String(tz || '').trim()
+  if (!c) return
+  const scope = `tz:${userId}`
+  userTimezoneCache.set(scope, c)
+  const db = await ensureSchema(env)
+  if (!db) return
+  try {
+    await db.prepare("DELETE FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'timezone'").bind(TZ_GLOBAL_CHAT_ID, String(userId)).run()
+    await db.prepare('INSERT INTO ChatMemory (chatId, userId, content, source, createdAt) VALUES (?,?,?,?,?)').bind(TZ_GLOBAL_CHAT_ID, String(userId), `__timezone__:${c}`, 'timezone', new Date().toISOString()).run()
+  } catch (e) { console.error('saveUserTimezone error', e) }
+}
+const FLOOD_TZ_PENDING_SOURCE = 'flood_tz_pending'
+function floodTzPendingKey(chatId: number, threadId: number | undefined, userId: number): string {
+  return `ftp:${chatId}:${threadId ?? ''}:${userId}`
+}
+async function loadFloodTzPending(chatId: number, threadId: number | undefined, userId: number, env: Env): Promise<{ chatId: number; userId: number; threadId: number | undefined; originalText: string; createdAt: number } | null> {
+  const key = floodTzPendingKey(chatId, threadId, userId)
+  const cached = floodRecapTzPending.get(key)
+  if (cached && Date.now() - cached.createdAt < 30 * 60 * 1000) return cached
+  if (cached) floodRecapTzPending.delete(key)
+  const db = await ensureSchema(env)
+  if (!db) return null
+  try {
+    const res = await db.prepare("SELECT content FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = ? ORDER BY id DESC").bind(String(chatId), String(userId), FLOOD_TZ_PENDING_SOURCE).all()
+    for (const row of res?.results || []) {
+      let parsed: any = null
+      try { parsed = JSON.parse(String(row?.content || '').replace(/^__flood_tz_pending__:/, '')) } catch { parsed = null }
+      if (!parsed) continue
+      if (Number(parsed.threadId ?? -1) !== Number(threadId ?? -1)) continue
+      if (Date.now() - Number(parsed.createdAt || 0) >= 30 * 60 * 1000) continue
+      const v = { chatId: Number(parsed.chatId ?? chatId), userId: Number(parsed.userId ?? userId), threadId: parsed.threadId != null ? Number(parsed.threadId) : undefined, originalText: String(parsed.originalText || ''), createdAt: Number(parsed.createdAt || Date.now()) }
+      floodRecapTzPending.set(key, v)
+      return v
+    }
+  } catch (e) { console.error('loadFloodTzPending error', e) }
+  return null
+}
+async function saveFloodTzPending(chatId: number, threadId: number | undefined, userId: number, originalText: string, env: Env): Promise<void> {
+  const key = floodTzPendingKey(chatId, threadId, userId)
+  const v = { chatId, userId, threadId, originalText, createdAt: Date.now() }
+  floodRecapTzPending.set(key, v)
+  const db = await ensureSchema(env)
+  if (!db) return
+  try {
+    // Удаляем pending только для этой же ветки, чтобы не трогать параллельные.
+    const res = await db.prepare("SELECT id, content FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = ?").bind(String(chatId), String(userId), FLOOD_TZ_PENDING_SOURCE).all()
+    for (const row of res?.results || []) {
+      let parsed: any = null
+      try { parsed = JSON.parse(String(row?.content || '').replace(/^__flood_tz_pending__:/, '')) } catch { parsed = null }
+      if (parsed && Number(parsed.threadId ?? -1) === Number(threadId ?? -1)) {
+        await db.prepare('DELETE FROM ChatMemory WHERE id = ?').bind(row.id).run()
+      }
+    }
+    await db.prepare('INSERT INTO ChatMemory (chatId, userId, content, source, createdAt) VALUES (?,?,?,?,?)').bind(String(chatId), String(userId), `__flood_tz_pending__:${JSON.stringify(v)}`, FLOOD_TZ_PENDING_SOURCE, new Date().toISOString()).run()
+  } catch (e) { console.error('saveFloodTzPending error', e) }
+}
+async function deleteFloodTzPending(chatId: number, threadId: number | undefined, userId: number, env: Env): Promise<void> {
+  const key = floodTzPendingKey(chatId, threadId, userId)
+  floodRecapTzPending.delete(key)
+  const db = await ensureSchema(env)
+  if (!db) return
+  try {
+    const res = await db.prepare("SELECT id, content FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = ?").bind(String(chatId), String(userId), FLOOD_TZ_PENDING_SOURCE).all()
+    for (const row of res?.results || []) {
+      let parsed: any = null
+      try { parsed = JSON.parse(String(row?.content || '').replace(/^__flood_tz_pending__:/, '')) } catch { parsed = null }
+      if (parsed && Number(parsed.threadId ?? -1) === Number(threadId ?? -1)) {
+        await db.prepare('DELETE FROM ChatMemory WHERE id = ?').bind(row.id).run()
+      }
+    }
+  } catch (e) { console.error('deleteFloodTzPending error', e) }
+}
+
+function isValidTimeZone(tz: string): boolean {
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true } catch { return false }
+}
+function resolveTimezoneInput(raw: string): string | null {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  if (s.includes('/')) return isValidTimeZone(s) ? s : null
+  const parts = s.split(/[,;]/).map((p) => p.trim()).filter(Boolean)
+  for (const p of parts) {
+    const r = resolveTimezone(p)
+    if (r) return r
+  }
+  return resolveTimezone(s)
 }
 
 /** Постоянная страна для ценовых запросов пользователя (D1, переживает деплой). */
@@ -1369,17 +1479,85 @@ async function buildOwnerGroupHistoryContext(chatIdStr: string, env: Env, questi
   return context
 }
 
+/** Локальный сдвиг часового пояса (мс) для произвольного IANA tz в заданный момент. */
+function floodRecapTzOffsetMs(ms: number, tz: string): number {
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    const parts = dtf.formatToParts(new Date(ms))
+    const get = (t: string) => Number((parts.find((p: any) => p.type === t) || {}).value || 0)
+    const asUTC = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'))
+    return asUTC - (Math.floor(ms / 1000) * 1000)
+  } catch { return 3 * 3600 * 1000 }
+}
+
+/** Начало текущего календарного дня (00:00:00) в локальном времени tz, в мс UTC. */
+function floodRecapDayStartMs(ms: number, tz: string): number {
+  let off = floodRecapTzOffsetMs(ms, tz)
+  const local = ms + off
+  const dayStartLocal = Math.floor(local / 86400000) * 86400000
+  let start = dayStartLocal - off
+  const off2 = floodRecapTzOffsetMs(start, tz)
+  if (off2 !== off) start = dayStartLocal - off2
+  return start
+}
+
+const HOUR_MS = 3600000
+const DAY_MS = 86400000
+
+/** Разбор словесного числа часов («два», «три» и т.п.) в число. */
+function floodRecapParseHoursWord(w: string): number {
+  const map: Record<string, number> = { один: 1, одна: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10, одиннадцать: 11, двенадцать: 12 }
+  const n = Number(w)
+  if (Number.isFinite(n) && n > 0) return n
+  return map[String(w || '').toLowerCase()] || 2
+}
+
+/** Определить временной период из текста запроса. Возвращает null, если период не указан. */
+function parseFloodRecapPeriod(text: string, tzOrEnv: any = 'Europe/Moscow', nowMs: number = Date.now()): { from: number; to: number; label: string } | null {
+  const t = String(text || '').toLowerCase()
+  const tz = typeof tzOrEnv === 'string' ? tzOrEnv : String((tzOrEnv && tzOrEnv.TIMEZONE) || 'Europe/Moscow')
+  const todayStart = floodRecapDayStartMs(nowMs, tz)
+  const lastHoursMatch = t.match(/за +последн[a-zа-я]* +([^ ]+) +час/)
+  if (lastHoursMatch) {
+    const hours = Math.max(1, Math.min(24, floodRecapParseHoursWord(lastHoursMatch[1])))
+    return { from: nowMs - hours * HOUR_MS, to: nowMs, label: 'последние ' + hours + ' ч' }
+  }
+  if (/за +последн[a-zа-я]* +час/.test(t) || /за +час/.test(t) || /последний +час/.test(t)) {
+    return { from: nowMs - HOUR_MS, to: nowMs, label: 'последний час' }
+  }
+  if (/вчера/.test(t)) {
+    if (/утр/.test(t)) return { from: todayStart - DAY_MS + 6 * HOUR_MS, to: todayStart - DAY_MS + 12 * HOUR_MS, label: 'вчера утром' }
+    if (/ноч/.test(t)) return { from: todayStart - DAY_MS - 2 * HOUR_MS, to: todayStart - DAY_MS + 6 * HOUR_MS, label: 'вчера ночью' }
+    return { from: todayStart - DAY_MS, to: todayStart, label: 'вчера' }
+  }
+  if (/сегодня/.test(t) || /за +сегодня/.test(t) || /текущий +день/.test(t)) {
+    return { from: todayStart, to: nowMs, label: 'сегодня' }
+  }
+  if (/утр/.test(t)) {
+    return { from: todayStart + 6 * HOUR_MS, to: todayStart + 12 * HOUR_MS, label: 'утром' }
+  }
+  if (/ноч/.test(t)) {
+    return { from: todayStart - 2 * HOUR_MS, to: todayStart + 6 * HOUR_MS, label: 'ночью' }
+  }
+  return null
+}
+
 /** Пересказ ветки «Флуд» (thread_id=2): только история этой ветки, без смешения групп/тем. */
-async function buildFloodRecapContext(chatId: number, env: Env, question?: string): Promise<string> {
+async function buildFloodRecapContext(chatId: number, env: Env, question?: string, tzOrEnv?: any, nowMs: number = Date.now()): Promise<string> {
+  const tz = (typeof tzOrEnv === 'string' ? tzOrEnv : (tzOrEnv && tzOrEnv.TIMEZONE)) || String((env && env.TIMEZONE) || 'Europe/Moscow')
   const db = await ensureSchema(env)
+  const period = parseFloodRecapPeriod(question || '', tz, nowMs)
+  const timeCond = period ? " AND t >= ? AND t <= ?" : ""
+  const timeParams: any[] = period ? [period.from, period.to] : []
   if (!db) return '[Истории ветки «Флуд» пока нет. Скажи честно, что ничего не помнишь.]'
   const chatIdStr = String(chatId)
   let total = 0
   try {
-    const cres = await db.prepare("SELECT COUNT(*) AS c FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2'").bind(chatIdStr).all()
+    const cres = await db.prepare("SELECT COUNT(*) AS c FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2'" + timeCond).bind(chatIdStr, ...timeParams).all()
     total = Number((cres?.results || [])[0]?.c || 0)
   } catch (e) { console.error('buildFloodRecapContext count error', e) }
   if (!total) {
+    if (period) return "[Истории ветки «Флуд» пока нет за " + period.label + '. Скажи честно, что за этот период ничего не было, не придумывай реплики, имена, события.]'
     return '[Истории ветки «Флуд» пока нет. Скажи честно, что ничего не помнишь, не придумывай реплики, имена, события.]'
   }
   const ORDER = 'ORDER BY t ASC, msgId IS NULL ASC, msgId ASC, id ASC'
@@ -1394,20 +1572,20 @@ async function buildFloodRecapContext(chatId: number, env: Env, question?: strin
   }
   if (total <= 120) {
     try {
-      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + ORDER).bind(chatIdStr).all()
+      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + timeCond + " " + ORDER).bind(chatIdStr, ...timeParams).all()
       for (const r of res?.results || []) addRow(r, 4)
     } catch (e) { console.error('buildFloodRecapContext load error', e) }
   } else {
     try {
-      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + ORDER + ' LIMIT 15').bind(chatIdStr).all()
+      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + timeCond + " " + ORDER + ' LIMIT 15').bind(chatIdStr, ...timeParams).all()
       for (const r of res?.results || []) addRow(r, 4)
     } catch (e) { console.error('buildFloodRecapContext head error', e) }
     try {
-      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + REVERSE_ORDER + ' LIMIT 40').bind(chatIdStr).all()
+      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + timeCond + " " + REVERSE_ORDER + ' LIMIT 40').bind(chatIdStr, ...timeParams).all()
       for (const r of (res?.results || []).reverse()) addRow(r, 3)
     } catch (e) { console.error('buildFloodRecapContext tail error', e) }
     try {
-      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' AND replyToMsgId IS NOT NULL " + ORDER + ' LIMIT 30').bind(chatIdStr).all()
+      const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' AND replyToMsgId IS NOT NULL " + timeCond + " " + ORDER + ' LIMIT 30').bind(chatIdStr, ...timeParams).all()
       for (const r of res?.results || []) addRow(r, 2)
     } catch (e) { /* ignore */ }
     // Ключевые слова из вопроса.
@@ -1418,7 +1596,7 @@ async function buildFloodRecapContext(chatId: number, env: Env, question?: strin
         const conditions = qWords.map(() => 'LOWER(text) LIKE ?').join(' OR ')
         const params: any[] = [chatIdStr]
         for (const w of qWords) params.push('%' + w + '%')
-        const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' AND (" + conditions + ') ' + ORDER + ' LIMIT 20').bind(...params).all()
+        const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' AND (" + conditions + ')' + timeCond + " " + ORDER + ' LIMIT 20').bind(...params, ...timeParams).all()
         for (const r of res?.results || []) addRow(r, 1)
       } catch (e) { /* ignore */ }
     }
@@ -1427,7 +1605,7 @@ async function buildFloodRecapContext(chatId: number, env: Env, question?: strin
       const offset = Math.floor((total * k) / 7)
       if (offset <= 0 || offset >= total) continue
       try {
-        const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + ORDER + ' LIMIT 1 OFFSET ?').bind(chatIdStr, offset).all()
+        const res = await db.prepare("SELECT id, who, text, t, msgId FROM GroupDialogHistory WHERE chatId = ? AND thread_id = '2' " + timeCond + " " + ORDER + ' LIMIT 1 OFFSET ?').bind(chatIdStr, ...timeParams, offset).all()
         for (const r of res?.results || []) addRow(r, 5)
       } catch (e) { /* ignore */ }
     }
@@ -4250,13 +4428,65 @@ export async function saveOwnerHistoryContextExport(ownerChatId: number, userId:
 }
 
 /** Запрос на пересказ ветки «Флуд» (thread_id=2) — естественные формулировки. */
-function isFloodRecapRequest(text: string): boolean {
+function isFloodRecapRequest(text: string, afterRecap: boolean = false): boolean {
   const t = String(text || '').trim()
   if (!t || t.length > 90) return false
-  // Не перехватывать вопросы с конкретными темами (погода, цена, товар и т.п.).
-  if (/(погод|цен|товар|курс|новост|время|дат|картин|музык|день\s*рожд)/i.test(t)) return false
-  if (!/(пропустил|что\s+(тут\s+)?было\b|о\s*ч[её]м\s+говорили|что\s+интересного|что\s+обсуждали|пока\s+меня\s+не\s+было|что\s+произошло|перескажи|расскажи\s+что\s+было|что\s+тут\s+происходило|что\s+там\s+было)/i.test(t)) return false
-  return true
+  if (/(погод|цен|товар|курс|новост|время|дат|картин|музык|день рождения|который час|сколько врем)/i.test(t)) return false
+  const hasKeyword = /(пропустил|что( +тут)? +было|о *ч[её]м +говорили|что +интересного|что +обсуждали|пока +меня +не +было|что +произошло|перескажи|расскажи +что +было|что +тут +происходило|что +там +было)/i.test(t)
+  if (hasKeyword) return true
+  const hasTime = /(утр|вчера|ноч|сегодня|последн[a-zа-я]* +[^ ]* *час|за +час|час|часа|часов)/i.test(t)
+  if (!hasTime) return false
+  if (afterRecap) return true
+  return /(обсуждал|говорил|было|происходил|случил|писал|делал|узнал)/i.test(t)
+}
+
+async function runFloodRecap(chatId: number, recapThreadId: number | undefined, questionText: string, userTz: string, env: Env, msg: any, token: string): Promise<void> {
+  const _floodRecapKey = String(chatId) + ':' + String(recapThreadId ?? '')
+  try {
+    const _floodPeriod = parseFloodRecapPeriod(questionText, userTz, Date.now())
+    const contextBlock = await buildFloodRecapContext(Number(chatId), env, questionText, userTz, Date.now())
+    const empty = /Истории ветки «Флуд» пока нет/.test(contextBlock)
+    let replyText = ''
+    if (empty) {
+      replyText = _floodPeriod ? 'За этот период во «Флуде» ничего не было — нечего пересказывать 😊' : 'В ветке «Флуд» пока ничего не было — нечего пересказывать 😊'
+    } else {
+      const history = [{ role: 'user', content: questionText }]
+      const reply = await askLLM(history, {
+        coarenaKey: env.COARENA_API_KEY || '',
+        coarenaModel: env.COARENA_MODEL || '',
+        openrouterKey: env.OPENROUTER_API_KEY || '',
+        seekKey: env.SEEK_API_KEY || '',
+        seekBaseUrl: env.SEEK_BASE_URL || '',
+        seekModel: env.SEEK_MODEL || '',
+        megaseekKey: env.MEGASEEK_API_KEY || '',
+        megaseekBaseUrl: env.MEGASEEK_BASE_URL || '',
+        megaseekModel: env.MEGASEEK_MODEL || '',
+        tokenharborKey: env.TOKENHARBOR_API_KEY || '',
+        tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
+        tokenharborModel: env.TOKENHARBOR_MODEL || '',
+        dlKey: env.DL_API_KEY || '',
+        dlBaseUrl: env.DL_BASE_URL || '',
+        dlModel: env.DL_MODEL || '',
+        openrouterModel: env.OPENROUTER_MODEL || '',
+        geminiKey: env.GEMINI_API_KEY || '',
+        geminiBaseUrl: env.GEMINI_BASE_URL || '',
+        aiBinding: env.AI,
+        geminiModel: env.GEMINI_MODEL || '',
+        tz: userTz,
+        groupHistoryContext: contextBlock,
+        memory: [],
+        groupMemory: [],
+        budgetMs: 25000,
+      })
+      replyText = String(reply || '').trim() || 'Не смогла составить пересказ — попробуй ещё раз.'
+    }
+    const sent = await sendMessage(token, chatId, replyText, msg?.message_id ?? undefined, undefined, recapThreadId)
+    const sentId = Number((sent as any)?.result?.message_id) || 0
+    await recordBotDialogReply(chatId, recapThreadId ?? msg?.message_thread_id, replyText, sentId || null, env, msg?.message_id ?? null)
+    floodRecapRecentAt.set(_floodRecapKey, Date.now())
+  } catch (e) {
+    console.error('flood recap error', e)
+  }
 }
 
 export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, deps: MessageDeps = {}): Promise<void> {
@@ -4305,51 +4535,46 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   // Пересказ ветки «Флуд» (thread_id=2): доступен любому участнику группы.
   // Отвечаем в исходную ветку; история берётся только из thread_id=2.
-  if (isGroup && isFloodRecapRequest(text)) {
-    const recapThreadId = threadId != null ? Number(threadId) : undefined
-    try {
-      const contextBlock = await buildFloodRecapContext(Number(chatId), env, text)
-      const empty = /Истории ветки «Флуд» пока нет/.test(contextBlock)
-      let replyText = ''
-      if (empty) {
-        replyText = 'В ветке «Флуд» пока ничего не было — нечего пересказывать 😊'
-      } else {
-        const history = [{ role: 'user', content: text }]
-        const reply = await askLLM(history, {
-          coarenaKey: env.COARENA_API_KEY || '',
-          coarenaModel: env.COARENA_MODEL || '',
-          openrouterKey: env.OPENROUTER_API_KEY || '',
-          seekKey: env.SEEK_API_KEY || '',
-          seekBaseUrl: env.SEEK_BASE_URL || '',
-          seekModel: env.SEEK_MODEL || '',
-          megaseekKey: env.MEGASEEK_API_KEY || '',
-          megaseekBaseUrl: env.MEGASEEK_BASE_URL || '',
-          megaseekModel: env.MEGASEEK_MODEL || '',
-          tokenharborKey: env.TOKENHARBOR_API_KEY || '',
-          tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
-          tokenharborModel: env.TOKENHARBOR_MODEL || '',
-          dlKey: env.DL_API_KEY || '',
-          dlBaseUrl: env.DL_BASE_URL || '',
-          dlModel: env.DL_MODEL || '',
-          openrouterModel: env.OPENROUTER_MODEL || '',
-          geminiKey: env.GEMINI_API_KEY || '',
-          geminiBaseUrl: env.GEMINI_BASE_URL || '',
-          aiBinding: env.AI,
-          geminiModel: env.GEMINI_MODEL || '',
-          tz: env.TIMEZONE || 'Europe/Moscow',
-          groupHistoryContext: contextBlock,
-          memory: [],
-          groupMemory: [],
-          budgetMs: 25000,
-        })
-        replyText = String(reply || '').trim() || 'Не смогла составить пересказ — попробуй ещё раз.'
-      }
-      const sent = await sendMessage(token, chatId, replyText, msg?.message_id ?? undefined, undefined, recapThreadId)
-      const sentId = Number((sent as any)?.result?.message_id) || 0
-      await recordBotDialogReply(chatId, recapThreadId ?? threadId, replyText, sentId || null, env, msg?.message_id ?? null)
-    } catch (e) {
-      console.error('flood recap error', e)
+  const _floodRecapKey = String(chatId) + ':' + String(threadId ?? '')
+  const _floodAfterRecap = isGroup && (floodRecapRecentAt.get(_floodRecapKey) || 0) > Date.now() - 30 * 60 * 1000
+  // Обработка ожидающего ответа на вопрос о часовом поясе (30 мин TTL).
+  const _pendingTz = isGroup ? await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env) : null
+  if (isGroup && _pendingTz) {
+    const tz = resolveTimezoneInput(text)
+    const pendingThread = _pendingTz.threadId
+    if (tz) {
+      await saveUserTimezone(chatId, userId, tz, env)
+      await deleteFloodTzPending(chatId, pendingThread, userId, env)
+      await runFloodRecap(chatId, pendingThread, _pendingTz.originalText, tz, env, msg, token)
+      return
     }
+    // Не распознали — уточняющий вопрос, pending остаётся.
+    await sendMessage(token, chatId, 'Уточни, пожалуйста: город и страна? (Например: Варшава, Польша)', msg?.message_id ?? undefined, undefined, pendingThread)
+    return
+  }
+
+  // Самостоятельный ввод часового пояса (город/страна или IANA) — сохраняем/меняем.
+  if (isGroup) {
+    const _tzInput = resolveTimezoneInput(text)
+    if (_tzInput && !isFloodRecapRequest(text, false) && String(text || '').trim().length <= 80) {
+      await saveUserTimezone(chatId, userId, _tzInput, env)
+      await sendMessage(token, chatId, `Запомнила твой часовой пояс: ${_tzInput} 🕐`, msg?.message_id ?? undefined, undefined, threadId != null ? Number(threadId) : undefined)
+      return
+    }
+  }
+
+  if (isGroup && isFloodRecapRequest(text, _floodAfterRecap)) {
+    const recapThreadId = threadId != null ? Number(threadId) : undefined
+    let tz = await loadUserTimezone(chatId, userId, env)
+    // Временной запрос без сохранённого tz — сначала спрашиваем город.
+    const _hasPeriod = parseFloodRecapPeriod(text, 'Europe/Moscow', Date.now()) !== null
+    if (!tz && _hasPeriod) {
+      await saveFloodTzPending(chatId, recapThreadId, userId, text, env)
+      await sendMessage(token, chatId, 'А ты в каком городе и стране живёшь? Хочу учитывать твоё местное время 😉', msg?.message_id ?? undefined, undefined, recapThreadId)
+      return
+    }
+    if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
+    await runFloodRecap(chatId, recapThreadId, text, tz, env, msg, token)
     return
   }
 
