@@ -4534,56 +4534,6 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
   if (!text && !isMedia && !isVoice && !incomingPlan.audioOnly) return
 
-  // Пересказ ветки «Флуд» (thread_id=2): доступен любому участнику группы,
-  // а также авторизованным создателям в личном чате.
-  const _creatorIds = [env.OWNER_ID, env.OWNER_USER_ID, '5025858663'].filter((v) => v != null && String(v).trim() !== '').map((v) => String(v).trim())
-  const _isCreator = isPrivate && _creatorIds.includes(String(userId))
-  const _floodAllowed = isGroup || _isCreator
-  const _targetGroupChatId = _isCreator ? Number(await getPrimaryGroupChatId(catalogDb, env)) : chatId
-  const _floodRecapKey = String(chatId) + ':' + String(threadId ?? '')
-  const _floodAfterRecap = _floodAllowed && (floodRecapRecentAt.get(_floodRecapKey) || 0) > Date.now() - 30 * 60 * 1000
-  // Обработка ожидающего ответа на вопрос о часовом поясе (30 мин TTL).
-  const _pendingTz = _floodAllowed ? await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env) : null
-  if (_floodAllowed && _pendingTz) {
-    const tz = resolveTimezoneInput(text)
-    const pendingThread = _pendingTz.threadId
-    if (tz) {
-      await saveUserTimezone(chatId, userId, tz, env)
-      await deleteFloodTzPending(chatId, pendingThread, userId, env)
-      const _pendingSource = Number((_pendingTz as any).sourceChatId ?? _targetGroupChatId)
-      await runFloodRecap(_pendingSource, chatId, pendingThread, _pendingTz.originalText, tz, env, msg, token)
-      return
-    }
-    // Не распознали — уточняющий вопрос, pending остаётся.
-    await sendMessage(token, chatId, 'Уточни, пожалуйста: город и страна? (Например: Варшава, Польша)', msg?.message_id ?? undefined, undefined, pendingThread)
-    return
-  }
-
-  // Самостоятельный ввод часового пояса (город/страна или IANA) — сохраняем/меняем.
-  if (_floodAllowed) {
-    const _tzInput = resolveTimezoneInput(text)
-    if (_tzInput && !isFloodRecapRequest(text, false) && String(text || '').trim().length <= 80) {
-      await saveUserTimezone(chatId, userId, _tzInput, env)
-      await sendMessage(token, chatId, `Запомнила твой часовой пояс: ${_tzInput} 🕐`, msg?.message_id ?? undefined, undefined, threadId != null ? Number(threadId) : undefined)
-      return
-    }
-  }
-
-  if (_floodAllowed && isFloodRecapRequest(text, _floodAfterRecap)) {
-    const recapThreadId = threadId != null ? Number(threadId) : undefined
-    let tz = await loadUserTimezone(chatId, userId, env)
-    // Временной запрос без сохранённого tz — сначала спрашиваем город.
-    const _hasPeriod = parseFloodRecapPeriod(text, 'Europe/Moscow', Date.now()) !== null
-    if (!tz && _hasPeriod) {
-      await saveFloodTzPending(chatId, recapThreadId, userId, text, env, _targetGroupChatId)
-      await sendMessage(token, chatId, 'А ты в каком городе и стране живёшь? Хочу учитывать твоё местное время 😉', msg?.message_id ?? undefined, undefined, recapThreadId)
-      return
-    }
-    if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
-    await runFloodRecap(_targetGroupChatId, chatId, recapThreadId, text, tz, env, msg, token)
-    return
-  }
-
   const lowerText = text.toLowerCase().trim()
   // Запись события качества: исправление пользователя (эвристика)
   if (/\b(нет,?\s+не так|неправильн|ошибк|ты ошиб|неверно|не то)\b/i.test(lowerText)) {
@@ -5096,7 +5046,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         groupMusicSelection = (recentTrackList && numberPick) || (recentAuthorList && (numberPick || Boolean(authorPick)))
       }
     }
-    if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection) {
+    // Flood Recap и связанные с ним запросы (pending tz, ввод timezone, сам пересказ)
+    // должны проходить мимо группового chatter-пути, даже без явного обращения к боту.
+    const _floodEarlyAfterRecap = (floodRecapRecentAt.get(String(chatId) + ':' + String(threadId ?? '')) || 0) > Date.now() - 30 * 60 * 1000
+    const _floodEarlyPending = await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env)
+    const _floodEarlyBypass = !!_floodEarlyPending || (resolveTimezoneInput(text) != null && !isFloodRecapRequest(text, false) && String(text || '').trim().length <= 80) || isFloodRecapRequest(text, _floodEarlyAfterRecap)
+    if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection && !_floodEarlyBypass) {
       // Вмешательство — только в чате -1002565914866.
       // Это значение жёстко фиксировано: автоматические реплики не должны
       // переноситься в другие группы из-за изменения MUSIC_CHAT_ID или env.
@@ -5235,6 +5190,75 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const sendPhotoReplyStopped = async (t: string, c: number, body: string, url: string, replyTo?: number) => { stopTyping(); return sendPhotoReply(t, c, body, url, replyTo) }
   const sendPhotoStopped: typeof sendPhoto = async (t, c, b64, mime, cap, replyTo) => { stopTyping(); return sendPhoto(t, c, b64, mime, cap, replyTo) }
   const sendDocumentStopped: typeof sendDocument = async (t, c, b64, mime, cap, replyTo) => { stopTyping(); return sendDocument(t, c, b64, mime, cap, replyTo) }
+
+  // Пересказ ветки «Флуд» (thread_id=2): доступен любому участнику группы,
+  // а также авторизованным создателям в личном чате.
+  // Выполняется после старта индикатора «печатает…», чтобы typing был виден.
+  const _creatorIds = [env.OWNER_ID, env.OWNER_USER_ID, '5025858663'].filter((v) => v != null && String(v).trim() !== '').map((v) => String(v).trim())
+  const _isCreator = isPrivate && _creatorIds.includes(String(userId))
+  const _floodAllowed = isGroup || _isCreator
+  let _targetGroupChatId = chatId
+  if (_isCreator) {
+    try { _targetGroupChatId = Number(await getPrimaryGroupChatId(catalogDb, env)) } catch (e) { stopTyping(); throw e }
+  }
+  const _floodRecapKey = String(chatId) + ':' + String(threadId ?? '')
+  const _floodAfterRecap = _floodAllowed && (floodRecapRecentAt.get(_floodRecapKey) || 0) > Date.now() - 30 * 60 * 1000
+  // Обработка ожидающего ответа на вопрос о часовом поясе (30 мин TTL).
+  let _pendingTz = null
+  if (_floodAllowed) {
+    try { _pendingTz = await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env) } catch (e) { stopTyping(); throw e }
+  }
+  if (_floodAllowed && _pendingTz) {
+    try {
+      const tz = resolveTimezoneInput(text)
+      const pendingThread = _pendingTz.threadId
+      if (tz) {
+        await saveUserTimezone(chatId, userId, tz, env)
+        await deleteFloodTzPending(chatId, pendingThread, userId, env)
+        const _pendingSource = Number((_pendingTz as any).sourceChatId ?? _targetGroupChatId)
+        await runFloodRecap(_pendingSource, chatId, pendingThread, _pendingTz.originalText, tz, env, msg, token)
+        return
+      }
+      // Не распознали — уточняющий вопрос, pending остаётся.
+      await sendMessage(token, chatId, 'Уточни, пожалуйста: город и страна? (Например: Варшава, Польша)', msg?.message_id ?? undefined, undefined, pendingThread)
+      return
+    } finally {
+      stopTyping()
+    }
+  }
+
+  // Самостоятельный ввод часового пояса (город/страна или IANA) — сохраняем/меняем.
+  if (_floodAllowed) {
+    const _tzInput = resolveTimezoneInput(text)
+    if (_tzInput && !isFloodRecapRequest(text, false) && String(text || '').trim().length <= 80) {
+      try {
+        await saveUserTimezone(chatId, userId, _tzInput, env)
+        await sendMessage(token, chatId, `Запомнила твой часовой пояс: ${_tzInput} 🕐`, msg?.message_id ?? undefined, undefined, threadId != null ? Number(threadId) : undefined)
+        return
+      } finally {
+        stopTyping()
+      }
+    }
+  }
+
+  if (_floodAllowed && isFloodRecapRequest(text, _floodAfterRecap)) {
+    try {
+      const recapThreadId = threadId != null ? Number(threadId) : undefined
+      let tz = await loadUserTimezone(chatId, userId, env)
+      // Временной запрос без сохранённого tz — сначала спрашиваем город.
+      const _hasPeriod = parseFloodRecapPeriod(text, 'Europe/Moscow', Date.now()) !== null
+      if (!tz && _hasPeriod) {
+        await saveFloodTzPending(chatId, recapThreadId, userId, text, env, _targetGroupChatId)
+        await sendMessage(token, chatId, 'А ты в каком городе и стране живёшь? Хочу учитывать твоё местное время 😉', msg?.message_id ?? undefined, undefined, recapThreadId)
+        return
+      }
+      if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
+      await runFloodRecap(_targetGroupChatId, chatId, recapThreadId, text, tz, env, msg, token)
+      return
+    } finally {
+      stopTyping()
+    }
+  }
 
   // Личный доступ владельца к истории группового диалога (только чтение).
   // Запускается после старта индикатора «печатает…», чтобы LLM-запрос
