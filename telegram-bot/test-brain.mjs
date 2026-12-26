@@ -111,6 +111,7 @@ import {
   hasConcreteSearchTopic,
   relevanceScore,
   rankSearchResults,
+  productQueryGroups,
   marketplaceSearchUrl,
   priceSearchAlternatives,
   captionFitsTelegram,
@@ -2451,8 +2452,8 @@ console.log('\n── Реплай-уточнение: «посмотри тар
     buildSearchQuery(threadSearchSeed('посмотри тарифы', { quotedText: botAnswer }), { noCurrencyMarker: true }) === 'Riverflow 2.6 Pro тарифы цена')
   check('reply: цены товара по умолчанию всё ещё с «руб»', /руб/.test(buildSearchQuery('где купить чайник')))
   check('цена: «подешевле» — ценовой запрос', isPriceQuery('найди очки подешевле'))
-  check('цена: RU-товар ищется сразу на Ozon и Wildberries',
-    /site:ozon\.ru OR site:wildberries\.ru/.test(buildSearchQuery('найди очки подешевле')))
+  check('цена: без площадки — без принудительного site: Wildberries/Ozon',
+    !/site:/.test(buildSearchQuery('найди очки подешевле')))
   check('цена: названный Wildberries — ищем только на нём',
     buildSearchQuery('найди очки на вайлдберриз подешевле') === 'очки цена руб купить site:wildberries.ru')
   check('цена: город не ломает запрос к маркетплейсу',
@@ -2656,7 +2657,7 @@ console.log('\n── Поиск: когда идти в интернет ──
       /site:allegro\.pl/.test(buildSearchQuery(seedThem)))
     const seedThemRu = purchaseSearchSeed('а сколько они стоят?', ['где купить электрический чайник'], '')
     check('purchase: «а сколько они стоят?» на русском маркетплейсе',
-      /чайник/i.test(seedThemRu) && /site:ozon\.ru OR site:wildberries\.ru/.test(buildSearchQuery(seedThemRu)))
+      /чайник/i.test(seedThemRu) && !/site:/.test(buildSearchQuery(seedThemRu)))
   }
   // Разговорная запись WB: без неё «покажи ноутбуки на Валберисе» уходило
   // в LLM без поиска — бот просил бюджет вместо карточек.
@@ -2809,16 +2810,16 @@ console.log('\n── Поиск: когда идти в интернет ──
     check('region: «в Лионе» -> FR', countryFromText('отель в Лионе') === 'FR')
     check('region: «500 руб» -> RU', countryFromText('сковорода 500 руб') === 'RU')
     check('region: «рублей» -> RU', countryFromText('сковорода за 500 рублей') === 'RU')
-    check('цена: «купить английский словарь» — РФ-площадки',
-      /site:ozon\.ru/.test(buildSearchQuery('купить английский словарь')))
-    check('цена: «купить сборник лирики» — РФ-площадки',
-      /site:ozon\.ru/.test(buildSearchQuery('купить сборник лирики')))
+    check('цена: «купить английский словарь» — без принудительного site:',
+      !/site:/.test(buildSearchQuery('купить английский словарь')))
+    check('цена: «купить сборник лирики» — без принудительного site:',
+      !/site:/.test(buildSearchQuery('купить сборник лирики')))
     check('цена: товар «лирика» не съеден как валюта',
       /лирик/.test(buildSearchQuery('купить сборник лирики')))
     check('цена: товар «фундук» не съеден как валюта',
       /фундук/.test(buildSearchQuery('купить фундук')))
-    check('цена: «купить книгу про драму» — РФ-площадки',
-      /site:ozon\.ru/.test(buildSearchQuery('купить книгу про драму')))
+    check('цена: «купить книгу про драму» — без принудительного site:',
+      !/site:/.test(buildSearchQuery('купить книгу про драму')))
     check('цена: «купить телефон в Грузии» — грузинские площадки',
       /site:wildberries\.ge/.test(buildSearchQuery('купить телефон в Грузии')))
     const rDollar = buildSearchQuery('наушники до 200 долларов')
@@ -2882,7 +2883,7 @@ console.log('\n── Поиск: когда идти в интернет ──
       const q = buildSearchQuery('наушники 200 ₼')
       return /^наушники до 200 ₼/.test(q)
     })())
-    check('budget: явный город важнее валюты', /site:ozon\.ru/.test(buildSearchQuery('купить наушники в Москве за 200 долларов')))
+    check('budget: явный город важнее валюты', /цена/.test(buildSearchQuery('купить наушники в Москве за 200 долларов')))
     // Язык бюджета — по итоговому региону: русские площадки → «до 200 $»
     check('budget: «в Москве за 200 долларов» — бюджет по-русски', (() => {
       const q = buildSearchQuery('купить наушники в Москве за 200 долларов')
@@ -3124,7 +3125,7 @@ console.log('\n── Кэш, картинки, релевантность ─�
         { title: 'Ноутбук ASUS', url: 'https://www.wildberries.ru/catalog/123/detail.aspx', snippet: 'Ноутбук ASUS цена 50000 руб' },
       ], q).length === 1)
     check('marketplace: ссылка на поиск Wildberries корректна',
-      /wildberries\.ru\/catalog\/0\/search\.aspx\?search=/.test(marketplaceSearchUrl(q)))
+      /wildberries\.ru\/catalog\/0\/search\.aspx\?search=/.test(marketplaceSearchUrl('найди на Wildberries цейлонская корица')))
     const card = (title, snippet = 'Цена 350 руб') => ({ title, url: 'https://www.wildberries.ru/catalog/1/detail.aspx', snippet })
     const variants = [
       'Ceylon Cinnamon',
@@ -3163,7 +3164,7 @@ console.log('\n── Кэш, картинки, релевантность ─�
   }
   {
     // Запрос с ошибкой в названии: альтернативные формулировки предлагаются
-    const q = buildSearchQuery('сколько стоит цейлонская корица')
+    const q = buildSearchQuery('найди на Wildberries цейлонская корица')
     const alts = priceSearchAlternatives(q)
     check('marketplace: альтернативы не пусты', Array.isArray(alts) && alts.length > 0)
     check('marketplace: альтернатива содержит товар', alts.some((a) => /кориц/i.test(a)))
@@ -3195,6 +3196,103 @@ console.log('\n── Кэш, картинки, релевантность ─�
       /не подтверждённая актуальная цена/.test(ctx))
   }
 }
+
+  // Регрессия: три реальных запроса из Telegram после деплоя d4f8984
+  {
+    const msgs = [
+      'Посмотри, сколько стоит настоящая цейлонская корица на Wildberries. Дай ссылку на товар',
+      'Найди цейлонскую корицу в палочках на Wildberries',
+      'Найди на Wildberries беспроводную мышь Logitech M185. Покажи цену и ссылку',
+    ]
+    for (const m of msgs) {
+      const q = buildSearchQuery(m)
+      const groups = productQueryGroups(q)
+      // Никаких служебных слов в группах
+      check('diag: ' + m.slice(0, 40) + ' — нет мусорных групп',
+        groups.every((g) => !g.some((t) => /посмот|дай|ссыл|сколько|настоящ|пока|беспроводн/i.test(t))))
+    }
+    // Сообщение 1: очищенный запрос и ссылка
+    {
+      const m = msgs[0]
+      const q = buildSearchQuery(m)
+      check('diag1: запрос очищен', q === 'цейлонская корица цена руб купить site:wildberries.ru')
+      const link = marketplaceSearchUrl(m)
+      check('diag1: ссылка содержит цейлонская корица', /search=%D1%86%D0%B5%D0%B9%D0%BB%D0%BE%D0%BD%D1%81%D0%BA%D0%B0%D1%8F%20%D0%BA%D0%BE%D1%80%D0%B8%D1%86%D0%B0$/.test(link))
+      const alts = priceSearchAlternatives(m)
+      check('diag1: альтернативы без мусора', alts.every((a) => !/сколько|настоящ|дай|ссыл/i.test(a)))
+      check('diag1: альтернативы содержат товар', alts.some((a) => /кориц/i.test(a)))
+    }
+    // Сообщение 2: палочки сохраняются, кассия отбрасывается
+    {
+      const m = msgs[1]
+      const q = buildSearchQuery(m)
+      check('diag2: запрос очищен', q === 'цейлонскую корицу цена руб купить site:wildberries.ru')
+      const link = marketplaceSearchUrl(m)
+      check('diag2: ссылка содержит в палочках', /%D0%B2%20%D0%BF%D0%B0%D0%BB%D0%BE%D1%87%D0%BA%D0%B0%D1%85/.test(link))
+      const cardOk = { title: 'Цейлонская корица в палочках 50 г', url: 'https://www.wildberries.ru/catalog/1/detail.aspx', snippet: 'Цена 399 руб' }
+      const cardCassia = { title: 'Кассия (корица) молотая', url: 'https://www.wildberries.ru/catalog/2/detail.aspx', snippet: 'Цена 199 руб' }
+      const cardSnip = { title: 'Чай зеленый', url: 'https://www.wildberries.ru/catalog/3/detail.aspx', snippet: 'Содержит цейлонскую корицу' }
+      check('diag2: цейлонская корица проходит', rankSearchResults([cardOk], q).length === 1)
+      check('diag2: кассия отбрасывается', rankSearchResults([cardCassia], q).length === 0)
+      check('diag2: упоминание только в сниппете отбрасывается', rankSearchResults([cardSnip], q).length === 0)
+    }
+    // Сообщение 3: Logitech M185 проходит
+    {
+      const m = msgs[2]
+      const q = buildSearchQuery(m)
+      check('diag3: запрос очищен', q === 'беспроводную мышь Logitech M185 цена руб купить site:wildberries.ru')
+      const link = marketplaceSearchUrl(m)
+      check('diag3: ссылка содержит logitech m185', /logitech%20m185/.test(link))
+      const cardOk = { title: 'Беспроводная мышь Logitech M185', url: 'https://www.wildberries.ru/catalog/4/detail.aspx', snippet: 'Цена 1290 руб' }
+      check('diag3: Logitech M185 проходит', rankSearchResults([cardOk], q).length === 1)
+    }
+    // Опечатки
+    check('diag: опечатка Ceylon проходит', rankSearchResults([
+      { title: 'Ceylon cinnamon', url: 'https://www.wildberries.ru/catalog/5/detail.aspx', snippet: 'Цена 500 руб' },
+    ], buildSearchQuery(msgs[1])).length === 1)
+  }
+  // Универсальность: Ozon, Яндекс Маркет, AliExpress и поиск без магазина
+  {
+    const base = 'Найди цейлонскую корицу в палочках'
+    const platforms = [
+      { name: 'Ozon', msg: base + ' на Ozon', host: 'ozon.ru', linkRe: /ozon\.ru\/search\/\?text=/ },
+      { name: 'Яндекс Маркет', msg: base + ' на Яндекс Маркете', host: 'market.yandex.ru', linkRe: /market\.yandex\.ru\/search\?text=/ },
+      { name: 'AliExpress', msg: base + ' на AliExpress', host: 'aliexpress.ru', linkRe: /aliexpress\.ru\/wholesale\?SearchText=/ },
+    ]
+    for (const p of platforms) {
+      const q = buildSearchQuery(p.msg)
+      const groups = productQueryGroups(q)
+      check('platform ' + p.name + ': группы без мусора',
+        groups.every((g) => !g.some((t) => /посмот|дай|ссыл|сколько|настоящ|пока|ozon|озон|яндекс|маркет|aliexpress|алиэкспресс/i.test(t))))
+      check('platform ' + p.name + ': группа товара сохранена',
+        groups.some((g) => g.some((t) => /цейлон|ceylon/i.test(t))) && groups.some((g) => g.some((t) => /кориц|cinnamon/i.test(t))))
+      const link = marketplaceSearchUrl(p.msg)
+      check('platform ' + p.name + ': ссылка ведёт на площадку', p.linkRe.test(link))
+      check('platform ' + p.name + ': ссылка содержит товар', /%D1%86%D0%B5%D0%B9%D0%BB%D0%BE%D0%BD%D1%81%D0%BA%D1%83%D1%8E%20%D0%BA%D0%BE%D1%80%D0%B8%D1%86%D1%83%20%D0%B2%20%D0%BF%D0%B0%D0%BB%D0%BE%D1%87%D0%BA%D0%B0%D1%85/.test(link))
+      const alts = priceSearchAlternatives(p.msg)
+      check('platform ' + p.name + ': альтернативы без мусора', alts.length > 0 && alts.every((a) => !/найди|посмотри|покажи|ссылк|сколько/i.test(a)))
+      const cardOk = { title: 'Цейлонская корица в палочках 50 г', url: 'https://www.' + p.host + '/product/1', snippet: 'Цена 399 руб' }
+      const cardCassia = { title: 'Кассия (корица) молотая', url: 'https://www.' + p.host + '/product/2', snippet: 'Цена 199 руб' }
+      check('platform ' + p.name + ': релевантная карточка проходит', rankSearchResults([cardOk], q).length === 1)
+      check('platform ' + p.name + ': кассия отбрасывается', rankSearchResults([cardCassia], q).length === 0)
+    }
+    // Поиск без указания магазина: та же очистка и фильтр
+    {
+      const genericMsg = 'Сколько стоит цейлонская корица в палочках'
+      const q = buildSearchQuery(genericMsg)
+      const groups = productQueryGroups(q)
+      check('platform без магазина: группы без мусора',
+        groups.every((g) => !g.some((t) => /найди|посмотри|покажи|ссыл|сколько/i.test(t))))
+      check('platform без магазина: ссылка — общий поиск, не Wildberries',
+        /yandex\.ru\/search\/\?text=/.test(marketplaceSearchUrl(genericMsg)) && !/wildberries\.ru/.test(marketplaceSearchUrl(genericMsg)))
+      check('platform без магазина: ссылка содержит товар',
+        /%D1%86%D0%B5%D0%B9%D0%BB%D0%BE%D0%BD%D1%81%D0%BA%D0%B0%D1%8F%20%D0%BA%D0%BE%D1%80%D0%B8%D1%86%D0%B0%20%D0%B2%20%D0%BF%D0%B0%D0%BB%D0%BE%D1%87%D0%BA%D0%B0%D1%85/.test(marketplaceSearchUrl(genericMsg)))
+      const cardOk = { title: 'Цейлонская корица в палочках 50 г', url: 'https://example.com/product/1', snippet: 'Цена 399 руб' }
+      const cardCassia = { title: 'Кассия (корица) молотая', url: 'https://example.com/product/2', snippet: 'Цена 199 руб' }
+      check('platform без магазина: релевантная карточка проходит', rankSearchResults([cardOk], q).length === 1)
+      check('platform без магазина: кассия отбрасывается', rankSearchResults([cardCassia], q).length === 0)
+    }
+  }
 
 console.log('\n── Telegram: формат и разбивка ──')
 {

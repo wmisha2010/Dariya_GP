@@ -839,7 +839,7 @@ const PRICE_BUY_RE = new RegExp([
   `${WB_L}наличи[еяю]${WB_R}`,
   // Назван маркетплейс (в т.ч. зарубежный) — ищем товар с ценой,
   // даже если слова «цена» нет
-  `${WB_L}(?:${WB_MARKET_SRC}|${RU_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|kaspi|каспи|amazon[а-яё]*|амазон[а-яё]*|ebay|ибе|allegro|аллегро|rozetka|розетк[а-яё]*|uzum|узум|trendyol|трендиол[а-яё]*|walmart|best[ ]?buy|newegg|onliner|21vek)${WB_R}`,
+  `${WB_L}(?:${WB_MARKET_SRC}|${RU_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет[а-яё]*|aliexpress[а-яё]*|алиэкспресс[а-яё]*|авито|kaspi|каспи|amazon[а-яё]*|амазон[а-яё]*|ebay|ибе|allegro|аллегро|rozetka|розетк[а-яё]*|uzum|узум|trendyol|трендиол[а-яё]*|walmart|best[ ]?buy|newegg|onliner|21vek)${WB_R}`,
 ].join('|'), 'i')
 
 /**
@@ -935,12 +935,12 @@ const QUERY_NOISE_RE = new RegExp([
 /** В цене/покупке лишнее: «где купить чайник и сколько он стоит самый дешёвый» */
 /** Названия площадок (включая зарубежные) — не часть товара в запросе */
 const PRICE_MARKET_WORDS_RE = new RegExp(
-  `(?:^|\\s)(?:на|в|во|с)?\\s*(?:${WB_MARKET_SRC}|${RU_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет|авито|amazon|амазон|ebay|ибе|аллегро|allegro|kaspi|каспи|rozetka|розетка|uzum|узум|trendyol|трендиол|walmart|best\\s*buy|bestbuy|newegg|target|costco|argos|currys|mediamarkt|media\\s*markt|otto|bol\\.com|coolblue|cdiscount|fnac|unieuro|mediaworld|pccomponentes|onliner|21vek|hepsiburada|n11|technodom|технодом|prom\\.ua|olx)(?![а-яёa-z])`,
+  `(?:^|\\s)(?:на|в|во|с)?\\s*(?:${WB_MARKET_SRC}|${RU_MARKET_SRC}|озон[а-яё]*|ozon[а-яё]*|яндекс[ .]?маркет[а-яё]*|market\\.yandex[а-яё]*|yandex[ .]?market[а-яё]*|aliexpress[а-яё]*|алиэкспресс[а-яё]*|авито|amazon|амазон|ebay|ибе|аллегро|allegro|kaspi|каспи|rozetka|розетка|uzum|узум|trendyol|трендиол|walmart|best\\s*buy|bestbuy|newegg|target|costco|argos|currys|mediamarkt|media\\s*markt|otto|bol\\.com|coolblue|cdiscount|fnac|unieuro|mediaworld|pccomponentes|onliner|21vek|hepsiburada|n11|technodom|технодом|prom\\.ua|olx)(?![а-яёa-z])`,
   'gi',
 )
 
 const PRICE_NOISE_RE = new RegExp([
-  `${WB_L}(?:где|сколько|стоит|стоят|сам(?:ый|ая|ое|ые|ого|ой|ую)|подешевле|сейчас|и|он|она|они|так|ну|их|его|её|ее|эти|этот|эту|этих|покажи|показать|сравни(?:ть)?|или|либо)${WB_R}`,
+  `${WB_L}(?:где|сколько|стоит|стоят|сам(?:ый|ая|ое|ые|ого|ой|ую)|подешевле|сейчас|сегодня|и|он|она|они|так|ну|их|его|её|ее|эти|этот|эту|этих|покажи|показать|показывай|сравни(?:ть)?|или|либо|дай|дайте|дадим|найди|найдите|найти|посмотри|посмотреть|настоящ[а-яё]*|ссылк[а-яё]*|товар[а-яё]*|магазин[а-яё]*|наличи[еяю][а-яё]*|купить|куплю|купим|купите)${WB_R}`,
   // Валюты — целыми словами: «лир» в «лирике» и «фунт» в «фундуке» — не цены
   `${WB_L}(?:цена|цены|цену|стоимост[а-яё]*|${BUDGET_CUR_SRC})${WB_R}`,
 ].join('|'), 'gi')
@@ -1146,12 +1146,18 @@ export function buildSearchQuery(command, opts = {}) {
       if (!/site:/i.test(clean)) {
         const wb = WB_MARKET_RE.test(clean)
         const oz = /озон|ozon/i.test(clean)
+        const ae = /aliexpress|алиэкспресс/i.test(clean)
+        const ym = /яндекс\.?\s*маркет|market\.yandex|yandex\.market/i.test(clean)
         const sites = [
           ...(oz ? ['ozon.ru'] : []),
           ...(wb ? ['wildberries.ru'] : []),
+          ...(ae ? ['aliexpress.com', 'aliexpress.ru'] : []),
+          ...(ym ? ['market.yandex.ru'] : []),
           ...namedRuMarkets(clean).map((m) => m.site),
         ]
-        parts.push(sites.length ? sites.map((s) => `site:${s}`).join(' OR ') : 'site:ozon.ru OR site:wildberries.ru')
+        // Площадка не названа — не навязываем Wildberries/Ozon: общий поиск
+        // товаров без site:-ограничения.
+        if (sites.length) parts.push(sites.map((s) => `site:${s}`).join(' OR '))
       }
     }
     return parts.join(' ')
@@ -2981,10 +2987,19 @@ const RELEVANCE_STOPWORDS = new Set([
 const PRICE_PRODUCT_STOPWORDS = new Set([
   'wildberries', 'ozon', 'яндекс', 'маркет', 'market', 'yandex', 'site',
   'ru', 'com', 'kz', 'by', 'am', 'uz', 'ge', 'kg', 'http', 'https', 'www',
-  'цена', 'цены', 'цену', 'стоит', 'стоимость', 'купить', 'куплю', 'руб',
-  'товар', 'ссылка', 'ссылку', 'найди', 'найдите', 'покажи', 'посмотри',
+  'цена', 'цены', 'цену', 'стоит', 'стоимость', 'купить', 'куплю', 'купим', 'купите', 'руб',
+  'товар', 'товары', 'ссылка', 'ссылку', 'ссылки', 'ссылкой', 'найди', 'найдите', 'найти',
+  'покажи', 'показать', 'показывай', 'посмотри', 'посмотреть', 'дай', 'дайте', 'дадим',
+  'сколько', 'где', 'сейчас', 'сегодня', 'настоящ', 'магазин', 'магазины', 'наличие',
   'under', 'over', 'price', 'cost', 'buy', 'shop', 'ozonru', 'wildberriesru',
+  'и', 'или', 'либо', 'на', 'в', 'во', 'с', 'со', 'а', 'но', 'так', 'ну', 'он', 'она', 'они',
 ])
+// Стеммированные формы: корни слов режут окончания, стоп-слова должны
+// совпадать с ними («ссылку» → «ссыл», «покажи» → «пока»).
+for (const _w of [...PRICE_PRODUCT_STOPWORDS]) {
+  if (_w.length >= 6) PRICE_PRODUCT_STOPWORDS.add(_w.slice(0, _w.length - 2))
+  if (_w.length >= 4 && _w.length < 6) PRICE_PRODUCT_STOPWORDS.add(_w)
+}
 export function priceProductRoots(query) {
   const raw = String(query || '').toLowerCase().replace(/ё/g, 'е')
   let cleaned = raw
@@ -2992,6 +3007,7 @@ export function priceProductRoots(query) {
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/\bOR\b/gi, ' ')
   cleaned = cleaned.replace(/wildberries[а-яёa-z.]*|ozon[а-яёa-z.]*|яндекс\.?\s*маркет|market\.yandex|yandex/gi, ' ')
+  cleaned = cleaned.replace(PRICE_NOISE_RE, ' ')
   cleaned = cleaned.replace(purchaseRegionNoise(), ' ')
   const roots = queryRoots(cleaned).filter((r) => !PRICE_PRODUCT_STOPWORDS.has(r) && !/^\d+$/.test(r))
   const en = englishProductWord(cleaned)
@@ -3032,7 +3048,9 @@ const PRODUCT_TERM_GROUPS = [
 const OPTIONAL_PRODUCT_MODIFIERS = [
   'электрическ', 'молот', 'палочк', 'порошок', 'лист', 'сушен', 'свеж',
   'натуральн', 'органическ', 'высш', 'сорт', 'настоящ', 'обычн', 'цельн',
+  'беспроводн', 'проводн', 'портативн',
   'ground', 'whole', 'organic', 'natural', 'powder', 'sticks', 'stick',
+  'wireless', 'portable',
 ]
 
 function normalizeMatchText(text) {
@@ -3145,8 +3163,15 @@ function priceQueryProductText(query) {
     .replace(/site:\S+/gi, ' ')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/\bOR\b/gi, ' ')
-    .replace(/wildberries[а-яёa-z.]*|ozon[а-яёa-z.]*|яндекс\.?\s*маркет|market\.yandex|yandex/gi, ' ')
-    .replace(/цена|цены|цену|стоит|стоимость|купить|куплю|руб(?:ль|ля|лей|лях)?|товар|ссылка|ссылку|найди|покажи|посмотри/gi, ' ')
+    .replace(/wildberries[а-яёa-z.]*|ozon[а-яёa-z.]*|яндекс\.?\s*маркет[а-яё]*|market\.yandex[а-яё]*|yandex\.?\s*market[а-яё]*|aliexpress[а-яёa-z.]*|алиэкспресс[а-яёa-z.]*/gi, ' ')
+  cleaned = cleaned.replace(PRICE_NOISE_RE, ' ')
+  cleaned = cleaned.replace(purchaseRegionNoise(), ' ')
+  // Срезаем висячие предлоги по краям: «цейлонскую корицу в палочках на» →
+  // «цейлонскую корицу в палочках».
+  for (let prev = ''; prev !== cleaned;) {
+    prev = cleaned
+    cleaned = tidyQuery(cleaned.replace(EDGE_PREP_RE, ' '))
+  }
   return tidyQuery(cleaned)
 }
 
@@ -3155,11 +3180,16 @@ export function priceSearchAlternatives(query, seed = '') {
   const product = priceQueryProductText(query) || priceQueryProductText(seed)
   if (!product) return []
   const haystack = `${query || ''} ${seed || ''}`.toLowerCase()
-  const market = /wildberries/i.test(haystack) ? 'wildberries' : (/ozon/i.test(haystack) ? 'ozon' : '')
+  let market = ''
+  let marketDomain = ''
+  if (/wildberries|вайлдберриз|валберис/i.test(haystack)) { market = 'wildberries'; marketDomain = 'wildberries.ru' }
+  else if (/ozon|озон/i.test(haystack)) { market = 'ozon'; marketDomain = 'ozon.ru' }
+  else if (/яндекс\.?\s*маркет|market\.yandex|yandex\.market/i.test(haystack)) { market = 'yandex'; marketDomain = 'market.yandex.ru' }
+  else if (/aliexpress|алиэкспресс/i.test(haystack)) { market = 'aliexpress'; marketDomain = 'aliexpress.com' }
   const alts = []
   if (market) alts.push(tidyQuery(`${product} ${market}`))
   alts.push(tidyQuery(`${product} цена`))
-  if (market === 'wildberries') alts.push(tidyQuery(`${product} wildberries.ru`))
+  if (marketDomain) alts.push(tidyQuery(`${product} ${marketDomain}`))
   const original = normalizeSearchQuery(String(query || ''))
   return [...new Set(alts.filter((a) => a && normalizeSearchQuery(a) !== original))]
 }
@@ -3169,10 +3199,12 @@ export function marketplaceSearchUrl(query) {
   const text = String(query || '').toLowerCase()
   const product = priceQueryProductText(query) || String(query || '').trim()
   const encoded = encodeURIComponent(product || '')
-  if (/wildberries/i.test(text)) return `https://www.wildberries.ru/catalog/0/search.aspx?search=${encoded}`
-  if (/ozon/i.test(text)) return `https://www.ozon.ru/search/?text=${encoded}`
-  if (/яндекс\.?\s*маркет|market\.yandex/i.test(text)) return `https://market.yandex.ru/search?text=${encoded}`
-  return `https://www.wildberries.ru/catalog/0/search.aspx?search=${encoded}`
+  if (/wildberries|вайлдберриз|валберис/i.test(text)) return `https://www.wildberries.ru/catalog/0/search.aspx?search=${encoded}`
+  if (/ozon|озон/i.test(text)) return `https://www.ozon.ru/search/?text=${encoded}`
+  if (/яндекс\.?\s*маркет|market\.yandex|yandex\.market/i.test(text)) return `https://market.yandex.ru/search?text=${encoded}`
+  if (/aliexpress|алиэкспресс/i.test(text)) return `https://aliexpress.ru/wholesale?SearchText=${encoded}`
+  // Площадка не названа — общий поиск товаров, без привязки к Wildberries.
+  return `https://yandex.ru/search/?text=${encoded}`
 }
 
 /** Ключевые корни запроса: «чайники» и «чайник» дают один корень */
@@ -4618,8 +4650,10 @@ function marketplaceToken(text) {
   const t = normPurchase(text)
   const wb = WB_MARKET_RE.test(t)
   const oz = /озон|ozon/i.test(t)
+  const ae = /aliexpress|алиэкспресс/i.test(t)
+  const ym = /яндекс\.?\s*маркет|market\.yandex|yandex\.market/i.test(t)
   // «в валберисе или на озоне» — обе площадки, а не первая из списка
-  const named = [...(wb ? ['wildberries'] : []), ...(oz ? ['ozon'] : []), ...namedRuMarkets(t).map((m) => m.token)]
+  const named = [...(wb ? ['wildberries'] : []), ...(oz ? ['ozon'] : []), ...(ae ? ['aliexpress'] : []), ...(ym ? ['yandexmarket'] : []), ...namedRuMarkets(t).map((m) => m.token)]
   return named.join(' ')
 }
 
