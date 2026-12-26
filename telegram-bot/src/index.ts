@@ -268,12 +268,12 @@ CREATE TABLE IF NOT EXISTS chat_participants ("chat_id" TEXT NOT NULL, "user_id"
 CREATE INDEX IF NOT EXISTS chat_participants_chat_idx ON chat_participants(chat_id);
 CREATE TABLE IF NOT EXISTS news_snapshots ("chat_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "message_id" INTEGER NOT NULL, "created_at" INTEGER NOT NULL, "content" TEXT NOT NULL, PRIMARY KEY(chat_id, user_id, message_id));
 CREATE TABLE IF NOT EXISTS birthdays ("chat_id" TEXT NOT NULL, "username" TEXT NOT NULL, "name" TEXT NOT NULL DEFAULT '', "month" INTEGER NOT NULL, "day" INTEGER NOT NULL, "sent_year" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, username));
-CREATE TABLE IF NOT EXISTS "GroupMemory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "authorUserId" TEXT, "authorLabel" TEXT NOT NULL DEFAULT '', "content" TEXT NOT NULL, "category" TEXT NOT NULL DEFAULT 'fact', "createdAt" TEXT NOT NULL, "lastUsedAt" TEXT, "useCount" INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS "GroupMemory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "authorUserId" TEXT, "authorLabel" TEXT NOT NULL DEFAULT '', "content" TEXT NOT NULL, "category" TEXT NOT NULL DEFAULT 'fact', "createdAt" TEXT NOT NULL, "lastUsedAt" TEXT, "useCount" INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId","id");
 CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_t_idx" ON "GroupChatterBuffer"("chatId","t");
-CREATE UNIQUE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_msgId_key" ON "GroupChatterBuffer"("chatId","msgId") WHERE "msgId" IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_threadId_msgId_key" ON "GroupChatterBuffer"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
 CREATE TABLE IF NOT EXISTS "ProcessedUpdate" ("update_id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL DEFAULT 'processing', "started_at" INTEGER NOT NULL, "finished_at" INTEGER, "counter_incremented" INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS "ProcessedUpdate_finished_at_idx" ON "ProcessedUpdate"("finished_at");
 CREATE TABLE IF NOT EXISTS "SelfAnalysisRun" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "runAt" TEXT NOT NULL, "periodStart" TEXT, "periodEnd" TEXT, "summary" TEXT NOT NULL DEFAULT '', "issuesJson" TEXT NOT NULL DEFAULT '[]', "suggestionsJson" TEXT NOT NULL DEFAULT '[]', "tokensUsed" INTEGER NOT NULL DEFAULT 0, "model" TEXT NOT NULL DEFAULT '', "status" TEXT NOT NULL DEFAULT 'done');
@@ -299,6 +299,8 @@ async function migrateSchema(db: any): Promise<void> {
     'ALTER TABLE ChatMessage ADD COLUMN userId TEXT',
     'ALTER TABLE ChatMemory ADD COLUMN userId TEXT',
     'ALTER TABLE GroupCorrection ADD COLUMN sourceMessageId INTEGER',
+    'ALTER TABLE GroupChatterBuffer ADD COLUMN thread_id TEXT NOT NULL DEFAULT \'\'',
+    'ALTER TABLE GroupMemory ADD COLUMN thread_id TEXT NOT NULL DEFAULT \'\'',
     "ALTER TABLE music_tracks ADD COLUMN shared_by_user_id TEXT NOT NULL DEFAULT ''",
   ]) {
     try { await db.exec(sql) } catch (e: any) {
@@ -313,6 +315,12 @@ async function migrateSchema(db: any): Promise<void> {
   try { await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ChatMemory_chatId_userId_content_key ON ChatMemory("chatId","userId","content")') } catch { /* ignore */ }
   try { await db.exec('UPDATE ChatMessage SET userId = chatId WHERE userId IS NULL') } catch { /* ignore */ }
   try { await db.exec('UPDATE ChatMemory SET userId = chatId WHERE userId IS NULL') } catch { /* ignore */ }
+  // Thread isolation indexes for GroupChatterBuffer/GroupMemory.
+  try { await db.exec('DROP INDEX IF EXISTS GroupChatterBuffer_chatId_msgId_key') } catch { /* ignore */ }
+  try { await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS GroupChatterBuffer_chatId_threadId_msgId_key ON GroupChatterBuffer("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL') } catch { /* ignore */ }
+  try { await db.exec('CREATE INDEX IF NOT EXISTS GroupChatterBuffer_chatId_threadId_t_idx ON GroupChatterBuffer("chatId","thread_id","t")') } catch { /* ignore */ }
+  try { await db.exec('CREATE INDEX IF NOT EXISTS GroupMemory_chatId_threadId_id_idx ON GroupMemory("chatId","thread_id","id")') } catch { /* ignore */ }
+  // Legacy rows keep thread_id = '' (already default).
 }
 
 async function ensureSchema(env: Env): Promise<any | null> {
@@ -644,16 +652,17 @@ async function saveFact(chatId: number, userId: number, fact: string, env: Env):
 
 const groupMemoryExtractedAt = new Map<number, number>() // chatId -> timestamp последнего извлечения
 const groupMemoryProcessedUpTo = new Map<number, number>() // chatId -> id последнего обработанного сообщения groupChatter (кэш)
-const groupMemoryCursorCache = new Map<number, number>() // chatId -> lastProcessedId (кэш D1)
+const groupMemoryCursorCache = new Map<string, number>() // chatId:threadId -> lastProcessedId (кэш D1)
 
-async function loadGroupMemoryCursor(chatId: number, env: Env): Promise<number> {
-  if (groupMemoryCursorCache.has(chatId)) return groupMemoryCursorCache.get(chatId) || 0
+async function loadGroupMemoryCursor(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<number> {
+  const key = `${chatId}:${threadId == null ? '' : String(threadId).trim()}`
+  if (groupMemoryCursorCache.has(key)) return groupMemoryCursorCache.get(key) || 0
   const db = await ensureSchema(env)
   if (!db) return groupMemoryProcessedUpTo.get(chatId) || 0
   try {
-    const res = await db.prepare("SELECT lastProcessedId FROM GroupMemoryCursor WHERE chatId = ?").bind(String(chatId)).all()
+    const res = await db.prepare("SELECT lastProcessedId FROM GroupMemoryCursor WHERE chatId = ?").bind(key).all()
     const val = Number(res?.results?.[0]?.lastProcessedId) || 0
-    groupMemoryCursorCache.set(chatId, val)
+    groupMemoryCursorCache.set(key, val)
     return val
   } catch (e) {
     console.error('loadGroupMemoryCursor error', e)
@@ -661,28 +670,29 @@ async function loadGroupMemoryCursor(chatId: number, env: Env): Promise<number> 
   }
 }
 
-async function saveGroupMemoryCursor(chatId: number, oldCursor: number, newCursor: number, env: Env): Promise<boolean> {
+async function saveGroupMemoryCursor(chatId: number, threadId: string | number | null | undefined, oldCursor: number, newCursor: number, env: Env): Promise<boolean> {
+  const key = `${chatId}:${threadId == null ? '' : String(threadId).trim()}`
   const db = await ensureSchema(env)
   if (!db) {
     groupMemoryProcessedUpTo.set(chatId, newCursor)
-    groupMemoryCursorCache.set(chatId, newCursor)
+    groupMemoryCursorCache.set(key, newCursor)
     return true
   }
   try {
     // Optimistic lock: обновляем только если cursor не изменился
-    const res = await db.prepare("UPDATE GroupMemoryCursor SET lastProcessedId = ?, updatedAt = ? WHERE chatId = ? AND lastProcessedId = ?").bind(newCursor, new Date().toISOString(), String(chatId), oldCursor).run()
+    const res = await db.prepare("UPDATE GroupMemoryCursor SET lastProcessedId = ?, updatedAt = ? WHERE chatId = ? AND lastProcessedId = ?").bind(newCursor, new Date().toISOString(), key, oldCursor).run()
     const changed = Number(res?.meta?.changes) || 0
     if (changed > 0) {
       groupMemoryProcessedUpTo.set(chatId, newCursor)
-      groupMemoryCursorCache.set(chatId, newCursor)
+      groupMemoryCursorCache.set(key, newCursor)
       return true
     }
     // Если записи нет — вставляем
-    const ins = await db.prepare("INSERT OR IGNORE INTO GroupMemoryCursor (chatId, lastProcessedId, updatedAt) VALUES (?,?,?)").bind(String(chatId), newCursor, new Date().toISOString()).run()
+    const ins = await db.prepare("INSERT OR IGNORE INTO GroupMemoryCursor (chatId, lastProcessedId, updatedAt) VALUES (?,?,?)").bind(key, newCursor, new Date().toISOString()).run()
     const insChanged = Number(ins?.meta?.changes) || 0
     if (insChanged > 0) {
       groupMemoryProcessedUpTo.set(chatId, newCursor)
-      groupMemoryCursorCache.set(chatId, newCursor)
+      groupMemoryCursorCache.set(key, newCursor)
       return true
     }
     return false
@@ -765,7 +775,8 @@ async function saveGroupChatterCounterDb(chatId: number, count: number, env: Env
   } catch (e) { console.error('saveGroupChatterCounterDb error', e) }
 }
 
-async function saveGroupMemory(chatId: number, authorUserId: string | null, authorLabel: string, content: string, category: string, env: Env): Promise<boolean> {
+async function saveGroupMemory(chatId: number, authorUserId: string | null, authorLabel: string, content: string, category: string, env: Env, threadId?: string | number | null): Promise<boolean> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const text = String(content || '').trim().slice(0, 300)
   if (!text || text.length < 5) return false
   // Фильтр секретов
@@ -787,8 +798,8 @@ async function saveGroupMemory(chatId: number, authorUserId: string | null, auth
       // Удаляем самые старые с низким useCount (кроме важных событий)
       await db.prepare("DELETE FROM GroupMemory WHERE chatId = ? AND id IN (SELECT id FROM GroupMemory WHERE chatId = ? AND category NOT IN ('event','agreement') ORDER BY useCount ASC, createdAt ASC LIMIT 5)").bind(String(chatId), String(chatId)).run()
     }
-    await db.prepare('INSERT INTO GroupMemory (chatId, authorUserId, authorLabel, content, category, createdAt, lastUsedAt, useCount) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(String(chatId), authorUserId ? String(authorUserId) : null, String(authorLabel || '').slice(0, 60), text, String(category || 'fact').slice(0, 20), new Date().toISOString(), null, 0).run()
+    await db.prepare('INSERT INTO GroupMemory (chatId, thread_id, authorUserId, authorLabel, content, category, createdAt, lastUsedAt, useCount) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(String(chatId), threadIdStr, authorUserId ? String(authorUserId) : null, String(authorLabel || '').slice(0, 60), text, String(category || 'fact').slice(0, 20), new Date().toISOString(), null, 0).run()
     return true
   } catch (e) {
     console.error('saveGroupMemory error', e)
@@ -796,11 +807,12 @@ async function saveGroupMemory(chatId: number, authorUserId: string | null, auth
   }
 }
 
-async function loadGroupMemories(chatId: number, env: Env, limit: number = 100): Promise<Array<{ id: number; authorLabel: string; content: string; category: string; createdAt: string; lastUsedAt: string | null; useCount: number }>> {
+async function loadGroupMemories(chatId: number, env: Env, limit: number = 100, threadId?: string | number | null): Promise<Array<{ id: number; authorLabel: string; content: string; category: string; createdAt: string; lastUsedAt: string | null; useCount: number }>> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const db = await ensureSchema(env)
   if (!db) return []
   try {
-    const res = await db.prepare("SELECT id, authorLabel, content, category, createdAt, lastUsedAt, useCount FROM GroupMemory WHERE chatId = ? ORDER BY id DESC LIMIT ?").bind(String(chatId), limit).all()
+    const res = await db.prepare("SELECT id, authorLabel, content, category, createdAt, lastUsedAt, useCount FROM GroupMemory WHERE chatId = ? AND thread_id = ? ORDER BY id DESC LIMIT ?").bind(String(chatId), threadIdStr, limit).all()
     return (res?.results ?? []).map((r: any) => ({
       id: Number(r.id),
       authorLabel: String(r.authorLabel || ''),
@@ -858,14 +870,15 @@ async function clearGroupMemories(chatId: number, env: Env): Promise<void> {
 }
 
 /** Гибридное извлечение воспоминаний: запускается, если есть ≥5 новых реплик в буфере. */
-async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void> {
+async function maybeExtractGroupMemories(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<void> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   // Всегда читаем буфер из D1: in-memory кэш изолята ненадёжен,
   // иначе автоматическое извлечение не срабатывает между cold start.
   const db0 = await ensureSchema(env)
   let buf: any[] = []
   if (db0) {
     try {
-      const res = await db0.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+      const res = await db0.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t ASC').bind(String(chatId), threadIdStr).all()
       buf = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: Number(r.t), msgId: r.msgId != null ? Number(r.msgId) : undefined }))
       if (buf.length) groupChatter.set(chatId, buf)
     } catch (e) { console.error('maybeExtract load error', e) }
@@ -873,7 +886,7 @@ async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void
   if (!buf.length) buf = groupChatter.get(chatId) || []
   if (buf.length < 5) return
   // Загружаем cursor из D1 (персистентный)
-  const lastProcessed = await loadGroupMemoryCursor(chatId, env)
+  const lastProcessed = await loadGroupMemoryCursor(chatId, threadIdStr, env)
   const newMsgs = buf.filter((m) => (m.msgId || m.t || 0) > lastProcessed)
   if (newMsgs.length < 5) {
     console.log(`[GM] chat=${chatId} buf=${buf.length} new=${newMsgs.length} lastProcessed=${lastProcessed} — мало новых, пропуск`)
@@ -890,12 +903,12 @@ async function maybeExtractGroupMemories(chatId: number, env: Env): Promise<void
     const extracted = await extractGroupMemories(contextText, env)
     console.log(`[GM] chat=${chatId} extracted=${extracted.length} items: ${JSON.stringify(extracted)}`)
     for (const e of extracted) {
-      await saveGroupMemory(chatId, null, e.who, e.what, e.category, env)
+      await saveGroupMemory(chatId, null, e.who, e.what, e.category, env, threadIdStr)
     }
     // Обновляем cursor ТОЛЬКО после успешного извлечения и сохранения
     const maxId = Math.max(...newMsgs.map((m) => m.msgId || m.t || 0))
     if (maxId > 0) {
-      const saved = await saveGroupMemoryCursor(chatId, lastProcessed, maxId, env)
+      const saved = await saveGroupMemoryCursor(chatId, threadIdStr, lastProcessed, maxId, env)
       if (!saved) {
         console.error('maybeExtractGroupMemories: cursor update failed (concurrent?)')
       }
@@ -1086,13 +1099,14 @@ async function recordGroupChatter(chatId: number, msg: any, on: boolean, env: En
     : `[канал: ${String(senderChat?.title || 'канал').replace(/\s+/g, ' ').trim().slice(0, 40) || 'канал'}]`
   const t = Date.now()
   const msgId = msg?.message_id
+  const threadIdStr = Number.isFinite(threadId) && threadId !== 0 ? String(threadId) : ''
   const entry = { who, text: text.slice(0, 200), t, msgId }
   let buf = groupChatter.get(chatId)
   if (!buf || !buf.length) {
     const db0 = await ensureSchema(env)
     if (db0) {
       try {
-        const res = await db0.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+        const res = await db0.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t ASC').bind(String(chatId), threadIdStr).all()
         buf = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: Number(r.t), msgId: r.msgId != null ? Number(r.msgId) : undefined }))
       } catch (e) { console.error('recordGroupChatter load error', e); buf = [] }
     } else {
@@ -1107,21 +1121,22 @@ async function recordGroupChatter(chatId: number, msg: any, on: boolean, env: En
   const db = await ensureSchema(env)
   if (db) {
     try {
-      await db.prepare('INSERT INTO GroupChatterBuffer (chatId, msgId, who, text, t) VALUES (?,?,?,?,?) ON CONFLICT(chatId, msgId) WHERE msgId IS NOT NULL DO NOTHING').bind(String(chatId), msgId, who, text.slice(0, 200), t).run()
-      await db.prepare('DELETE FROM GroupChatterBuffer WHERE chatId = ? AND id NOT IN (SELECT id FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t DESC LIMIT ?)').bind(String(chatId), String(chatId), GROUP_CHATTER_MAX).run()
+      await db.prepare('INSERT INTO GroupChatterBuffer (chatId, thread_id, msgId, who, text, t) VALUES (?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING').bind(String(chatId), threadIdStr, msgId, who, text.slice(0, 200), t).run()
+      await db.prepare('DELETE FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? AND id NOT IN (SELECT id FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t DESC LIMIT ?)').bind(String(chatId), threadIdStr, String(chatId), threadIdStr, GROUP_CHATTER_MAX).run()
     } catch (e) { console.error('recordGroupChatter persist error', e) }
   }
 }
 
 /** Блок «свежий контекст группы» для промпта; протухшее подчистим. '' если тишина. */
-async function buildGroupContext(chatId: number, on: boolean, env: Env): Promise<string> {
+async function buildGroupContext(chatId: number, threadId: string | number | null | undefined, on: boolean, env: Env): Promise<string> {
   if (!on) return ''
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   let buf = groupChatter.get(chatId) || []
   if (!buf.length) {
     const db = await ensureSchema(env)
     if (db) {
       try {
-        const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+        const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t ASC').bind(String(chatId), threadIdStr).all()
         const loaded = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: r.t, msgId: r.msgId }))
         if (loaded.length) { buf = loaded; groupChatter.set(chatId, buf) }
       } catch (e) { console.error('buildGroupContext load error', e) }
@@ -1140,14 +1155,15 @@ async function buildGroupContext(chatId: number, on: boolean, env: Env): Promise
 /** Расширенная история группового разговора для ответа на вопросы о прошлом.
  *  Источники: GroupChatterBuffer (последние реплики) + GroupMemory (факты/события).
  *  Возвращает текстовый блок. Если данных нет — пустая строка. */
-async function buildGroupHistoryContext(chatId: number, env: Env): Promise<string> {
+async function buildGroupHistoryContext(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<string> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const lines: string[] = []
   const db = await ensureSchema(env)
   // 1) GroupChatterBuffer — последние реплики с авторами и временем
   let buf: Array<{ who: string; text: string; t: number; msgId?: number }> = []
   if (db) {
     try {
-      const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t ASC').bind(String(chatId)).all()
+      const res = await db.prepare('SELECT msgId, who, text, t FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t ASC').bind(String(chatId), threadIdStr).all()
       buf = (res?.results || []).map((r: any) => ({ who: r.who, text: r.text, t: Number(r.t), msgId: r.msgId != null ? Number(r.msgId) : undefined }))
     } catch (e) { console.error('buildGroupHistoryContext buf error', e) }
   }
@@ -1161,7 +1177,7 @@ async function buildGroupHistoryContext(chatId: number, env: Env): Promise<strin
   }
   // 2) GroupMemory — важные факты/события/договорённости
   try {
-    const mems = await loadGroupMemories(chatId, env, 100)
+    const mems = await loadGroupMemories(chatId, env, 100, threadIdStr)
     // Хронологический порядок для точности последовательности
     mems.reverse()
     if (mems.length) {
@@ -3605,16 +3621,17 @@ export async function deleteGroupMemoryExport(chatId: number, id: number, env: E
 export async function clearGroupMemoriesExport(chatId: number, env: Env): Promise<void> {
   return clearGroupMemories(chatId, env)
 }
-export async function loadGroupMemoryCursorExport(chatId: number, env: Env): Promise<number> {
-  return loadGroupMemoryCursor(chatId, env)
+export async function loadGroupMemoryCursorExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<number> {
+  return loadGroupMemoryCursor(chatId, threadId, env)
 }
-export async function saveGroupMemoryCursorExport(chatId: number, oldCursor: number, newCursor: number, env: Env): Promise<boolean> {
-  return saveGroupMemoryCursor(chatId, oldCursor, newCursor, env)
+export async function saveGroupMemoryCursorExport(chatId: number, threadId: string | number | null | undefined, oldCursor: number, newCursor: number, env: Env): Promise<boolean> {
+  return saveGroupMemoryCursor(chatId, threadId, oldCursor, newCursor, env)
 }
 export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, deps: MessageDeps = {}): Promise<void> {
   const isPrivate = msg.chat?.type === 'private'
   const isGroup = !isPrivate
   const chatId: number = msg.chat?.id
+  const threadId: number | undefined = msg?.message_thread_id ?? msg?.reply_to_message?.message_thread_id
   const userId: number = Number(msg.from?.id ?? chatId)
   const senderProfile = normalizeTelegramSender(msg.from)
   const authorLabel: string = senderProfile.label
@@ -3704,7 +3721,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }
     let total = 0
     for (const c of chats) {
-      try { await maybeExtractGroupMemories(c, env); total++ } catch (e) { console.error('manual extract err', e) }
+      try { await maybeExtractGroupMemories(c, null, env); total++ } catch (e) { console.error('manual extract err', e) }
     }
     const cnt = await loadAllGroupMemories(env, 1000)
     await sendMessage(token, chatId, `Извлечение запущено для ${chats.length} чатов. Всего воспоминаний: ${cnt.length}`)
@@ -3719,7 +3736,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       groupMemoryOwnerList.set(chatId, all.map((m) => ({ chatId: m.chatId, id: m.id })))
       setTimeout(() => groupMemoryOwnerList.delete(chatId), 5 * 60 * 1000)
     } else {
-      const g = await loadGroupMemories(chatId, env, 100)
+      const g = await loadGroupMemories(chatId, env, 100, threadId)
       mems = g.map((m) => ({ chatId: String(chatId), id: m.id, authorLabel: m.authorLabel, content: m.content, category: m.category, createdAt: m.createdAt }))
     }
     if (!mems.length) {
@@ -3745,7 +3762,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       await sendMessage(token, chatId, `Удалила воспоминание ${num}.`)
       return
     }
-    const mems = await loadGroupMemories(chatId, env, 100)
+    const mems = await loadGroupMemories(chatId, env, 100, threadId)
     if (num < 1 || num > mems.length) {
       await sendMessage(token, chatId, `Нет воспоминания с номером ${num}. Всего: ${mems.length}`, isPrivate ? undefined : msg.message_id)
       return
@@ -4160,7 +4177,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       await recordGroupChatter(chatId, msg, chatterOn, env)
       // Извлечение воспоминаний при каждом сообщении (защита 2 мин + >=5 новых внутри)
       if (isGroup && chatterOn) {
-        const extractPromise = maybeExtractGroupMemories(chatId, env).catch((e) => console.error('bg extract err', e))
+        const extractPromise = maybeExtractGroupMemories(chatId, threadId, env).catch((e) => console.error('bg extract err', e))
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(extractPromise)
       }
       // Счётчик «тишины»: если накопилось достаточно реплик — с шансом вмешиваемся (только в нужном чате). Счётчик в D1, чтобы cold start не сбрасывал.
@@ -4226,7 +4243,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
               geminiModel: env.GEMINI_MODEL || '',
               webContext: '',
               memory: await loadFacts(chatId, userId, env),
-              groupMemory: (await loadGroupMemories(chatId, env, 100)).map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content}`),
+                             groupMemory: (await loadGroupMemories(chatId, env, 100, threadId)).map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content}`),
               senderContext: '',
               groupChatter: groupContextText,
               hostileToBot: false,
@@ -4856,7 +4873,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         webContext: '',
         memory: qFacts,
         senderContext,
-        groupChatter: isPrivate ? '' : await buildGroupContext(chatId, chatterOn, env),
+        groupChatter: isPrivate ? '' : await buildGroupContext(chatId, threadId, chatterOn, env),
         hostileToBot,
         tz,
       })
@@ -5028,16 +5045,16 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const memoryFacts = await loadFacts(chatId, userId, env)
   // Извлечение воспоминаний из буфера (если >=5 новых реплик)
   if (isGroup) {
-    try { await maybeExtractGroupMemories(chatId, env) } catch (e) { console.error('extract err', e) }
+    try { await maybeExtractGroupMemories(chatId, threadId, env) } catch (e) { console.error('extract err', e) }
   }
   // Загрузка воспоминаний группы для контекста
-  const groupMemoryList = isGroup ? await loadGroupMemories(chatId, env, 100) : []
+  const groupMemoryList = isGroup ? await loadGroupMemories(chatId, env, 100, threadId) : []
   // Не повторять воспоминания, использованные за последние 24 часа
   const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000
   const freshMemories = groupMemoryList.filter((m) => !m.lastUsedAt || new Date(m.lastUsedAt).getTime() < oneDayAgo)
   const groupMemoryStrings = freshMemories.map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU')})`)
   // Расширенная история группового разговора — только для вопросов о прошлом
-  const groupHistoryContext = (isGroup && isGroupHistoryQuestion(command)) ? await buildGroupHistoryContext(chatId, env) : ''
+  const groupHistoryContext = (isGroup && isGroupHistoryQuestion(command)) ? await buildGroupHistoryContext(chatId, threadId, env) : ''
 
   // 2а) Сначала интернет, потом ответ: поиск на КАЖДЫЙ вопрос (v0.3.19, не
   // только по ключевым словам — владелец попросил «хоть что спрошу — должна
@@ -5512,7 +5529,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     groupMemory: groupMemoryStrings,
     groupHistoryContext,
     senderContext,
-    groupChatter: isPrivate ? '' : await buildGroupContext(chatId, chatterOn, env),
+    groupChatter: isPrivate ? '' : await buildGroupContext(chatId, threadId, chatterOn, env),
     experience: allExperienceStrings,
     hostileToBot,
     trackContext,

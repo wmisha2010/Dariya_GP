@@ -49,13 +49,15 @@ function fakeGroupDb() {
           return {
             async run() {
               if (/INSERT INTO GroupMemory/i.test(q)) {
-                const [chatId, authorUserId, authorLabel, content, category, createdAt, lastUsedAt, useCount] = args
+                const [chatId, threadId, authorUserId, authorLabel, content, category, createdAt, lastUsedAt, useCount] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
                 // дедуп по content
-                const dup = groupMemories.some((m) => String(m.chatId) === String(chatId) && m.content === String(content))
+                const dup = groupMemories.some((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && m.content === String(content))
                 if (dup) return { success: true, meta: { changes: 0 } }
                 groupMemories.push({
                   id: groupMemories.length + 1,
                   chatId: String(chatId),
+                  threadId: threadIdStr,
                   authorUserId: authorUserId ? String(authorUserId) : null,
                   authorLabel: String(authorLabel || ''),
                   content: String(content),
@@ -111,8 +113,9 @@ function fakeGroupDb() {
                 return { results: groupMemories.filter((m) => String(m.chatId) === String(chatId)).map((m) => ({ id: m.id, content: m.content })) }
               }
               if (/SELECT id, authorLabel, content, category, createdAt, lastUsedAt, useCount FROM GroupMemory WHERE chatId = \?/i.test(q)) {
-                const [chatId, limit] = args
-                return { results: groupMemories.filter((m) => String(m.chatId) === String(chatId)).slice(0, Number(limit) || 100).map((m) => ({ id: m.id, authorLabel: m.authorLabel, content: m.content, category: m.category, createdAt: m.createdAt, lastUsedAt: m.lastUsedAt, useCount: m.useCount })) }
+                const [chatId, threadId, limit] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                return { results: groupMemories.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr).slice(0, Number(limit) || 100).map((m) => ({ id: m.id, authorLabel: m.authorLabel, content: m.content, category: m.category, createdAt: m.createdAt, lastUsedAt: m.lastUsedAt, useCount: m.useCount })) }
               }
               if (/SELECT lastProcessedId FROM GroupMemoryCursor WHERE chatId = \?/i.test(q)) {
                 const [chatId] = args
@@ -211,14 +214,14 @@ console.log('\n── GroupMemory: cursor persist ──')
 {
   const db = fakeGroupDb()
   const e = { ...env, DB: db }
-  const c0 = await loadGroupMemoryCursor(4, e)
+     const c0 = await loadGroupMemoryCursor(4, null, e)
   check('начальный cursor = 0', c0 === 0)
-  const saved = await saveGroupMemoryCursor(4, 0, 100, e)
+     const saved = await saveGroupMemoryCursor(4, null, 0, 100, e)
   check('save cursor успешно', saved === true)
   const c1 = await loadGroupMemoryCursor(4, e)
   check('cursor после сохранения = 100', c1 === 100)
   // optimistic lock: старый cursor не совпадает
-  const fail = await saveGroupMemoryCursor(4, 0, 200, e)
+     const fail = await saveGroupMemoryCursor(4, null, 0, 200, e)
   check('optimistic lock: устаревший cursor отклонён', fail === false)
   const c2 = await loadGroupMemoryCursor(4, e)
   check('cursor не изменился', c2 === 100)
