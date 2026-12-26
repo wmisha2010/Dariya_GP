@@ -46,6 +46,7 @@ import {
   resetCoarenaBreaker,
   withImageParts,
   VISION_OPENROUTER,
+  OPENROUTER_CHAIN,
   transcribeAudio,
   speakText,
   speakTextWeb,
@@ -3971,5 +3972,71 @@ check('IMF parse: more', parseInternetMusicFollowUp('Ещё').action == 'more')
 check('IMF parse: list', parseInternetMusicFollowUp('Покажи список его песен').action == 'list')
 check('IMF parse: version', parseInternetMusicFollowUp('Другую').action == 'version')
 check('IMF parse: send', parseInternetMusicFollowUp('Скинь её ещё раз').action == 'send')
+
+console.log('── OpenRouter: не более 3 моделей в запросе ──')
+{
+  const realFetch = globalThis.fetch
+  const realErr = console.error
+  console.error = () => {}
+  const captureModels = async (opts) => {
+    let models = null
+    globalThis.fetch = async (url, init) => {
+      const u = String(url)
+      if (u.includes('openrouter.ai')) {
+        try { models = JSON.parse(init.body).models } catch { models = null }
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 })
+      }
+      return new Response('unexpected', { status: 500 })
+    }
+    try {
+      await askLLM([{ role: 'user', content: 'тест' }], { ...opts, openrouterKey: 'ok' })
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    return models
+  }
+  try {
+    const m1 = await captureModels({ openrouterModel: 'primary/model' })
+    check('openrouter text: не более 3 моделей', Array.isArray(m1) && m1.length <= 3)
+    check('openrouter text: primary первый', m1?.[0] === 'primary/model')
+    const m2 = await captureModels({ openrouterModel: OPENROUTER_CHAIN[0] })
+    check('openrouter dup primary: не более 3 моделей', Array.isArray(m2) && m2.length <= 3)
+    const m3 = await captureModels({ openrouterModel: 'primary/model', photo: { b64: 'A'.repeat(60), mime: 'image/jpeg' } })
+    check('openrouter vision: не более 3 моделей', Array.isArray(m3) && m3.length <= 3)
+    check('openrouter vision: vision-модель в списке', m3?.includes(VISION_OPENROUTER[0]))
+  } finally {
+    globalThis.fetch = realFetch
+    console.error = realErr
+  }
+}
+
+console.log('── Coarena HTTP 503: fallback на следующий провайдер ──')
+{
+  const realFetch = globalThis.fetch
+  const realErr = console.error
+  console.error = () => {}
+  let openrouterCalled = false
+  globalThis.fetch = async (url, init) => {
+    const u = String(url)
+    if (u.includes('coarena.ai')) {
+      return new Response('service unavailable', { status: 503 })
+    }
+    if (u.includes('openrouter.ai')) {
+      openrouterCalled = true
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Ответ OpenRouter' } }] }), { status: 200 })
+    }
+    return new Response('unexpected', { status: 500 })
+  }
+  try {
+    resetCoarenaBreaker()
+    const reply = await askLLM([{ role: 'user', content: 'привет' }], { coarenaKey: 'k', openrouterKey: 'ok' })
+    check('coarena 503: OpenRouter вызван', openrouterCalled)
+    check('coarena 503: ответ получен от OpenRouter', reply === 'Ответ OpenRouter')
+  } finally {
+    globalThis.fetch = realFetch
+    console.error = realErr
+  }
+}
+
 console.log(`\nИтого: ${passed} прошло, ${failed} упало`)
 process.exit(failed ? 1 : 0)

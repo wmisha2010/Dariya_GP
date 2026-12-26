@@ -3168,6 +3168,22 @@ function chatterMsg(id, chatId = -1002565914866, threadId = 2) {
   check('parallel updates: сообщение обработано один раз', sentMessages.length - beforeSent <= 1)
 }
 
+
+
+// ── ProcessedUpdate: D1 internal error при регистрации не теряет update ──
+{
+  const brokenDb = { async exec() { throw new Error('D1 internal error') }, prepare() { throw new Error('D1 internal error') } }
+  const beforeSent = sentMessages.length
+  const res = await handleWebhook(new Request('https://daria-bot.example/telegram-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': crypto.createHash('sha256').update('test-token:daria-webhook').digest('hex') },
+    body: JSON.stringify({ update_id: 989002, message: { message_id: 19602, date: Math.floor(Date.now() / 1000), chat: { id: 55, type: 'private' }, from: { id: 55, is_bot: false, first_name: 'Даниил' }, text: '/start' } }),
+  }), { ...env, DB: brokenDb }, ctx)
+  await Promise.all(bg.splice(0))
+  check('D1 internal: ответ 200', res.status === 200)
+  check('D1 internal: сообщение обработано', sentMessages.length > beforeSent)
+}
+
 // ── Очистка старых ProcessedUpdate без затрагивания свежих ──
 {
   const { db, processed } = makeAtomicDb(0)
@@ -3364,6 +3380,41 @@ function chatterMsg(id, chatId = -1002565914866, threadId = 2) {
   const id1 = await saveGroupCorrection(1, 'u', 'label', 'Первое правило', 'fact', 1, env2, 101)
   const id2 = await saveGroupCorrection(1, 'u', 'label', 'Второе правило', 'fact', 1, env2, 102)
   check('GroupCorrection normal: разные сообщения сохраняются', id1 != null && id2 != null && rows.length === 2)
+}
+
+
+// ── GroupCorrection: параллельная запись того же сообщения ──
+{
+  const { db, rows } = makeCorrectionDb()
+  const env2 = { ...env, DB: db }
+  const [id1, id2] = await Promise.all([
+    saveGroupCorrection(1, 'u', 'label', 'Параллельное правило', 'fact', 1, env2, 200),
+    saveGroupCorrection(1, 'u', 'label', 'Параллельное правило', 'fact', 1, env2, 200),
+  ])
+  check('GroupCorrection parallel: одна запись создана', (id1 != null) !== (id2 != null) || rows.length <= 1)
+  check('GroupCorrection parallel: не более одной записи', rows.length === 1)
+}
+
+// ── GroupCorrection: NULL sourceMessageId не блокирует разные записи ──
+{
+  const { db, rows } = makeCorrectionDb()
+  const env2 = { ...env, DB: db }
+  const id1 = await saveGroupCorrection(1, 'u', 'label', 'Правило без msgId один', 'fact', 1, env2, null)
+  const id2 = await saveGroupCorrection(1, 'u', 'label', 'Правило без msgId два', 'fact', 1, env2, null)
+  check('GroupCorrection null msgId: первая запись создана', id1 != null)
+  check('GroupCorrection null msgId: вторая запись создана', id2 != null)
+  check('GroupCorrection null msgId: две записи в базе', rows.length === 2)
+}
+
+// ── GroupCorrection: NULL sourceMessageId не дедуплицирует по id ──
+{
+  const { db, rows } = makeCorrectionDb()
+  const env2 = { ...env, DB: db }
+  const id1 = await saveGroupCorrection(1, 'u', 'label', 'Текст А', 'fact', 1, env2, null)
+  const id2 = await saveGroupCorrection(1, 'u', 'label', 'Текст Б', 'fact', 1, env2, 300)
+  check('GroupCorrection mixed msgId: null-запись создана', id1 != null)
+  check('GroupCorrection mixed msgId: запись с id создана', id2 != null)
+  check('GroupCorrection mixed msgId: обе записи в базе', rows.length === 2)
 }
 
 // ── GroupChatter сохраняет порог и вероятность ──
