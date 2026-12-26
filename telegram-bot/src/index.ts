@@ -4157,15 +4157,6 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     await sendMessage(token, chatId, 'Эта функция доступна только владельцу бота.')
     return
   }
-  if (isPrivate && isOwner && (await isOwnerGroupHistoryTrigger(text, env))) {
-    ownerGroupHistoryAt.set(userId, Date.now())
-    const reply = await answerOwnerGroupHistory(chatId, userId, text, env)
-    const replyText = String(reply || '').trim() || 'Не смогла ответить.'
-    await sendMessage(token, chatId, replyText)
-    await appendMessage(chatId, userId, 'user', text, env)
-    await appendMessage(chatId, userId, 'assistant', replyText, env)
-    return
-  }
   // Отладка для владельца в личке
   if (isOwner && isPrivate && /^проверь\s+память$/i.test(lowerText)) {
     const db = await ensureSchema(env)
@@ -4784,6 +4775,19 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const sendPhotoReplyStopped = async (t: string, c: number, body: string, url: string, replyTo?: number) => { stopTyping(); return sendPhotoReply(t, c, body, url, replyTo) }
   const sendPhotoStopped: typeof sendPhoto = async (t, c, b64, mime, cap, replyTo) => { stopTyping(); return sendPhoto(t, c, b64, mime, cap, replyTo) }
   const sendDocumentStopped: typeof sendDocument = async (t, c, b64, mime, cap, replyTo) => { stopTyping(); return sendDocument(t, c, b64, mime, cap, replyTo) }
+
+  // Личный доступ владельца к истории группового диалога (только чтение).
+  // Запускается после старта индикатора «печатает…», чтобы LLM-запрос
+  // показывал typing до получения ответа.
+  if (isPrivate && isOwner && (await isOwnerGroupHistoryTrigger(text, env))) {
+    ownerGroupHistoryAt.set(userId, Date.now())
+    const reply = await answerOwnerGroupHistory(chatId, userId, text, env)
+    const replyText = String(reply || '').trim() || 'Не смогла ответить.'
+    await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+    await appendMessage(chatId, userId, 'user', text, env)
+    await appendMessage(chatId, userId, 'assistant', replyText, env)
+    return
+  }
 
   // Зеркальный режим (v0.3.35): голосовое → голосовой ответ (aura-1 через биндинг
   // env.AI), честный откат на текст, если синтез не удался. Голос вошёл — статус
