@@ -1192,6 +1192,42 @@ async function buildGroupHistoryContext(chatId: number, threadId: string | numbe
   return lines.join('\n')
 }
 
+/** Записать ответ бота в буфер группового чата, чтобы Дария помнила свои реплики. */
+async function recordBotGroupReply(chatId: number, threadId: string | number | null | undefined, text: string, env: Env): Promise<void> {
+  const t = Date.now()
+  const threadIdNum = threadId == null ? NaN : Number(threadId)
+  const threadIdStr = Number.isFinite(threadIdNum) && threadIdNum !== 0 ? String(threadIdNum) : ''
+  const chatIdNum = Number(chatId)
+  // GroupChatter ведётся только в разрешённой теме 2 супергруппы.
+  if (chatIdNum === -1002565914866 && threadIdStr !== '2') return
+  const replyText = String(text || '').trim().slice(0, 200)
+  if (!replyText) return
+  const db = await ensureSchema(env)
+  if (!db) return
+  try {
+    await db.prepare('INSERT INTO GroupChatterBuffer (chatId, thread_id, msgId, who, text, t) VALUES (?,?,?,?,?,?)').bind(String(chatId), threadIdStr, null, 'Дария', replyText, t).run()
+    await db.prepare('DELETE FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? AND id NOT IN (SELECT id FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t DESC LIMIT ?)').bind(String(chatId), threadIdStr, String(chatId), threadIdStr, GROUP_CHATTER_MAX).run()
+  } catch (e) { console.error('recordBotGroupReply error', e) }
+}
+
+/** Загрузить историю группового чата как массив сообщений для модели. */
+async function loadGroupHistoryAsHistory(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const db = await ensureSchema(env)
+  let buf: Array<{ who: string; text: string; t: number }> = []
+  if (db) {
+    try {
+      const res = await db.prepare('SELECT who, text, t FROM GroupChatterBuffer WHERE chatId = ? AND thread_id = ? ORDER BY t ASC').bind(String(chatId), threadIdStr).all()
+      buf = (res?.results || []).map((r: any) => ({ who: String(r.who || ''), text: String(r.text || ''), t: Number(r.t) }))
+    } catch (e) { console.error('loadGroupHistoryAsHistory error', e) }
+  }
+  if (!buf.length) return []
+  return buf.map((m) => ({
+    role: m.who === 'Дария' ? 'assistant' : 'user',
+    content: m.who === 'Дария' ? m.text : `${m.who}: ${m.text}`,
+  }))
+}
+
 /** Тексты свежей болтовни группы — запасной источник города для «погода?» в группе */
 async function groupChatterTexts(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<string[]> {
   const threadIdStr = threadId == null ? '' : String(threadId).trim()
@@ -3621,6 +3657,12 @@ export async function deleteGroupMemoryExport(chatId: number, id: number, env: E
 export async function clearGroupMemoriesExport(chatId: number, env: Env, threadId?: string | number | null): Promise<void> {
   return clearGroupMemories(chatId, env, threadId)
 }
+export async function recordBotGroupReplyExport(chatId: number, threadId: string | number | null | undefined, text: string, env: Env): Promise<void> {
+  return recordBotGroupReply(chatId, threadId, text, env)
+}
+export async function loadGroupHistoryAsHistoryExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
+  return loadGroupHistoryAsHistory(chatId, threadId, env)
+}
 export async function loadGroupMemoryCursorExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<number> {
   return loadGroupMemoryCursor(chatId, threadId, env)
 }
@@ -4884,6 +4926,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const quickStoredText = isGroup ? `${authorLabel}: ${command}` : command
     await appendMessage(chatId, userId, 'user', quickStoredText, env)
     await appendMessage(chatId, userId, 'assistant', reply, env)
+    if (isGroup && chatterOn) void recordBotGroupReply(chatId, threadId, reply, env)
     for (const f of extractFactsRegex(command)) await saveFact(chatId, userId, f, env)
     return
   }
@@ -4892,7 +4935,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   let userStoredText = isGroup ? `${authorLabel}: ${command}${quotedContext ? ' | ' + quotedContext : ''}` : command
 
   // История диалога (для веб-поиска, рисования и LLM)
-  const history = await loadHistory(chatId, userId, env)
+  // В группах используем общую историю чата, чтобы Дария видела реплики всех участников и свои ответы.
+  const history = isGroup
+    ? await loadGroupHistoryAsHistory(chatId, threadId, env)
+    : await loadHistory(chatId, userId, env)
   const prevUserTexts = history.filter((h) => h.role === 'user').map((h) => h.content).slice(-4)
   // Прошлый ответ бота — база для уточнений «поподробней / подробнее про 2»
   // и для понимания, что бот только что спрашивал город для погоды.
@@ -5606,6 +5652,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if (!replyMessageId) await clearLastSearchState(chatId, userId, env)
   }
   for (const f of extractFactsRegex(command)) await saveFact(chatId, userId, f, env)
+  if (isGroup && chatterOn) void recordBotGroupReply(chatId, threadId, reply, env)
 
   // голосовое вошло — голосовое выйдет; TTS не удался → обычный текст.
   // Есть картинка из выдачи — фото первым (подпись или текст следом), а любой

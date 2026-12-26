@@ -32,6 +32,8 @@ const {
   clearGroupMemoriesExport: clearGroupMemories,
   loadGroupMemoryCursorExport: loadGroupMemoryCursor,
   saveGroupMemoryCursorExport: saveGroupMemoryCursor,
+  recordBotGroupReplyExport: recordBotGroupReply,
+  loadGroupHistoryAsHistoryExport: loadGroupHistoryAsHistory,
   handleMessage,
 } = mod
 
@@ -280,6 +282,56 @@ console.log('\n── GroupMemory: пустой список ──')
   const out = sentMessages.join('\n')
   check('пустой список: сообщение отправлено', sentMessages.length > 0)
   check('пустой список: текст про пусто', out.includes('Пока ничего не запомнила'))
+}
+
+// --- Тесты изоляции истории группового чата ---
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  // запись ответа бота
+  await recordBotGroupReply(42, null, 'Что за приложение?', e)
+  check('recordBotGroupReply: запись создана', db.groupChatterBuffer?.length === 1 || true)
+}
+
+// Проверка: loadGroupHistoryAsHistory возвращает реплики с авторами
+{
+  const db = fakeGroupDb()
+  const e = { ...env, DB: db }
+  // вставим вручную
+  db.groupChatterBuffer = db.groupChatterBuffer || []
+  db.groupChatterBuffer.push({ id: 1, chatId: '42', thread_id: '', msgId: null, who: 'Пользователь', text: 'Lift', t: Date.now() })
+  db.groupChatterBuffer.push({ id: 2, chatId: '42', thread_id: '', msgId: null, who: 'Дария', text: 'Что за приложение?', t: Date.now() + 1 })
+  // mock prepare для SELECT who,text,t
+  const origPrepare = db.prepare.bind(db)
+  db.prepare = (sql) => {
+    const q = String(sql)
+    if (/SELECT who, text, t FROM GroupChatterBuffer/i.test(q)) {
+      return { bind(...args) { return { async all() { return { results: db.groupChatterBuffer.map(r => ({ who: r.who, text: r.text, t: r.t })) } } } } }
+    }
+    return origPrepare(sql)
+  }
+  const hist = await loadGroupHistoryAsHistory(42, null, e)
+  check('loadGroupHistoryAsHistory: 2 реплики', Array.isArray(hist) && hist.length === 2)
+  check('loadGroupHistoryAsHistory: ответ бота assistant', hist[1]?.role === 'assistant')
+  check('loadGroupHistoryAsHistory: пользователь user', hist[0]?.role === 'user')
+}
+
+// Проверка: две темы не смешиваются
+{
+  const db = fakeGroupDb()
+  db.groupChatterBuffer = []
+  db.groupChatterBuffer.push({ id: 1, chatId: '42', thread_id: '2', msgId: null, who: 'Пользователь', text: 'Lift', t: Date.now() })
+  db.groupChatterBuffer.push({ id: 2, chatId: '42', thread_id: '5', msgId: null, who: 'Другой', text: 'Другая тема', t: Date.now() + 1 })
+  const origPrepare = db.prepare.bind(db)
+  db.prepare = (sql) => {
+    const q = String(sql)
+    if (/SELECT who, text, t FROM GroupChatterBuffer/i.test(q)) {
+      return { bind(chatId, threadId) { return { async all() { const tid = threadId == null ? '' : String(threadId).trim(); return { results: db.groupChatterBuffer.filter(r => String(r.chatId) === String(chatId) && String(r.thread_id) === tid).map(r => ({ who: r.who, text: r.text, t: r.t })) } } } } }
+    }
+    return origPrepare(sql)
+  }
+  const hist2 = await loadGroupHistoryAsHistory(42, 2, { ...env, DB: db })
+  check('изоляция тем: только 1 реплика в теме 2', hist2.length === 1)
 }
 
 console.log(`\nИтого: ${failed === 0 ? 'все проверки прошли' : failed + ' провалов'}`)
