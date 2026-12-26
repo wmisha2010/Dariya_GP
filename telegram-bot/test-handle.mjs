@@ -3322,6 +3322,30 @@ function chatterMsg(id, chatId = -1002565914866, threadId = 2) {
   check('buffer dedup: одно сообщение записано один раз', buffers.size === 1)
 }
 
+// ── GroupChatterBuffer: параллельная запись того же сообщения ──
+{
+  const { db, buffers } = makeAtomicDb(0)
+  await Promise.all([
+    handleMessage(chatterMsg(9932), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx),
+    handleMessage(chatterMsg(9932), { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx),
+  ])
+  check('buffer parallel dedup: дубль не создан', buffers.size === 1)
+}
+
+// ── GroupChatterBuffer: сообщение с NULL msgId обрабатывается ──
+{
+  const { db } = makeAtomicDb(0)
+  const msg = chatterMsg(9933)
+  msg.message_id = null
+  let ok = true
+  try {
+    await handleMessage(msg, { ...env, DB: db, GROUP_CHATTER: 'on' }, ctx)
+  } catch (e) {
+    ok = false
+  }
+  check('buffer null msgId: обработка не падает', ok)
+}
+
 // ── GroupCorrection: повторный update не создаёт вторую запись ──
 {
   const { db, rows } = makeCorrectionDb()

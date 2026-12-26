@@ -1106,7 +1106,7 @@ async function recordGroupChatter(chatId: number, msg: any, on: boolean, env: En
   const db = await ensureSchema(env)
   if (db) {
     try {
-      await db.prepare('INSERT INTO GroupChatterBuffer (chatId, msgId, who, text, t) VALUES (?,?,?,?,?) ON CONFLICT(chatId, msgId) DO NOTHING').bind(String(chatId), msgId, who, text.slice(0, 200), t).run()
+      await db.prepare('INSERT INTO GroupChatterBuffer (chatId, msgId, who, text, t) VALUES (?,?,?,?,?) ON CONFLICT(chatId, msgId) WHERE msgId IS NOT NULL DO NOTHING').bind(String(chatId), msgId, who, text.slice(0, 200), t).run()
       await db.prepare('DELETE FROM GroupChatterBuffer WHERE chatId = ? AND id NOT IN (SELECT id FROM GroupChatterBuffer WHERE chatId = ? ORDER BY t DESC LIMIT ?)').bind(String(chatId), String(chatId), GROUP_CHATTER_MAX).run()
     } catch (e) { console.error('recordGroupChatter persist error', e) }
   }
@@ -7889,7 +7889,7 @@ export async function saveGroupCorrection(chatId: number, authorUserId: string |
       await db.prepare("DELETE FROM GroupCorrection WHERE chatId = ? AND id IN (SELECT id FROM GroupCorrection WHERE chatId = ? ORDER BY createdAt ASC LIMIT 5)").bind(String(chatId), String(chatId)).run()
     }
     const conflictJson = JSON.stringify(conflictingIds)
-    const res: any = await db.prepare('INSERT INTO GroupCorrection (chatId, authorUserId, authorLabel, correctionText, category, confidence, conflictWith, enabled, sourceMessageId, createdAt) VALUES (?,?,?,?,?,?,?,?,?,?)')
+    const res: any = await db.prepare('INSERT INTO GroupCorrection (chatId, authorUserId, authorLabel, correctionText, category, confidence, conflictWith, enabled, sourceMessageId, createdAt) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chatId, sourceMessageId) WHERE sourceMessageId IS NOT NULL DO NOTHING')
       .bind(String(chatId), authorUserId ? String(authorUserId) : null, String(authorLabel || '').slice(0, 60), text, String(category || 'fact').slice(0, 20), Number(confidence) || 1.0, conflictJson, 1, (sourceMessageId != null ? Number(sourceMessageId) : null), new Date().toISOString()).run()
     const id = Number(res?.meta?.last_row_id)
     if (Number.isFinite(id) && id > 0 && conflictingIds.length) {

@@ -7494,9 +7494,11 @@ export async function askLLM(history, opts = {}) {
   // С фото (v0.3.24) базовая модель может не принимать картинки — после неё
   // перебираем бесплатные vision-модели (живой список API, 2026-11).
   if (openrouterKey && timeLeft() > 2000) {
-    const models = opts.photo?.b64
+    // OpenRouter отклоняет запрос, если в models больше трёх элементов.
+    // Сохраняем порядок fallback, но жёстко ограничиваем список тремя моделями.
+    const models = (opts.photo?.b64
       ? [...new Set([primary, ...VISION_OPENROUTER])]
-      : [primary, ...OPENROUTER_CHAIN.filter((m) => m !== primary)]
+      : [primary, ...OPENROUTER_CHAIN.filter((m) => m !== primary)]).slice(0, 3)
     try {
       const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
