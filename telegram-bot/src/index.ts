@@ -1162,6 +1162,8 @@ async function buildGroupHistoryContext(chatId: number, env: Env): Promise<strin
   // 2) GroupMemory — важные факты/события/договорённости
   try {
     const mems = await loadGroupMemories(chatId, env, 100)
+    // Хронологический порядок для точности последовательности
+    mems.reverse()
     if (mems.length) {
       lines.push('[Важные факты/события из памяти группы]:')
       for (const m of mems) {
