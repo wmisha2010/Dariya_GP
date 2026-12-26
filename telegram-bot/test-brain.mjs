@@ -111,6 +111,8 @@ import {
   hasConcreteSearchTopic,
   relevanceScore,
   rankSearchResults,
+  marketplaceSearchUrl,
+  priceSearchAlternatives,
   captionFitsTelegram,
   replyMaxTokens,
   DETAIL_MAX_TOKENS,
@@ -3103,6 +3105,95 @@ console.log('\n── Кэш, картинки, релевантность ─�
   ], 'очки цена').length === 1)
   check('rank: старый год в новостях отброшен', rankSearchResults([{ title: 'Новость 2020 года', snippet: '' }, { title: 'Свежая новость', snippet: '' }], 'новости', { news: true }).every((r) => !/2020/.test(r.title)))
   check('rank: answer переносится', (() => { const r = [{ title: 'Чайник', snippet: '' }]; r.answer = 'ok'; return rankSearchResults(r, 'чайник').answer === 'ok' })())
+  // Поиск товаров/цен на маркетплейсах: нерелевантные товары не должны
+  // выдаваться за результат, а отсутствие подтверждённой цены — честно.
+  {
+    const q = buildSearchQuery('Посмотри, сколько стоит цейлонская корица')
+    check('marketplace: цейлонская корица — ноутбуки отброшены',
+      rankSearchResults([
+        { title: 'Ноутбук ASUS', url: 'https://www.wildberries.ru/catalog/123/detail.aspx', snippet: 'Ноутбук ASUS цена 50000 руб' },
+        { title: 'Холодильник Samsung', url: 'https://www.wildberries.ru/catalog/456/detail.aspx', snippet: 'Холодильник 30000 руб' },
+      ], q).length === 0)
+    check('marketplace: цейлонская корица — noRelevant при отсутствии товара',
+      rankSearchResults([
+        { title: 'Ноутбук ASUS', url: 'https://www.wildberries.ru/catalog/123/detail.aspx', snippet: 'Ноутбук ASUS цена 50000 руб' },
+      ], q).noRelevant === true)
+    check('marketplace: цейлонская корица — релевантная карточка остаётся',
+      rankSearchResults([
+        { title: 'Корица цейлонская палочки', url: 'https://www.wildberries.ru/catalog/789/detail.aspx', snippet: 'Корица цейлонская 350 руб' },
+        { title: 'Ноутбук ASUS', url: 'https://www.wildberries.ru/catalog/123/detail.aspx', snippet: 'Ноутбук ASUS цена 50000 руб' },
+      ], q).length === 1)
+    check('marketplace: ссылка на поиск Wildberries корректна',
+      /wildberries\.ru\/catalog\/0\/search\.aspx\?search=/.test(marketplaceSearchUrl(q)))
+    const card = (title, snippet = 'Цена 350 руб') => ({ title, url: 'https://www.wildberries.ru/catalog/1/detail.aspx', snippet })
+    const variants = [
+      'Ceylon Cinnamon',
+      'Корица цейлонская в палочках',
+      'Настоящая цейлонская корица',
+      'Ceylon cinnamon sticks',
+      'Коричные палочки Ceylon',
+      'Цейлонская корица высшего сорта',
+      'Ceylon корица',
+      'корица цейлонская',
+      'Цейлонская карица',
+    ]
+    check('marketplace: русские/английские варианты и опечатки релевантны',
+      variants.every((title) => rankSearchResults([card(title)], q).length === 1))
+    const irrelevant = [
+      'Кассия',
+      'Обычная молотая корица',
+      'Ноутбук ASUS',
+      'Холодильник Samsung',
+      'Набор специй',
+    ]
+    check('marketplace: кассия и посторонние товары отброшены',
+      irrelevant.every((title) => rankSearchResults([card(title, title === 'Набор специй' ? 'В составе: цейлонская корица' : 'Цена 350 руб')], q).length === 0))
+    check('marketplace: один релевантный среди посторонних остаётся',
+      rankSearchResults([
+        card('Ноутбук ASUS'), card('Холодильник Samsung'), card('Ceylon Cinnamon'), card('Кассия'),
+      ], q).length === 1)
+  }
+  {
+    // Конкретный товар, который легко найти
+    const q = buildSearchQuery('сколько стоит чайник')
+    check('marketplace: чайник — карточка магазина остаётся',
+      rankSearchResults([
+        { title: 'Чайник Bosch', url: 'https://www.ozon.ru/product/123', snippet: 'Чайник Bosch 2990 руб' },
+      ], q).length === 1)
+  }
+  {
+    // Запрос с ошибкой в названии: альтернативные формулировки предлагаются
+    const q = buildSearchQuery('сколько стоит цейлонская корица')
+    const alts = priceSearchAlternatives(q)
+    check('marketplace: альтернативы не пусты', Array.isArray(alts) && alts.length > 0)
+    check('marketplace: альтернатива содержит товар', alts.some((a) => /кориц/i.test(a)))
+  }
+  {
+    // Недоступность маркетплейса: нет подтверждённой карточки → noRelevant + ссылка
+    const q = buildSearchQuery('найди на Wildberries цейлонская корица')
+    const r = rankSearchResults([], q)
+    check('marketplace: пустая выдача → noRelevant', r.noRelevant === true)
+    check('marketplace: пустая выдача → ссылка в контексте',
+      /wildberries\.ru\/catalog\/0\/search\.aspx/.test(formatSearchContext(r, q)))
+  }
+  {
+    // Отсутствие подтверждённой цены: не выдумываем, отдаём ссылку
+    const q = buildSearchQuery('сколько стоит цейлонская корица')
+    const r = rankSearchResults([
+      { title: 'Каталог корицы', url: 'https://www.wildberries.ru/catalog/korica', snippet: 'Большой выбор' },
+    ], q)
+    // Общая корица без признака «цейлонская» — не подтверждённая карточка
+    check('marketplace: без подтверждённой цены — noRelevant', r.noRelevant === true)
+  }
+  {
+    // Цена из сниппета не должна подаваться как проверенная актуальная цена
+    const q = buildSearchQuery('сколько стоит цейлонская корица')
+    const ctx = formatSearchContext([
+      { title: 'Корица цейлонская палочки', url: 'https://www.wildberries.ru/catalog/789/detail.aspx', snippet: 'Корица цейлонская 350 руб' },
+    ], q)
+    check('marketplace: контекст помечает цену из сниппета как данные поиска',
+      /не подтверждённая актуальная цена/.test(ctx))
+  }
 }
 
 console.log('\n── Telegram: формат и разбивка ──')

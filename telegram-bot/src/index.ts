@@ -24,6 +24,7 @@ import {
   resolveTimezone,
   newYearCountdownText,
   purchaseSearchSeed,
+  priceSearchAlternatives,
   threadSearchSeed,
   subscriptionBrandQuery,
   normalizeTranslitNames,
@@ -5843,6 +5844,22 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
             results = retry
             searchQueryUsed = alt
           }
+        }
+      }
+      // Ценовой/товарный поиск: если первая выдача не дала релевантной
+      // карточки товара — пробуем альтернативные формулировки (не более 2).
+      if (isPriceQuery(seed) && (!results || !results.length || (results as any)?.noRelevant)) {
+        const altQueries = priceSearchAlternatives(searchQuery, seed)
+        for (const alt of altQueries.slice(0, 2)) {
+          try {
+            const retry = await runSearch(alt, { ...searchOpts, noCache: true, fallbackQuery: '', brandQuery: '' })
+            if (retry && retry.length && !(retry as any)?.noRelevant) {
+              console.log(`webSearch: альтернатива для товара — «${alt}» (${results?.length || 0} → ${retry.length})`)
+              results = retry
+              searchQueryUsed = alt
+              break
+            }
+          } catch { /* альтернатива не удалась — остаётся первая выдача */ }
         }
       }
       searchResults = results
