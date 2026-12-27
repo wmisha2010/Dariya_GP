@@ -177,6 +177,7 @@ import {
   isMediaResendRequest,
   parseMediaResendIndex,
 } from './brain.js'
+import { dispatchIntentShadow, buildIntentHint } from './intent-dispatcher.js'
 
 /** Cloudflare Workers AI: биндинг [ai] в wrangler.toml — whisper без ключей (v0.3.29) */
 interface AiBinding {
@@ -187,8 +188,9 @@ export interface Env {
   TELEGRAM_BOT_TOKEN: string
   COARENA_API_KEY?: string
   COARENA_MODEL?: string
-  OPENROUTER_API_KEY?: string
+    OPENROUTER_API_KEY?: string
      OPENROUTER_MODEL?: string
+  INTENT_DISPATCHER?: string
    SEEK_API_KEY?: string
    SEEK_BASE_URL?: string
    SEEK_MODEL?: string
@@ -610,6 +612,345 @@ async function loadHistory(chatId: number, userId: number, env: Env): Promise<Ar
     console.error('loadHistory error', e)
     return chatHistory.get(key) ?? []
   }
+}
+
+// ── Shadow intent dispatcher (этап 0) ────────────────────────────────────
+// Анализ идёт в фоне и не меняет маршрут, ответы или состояние диалога.
+const INTENT_SHADOW_WINDOW_MS = 60_000
+const INTENT_SHADOW_MAX_PER_CHAT = 20
+const INTENT_SHADOW_MAX_INFLIGHT = 3
+let intentShadowInFlight = 0
+const intentShadowRate = new Map<string, { start: number; count: number }>()
+const intentShadowSeen = new Map<string, number>()
+
+const INTENT_HINT_TTL_MS = 10 * 60 * 1000
+
+type IntentHintEntry = {
+  scopeKey: string
+  turnId: number
+  messageRef: number
+  textHash: string
+  createdAt: number
+  consumed: boolean
+  hint: Record<string, unknown>
+}
+
+const scopeTurnCounter = new Map<string, number>()
+const scopeTurnLastSeen = new Map<string, number>()
+const intentHintByScope = new Map<string, IntentHintEntry>()
+
+function sanitizeIntentShadowError(value: unknown): string {
+  return String(value == null ? '' : value)
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/\b(?:api[_-]?key|token|secret|password)=\S+/gi, '[secret]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [secret]')
+    .slice(0, 160)
+}
+
+function intentShadowChatRef(chatId: unknown): string {
+  const s = String(chatId ?? '')
+  return s.length <= 4 ? '***' : '***' + s.slice(-4)
+}
+
+function intentShadowTextHash(text: string): string {
+  let h = 2166136261
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(16)
+}
+
+function logIntentShadow(payload: Record<string, unknown>): void {
+  try { console.log('[intent-shadow] ' + JSON.stringify(payload)) } catch { /* лог не должен ломать обработку */ }
+}
+
+/** Только последние 4 реплики. Без имён, всей истории и архива. */
+async function loadIntentShadowHistory(
+  chatId: number,
+  threadId: string | number | null | undefined,
+  userId: number,
+  isGroup: boolean,
+  env: Env,
+): Promise<Array<{ role: 'user' | 'assistant'; text: string }>> {
+  const db = await ensureSchema(env)
+  if (!db) return []
+  try {
+    if (isGroup) {
+      // Безопасная изоляция: отсутствующий thread_id не объединяем с другими ветками.
+      if (threadId == null || String(threadId).trim() === '') return []
+      const thread = String(threadId).trim()
+      const res = await db.prepare('SELECT who, text FROM GroupDialogHistory WHERE chatId = ? AND thread_id = ? ORDER BY t DESC, id DESC LIMIT 4')
+        .bind(String(chatId), thread).all()
+      return (res?.results ?? []).reverse().map((r: any) => ({
+        role: String(r?.who || '') === 'Дария' ? 'assistant' as const : 'user' as const,
+        text: String(r?.text || ''),
+      }))
+    }
+    const res = await db.prepare('SELECT role, content FROM ChatMessage WHERE chatId = ? AND userId = ? ORDER BY id DESC LIMIT 4')
+      .bind(String(chatId), String(userId)).all()
+    return (res?.results ?? []).reverse().map((r: any) => ({
+      role: String(r?.role || '') === 'assistant' ? 'assistant' as const : 'user' as const,
+      text: String(r?.content || ''),
+    }))
+  } catch {
+    return []
+  }
+}
+
+function intentShadowRateAllowed(chatId: string): boolean {
+  const now = Date.now()
+  const entry = intentShadowRate.get(chatId)
+  if (!entry || now - entry.start >= INTENT_SHADOW_WINDOW_MS) {
+    intentShadowRate.set(chatId, { start: now, count: 1 })
+    return true
+  }
+  if (entry.count >= INTENT_SHADOW_MAX_PER_CHAT) return false
+  entry.count += 1
+  return true
+}
+
+function pruneIntentShadowMaps(): void {
+  const now = Date.now()
+  // Дедупликация: удаляем старые записи по TTL всегда, а при превышении лимита —
+  // самые старые, чтобы Map не рос бесконтрольно.
+  for (const [key, at] of intentShadowSeen) {
+    if (now - at > 10 * 60 * 1000) intentShadowSeen.delete(key)
+  }
+  if (intentShadowSeen.size > 250) {
+    const entries = [...intentShadowSeen.entries()].sort((a, b) => a[1] - b[1])
+    const toRemove = intentShadowSeen.size - 200
+    for (let i = 0; i < toRemove; i++) intentShadowSeen.delete(entries[i][0])
+  }
+  // Rate limit: удаляем истёкшие окна всегда.
+  for (const [key, entry] of intentShadowRate) {
+    if (now - entry.start >= INTENT_SHADOW_WINDOW_MS) intentShadowRate.delete(key)
+  }
+  if (intentShadowRate.size > 100) {
+    const entries = [...intentShadowRate.entries()].sort((a, b) => a[1].start - b[1].start)
+    const toRemove = intentShadowRate.size - 80
+    for (let i = 0; i < toRemove; i++) intentShadowRate.delete(entries[i][0])
+  }
+}
+
+function intentScopeKey(chatId: number, threadId: string | number | null | undefined, userId: number): string {
+  return `${chatId}\u0000${String(threadId ?? '')}\u0000${userId}`
+}
+
+function nextScopeTurn(scopeKey: string): number {
+  const next = (scopeTurnCounter.get(scopeKey) || 0) + 1
+  scopeTurnCounter.set(scopeKey, next)
+  scopeTurnLastSeen.set(scopeKey, Date.now())
+  return next
+}
+
+function saveIntentHint(scopeKey: string, entry: IntentHintEntry): void {
+  const now = Date.now()
+  if (now - entry.createdAt > INTENT_HINT_TTL_MS) return
+  const existing = intentHintByScope.get(scopeKey)
+  if (existing) {
+    if (entry.turnId < existing.turnId) return
+    if (entry.turnId === existing.turnId) return
+  }
+  intentHintByScope.set(scopeKey, entry)
+}
+
+function readIntentHintForNextTurn(scopeKey: string, currentTurnId: number): Record<string, unknown> | null {
+  const entry = intentHintByScope.get(scopeKey)
+  if (!entry) return null
+  const now = Date.now()
+  if (now - entry.createdAt > INTENT_HINT_TTL_MS) {
+    intentHintByScope.delete(scopeKey)
+    return null
+  }
+  if (entry.consumed) {
+    intentHintByScope.delete(scopeKey)
+    return null
+  }
+  if (entry.turnId !== currentTurnId - 1) return null
+  entry.consumed = true
+  intentHintByScope.delete(scopeKey)
+  return entry.hint
+}
+
+function scheduleIntentShadow(opts: {
+  msg: any
+  env: Env
+  ctx?: ExecutionContext
+  text: string
+  chatId: number
+  threadId: string | number | null | undefined
+  userId: number
+  isGroup: boolean
+  isOwner: boolean
+  turnId: number
+}): void {
+  const mode = String(opts.env.INTENT_DISPATCHER || 'shadow').toLowerCase()
+  // Advisory разрешён во всех чатах. Во всех остальных режимах сохраняется Shadow.
+  const advisoryAllowedForChat = mode === 'advisory'
+  if (mode === 'off') return
+  if (!opts.ctx || typeof opts.ctx.waitUntil !== 'function') return
+  const text = String(opts.text || '').replace(/\s+/g, ' ').trim()
+  if (!text) return
+  pruneIntentShadowMaps()
+  const messageRef = Number(opts.msg?.message_id) || 0
+  const seenKey = `${opts.chatId}:${String(opts.threadId ?? '')}:${opts.userId}:${messageRef || intentShadowTextHash(text)}`
+  if (intentShadowSeen.has(seenKey)) return
+  intentShadowSeen.set(seenKey, Date.now())
+  const chatRef = intentShadowChatRef(opts.chatId)
+  if (intentShadowInFlight >= INTENT_SHADOW_MAX_INFLIGHT) {
+    logIntentShadow({ event: 'intent_shadow_skip', at: new Date().toISOString(), reason: 'inflight_limit', chatRef, messageRef })
+    return
+  }
+  if (!intentShadowRateAllowed(String(opts.chatId))) {
+    logIntentShadow({ event: 'intent_shadow_skip', at: new Date().toISOString(), reason: 'rate_limit', chatRef, messageRef })
+    return
+  }
+  intentShadowInFlight += 1
+  const TOTAL_TIMEOUT_MS = 3000
+  const HISTORY_TIMEOUT_MS = 800
+  // Счётчик освобождается только после фактического завершения work.
+  // Флаг исключает повторное уменьшение при вызове из нескольких мест.
+  let shadowInFlightDecremented = false
+  const decrementShadowInFlight = () => {
+    if (shadowInFlightDecremented) return
+    shadowInFlightDecremented = true
+    intentShadowInFlight = Math.max(0, intentShadowInFlight - 1)
+  }
+  const task = (async () => {
+    const started = Date.now()
+    let timedOut = false
+    let logged = false
+    let timeoutId: ReturnType<typeof setTimeout> | undefined
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timeoutId = setTimeout(() => {
+        timedOut = true
+        if (!logged) {
+          logged = true
+          logIntentShadow({
+            event: 'intent_shadow',
+            at: new Date().toISOString(),
+            chatRef,
+            messageRef,
+            validation: 'failed',
+            fallback: 'timeout',
+            ms: Date.now() - started,
+          })
+        }
+        resolve()
+      }, TOTAL_TIMEOUT_MS)
+    })
+    const work = (async () => {
+      try {
+        const context = await Promise.race([
+          loadIntentShadowHistory(opts.chatId, opts.threadId, opts.userId, opts.isGroup, opts.env),
+          new Promise<Array<{ role: 'user' | 'assistant'; text: string }>>((resolve) => setTimeout(() => resolve([]), HISTORY_TIMEOUT_MS)),
+        ])
+        if (timedOut) return
+        const out = await dispatchIntentShadow(text, {
+          context,
+          scope: { isGroup: opts.isGroup, threadId: opts.threadId, isOwner: opts.isOwner },
+          budgetMs: 2200,
+          coarenaKey: opts.env.COARENA_API_KEY || '',
+          coarenaModel: opts.env.COARENA_MODEL || '',
+          openrouterKey: opts.env.OPENROUTER_API_KEY || '',
+          openrouterModel: opts.env.OPENROUTER_MODEL || '',
+          geminiKey: opts.env.GEMINI_API_KEY || '',
+          geminiBaseUrl: opts.env.GEMINI_BASE_URL || '',
+          geminiModel: opts.env.GEMINI_MODEL || '',
+        })
+        if (timedOut || logged) return
+        if (mode === 'advisory' && advisoryAllowedForChat && out.ok && out.result) {
+          const hint = buildIntentHint(out.result)
+          if (hint) {
+            const scopeKey = intentScopeKey(opts.chatId, opts.threadId, opts.userId)
+            saveIntentHint(scopeKey, {
+              scopeKey,
+              turnId: opts.turnId,
+              messageRef,
+              textHash: intentShadowTextHash(text),
+              createdAt: Date.now(),
+              consumed: false,
+              hint,
+            })
+          }
+        }
+        logged = true
+        const base = {
+          event: 'intent_shadow',
+          at: new Date().toISOString(),
+          chatRef,
+          threadRef: opts.threadId == null ? '' : intentShadowChatRef(opts.threadId),
+          messageRef,
+          textHash: intentShadowTextHash(text),
+          textLength: text.length,
+          provider: out.provider || '',
+          model: out.model || '',
+          ms: out.ms || Date.now() - started,
+        }
+        if (out.ok && out.result) {
+          const r = out.result
+          logIntentShadow({
+            ...base,
+            validation: 'ok',
+            intent: r.intent,
+            confidence: r.confidence,
+            entityFields: Object.keys(r.entities || {}),
+            contextReference: r.context_reference,
+            capabilities: r.required_capabilities,
+            clarificationNeeded: r.clarification_needed,
+          })
+        } else {
+          logIntentShadow({
+            ...base,
+            validation: 'failed',
+            fallback: out.fallback || 'unknown',
+            errors: (out.errors || []).map((e: any) => sanitizeIntentShadowError(e)).slice(0, 12),
+            error: sanitizeIntentShadowError(out.error || ''),
+          })
+        }
+      } catch (e) {
+        if (timedOut || logged) return
+        logged = true
+        logIntentShadow({
+          event: 'intent_shadow',
+          at: new Date().toISOString(),
+          chatRef,
+          messageRef,
+          validation: 'failed',
+          fallback: 'exception',
+          error: sanitizeIntentShadowError((e as any)?.message || e),
+          ms: Date.now() - started,
+        })
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId)
+        decrementShadowInFlight()
+      }
+    })()
+    try {
+      // Ждём либо результат, либо таймаут, но затем дожидаемся фактического
+      // завершения work, чтобы счётчик не освобождался преждевременно.
+      await Promise.race([work, timeoutPromise])
+      await work.catch(() => {})
+    } catch (e) {
+      if (!logged) {
+        logged = true
+        logIntentShadow({
+          event: 'intent_shadow',
+          at: new Date().toISOString(),
+          chatRef,
+          messageRef,
+          validation: 'failed',
+          fallback: 'exception',
+          error: sanitizeIntentShadowError((e as any)?.message || e),
+          ms: Date.now() - started,
+        })
+      }
+    } finally {
+      decrementShadowInFlight()
+    }
+  })()
+  try { opts.ctx.waitUntil(task) } catch { void task }
 }
 
 /** Состояние последнего поискового ответа: чтобы склеивать возраст/приметы
@@ -5628,6 +5969,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const chatId: number = msg.chat?.id
   const threadId: number | undefined = msg?.message_thread_id ?? msg?.reply_to_message?.message_thread_id
   const userId: number = Number(msg.from?.id ?? chatId)
+  const intentScopeKeyForMessage = intentScopeKey(chatId, threadId, userId)
+  const intentTurnIdForMessage = nextScopeTurn(intentScopeKeyForMessage)
   const senderProfile = normalizeTelegramSender(msg.from)
   const authorLabel: string = senderProfile.label
   const token = env.TELEGRAM_BOT_TOKEN
@@ -6317,6 +6660,11 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   if (reactionEmoji && msg?.message_id) {
     void setMessageReactionSafe(token, chatId, Number(msg.message_id), reactionEmoji)
   }
+  // Shadow intent dispatcher: только фоновый анализ, без влияния на маршрут.
+  // Для голосовых анализ запускаем после расшифровки, чтобы не блокировать транскрипцию дедупликацией.
+  if (!isVoice) {
+    scheduleIntentShadow({ msg, env, ctx, text: command || text, chatId, threadId, userId, isGroup, isOwner, turnId: intentTurnIdForMessage })
+  }
   // Индикатор «печатает…» (v0.3.34): горит с этого момента и до отправки ответа —
   // расшифровка голоса, поиск, чтение страниц, размышления LLM. При рисовании
   // переключается на «отправляет фото». Живёт в том же waitUntil, что и обработка.
@@ -6768,6 +7116,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     } else {
       command = command ? `${r.text} ${command}` : r.text
     }
+    // Для голосовых анализ запускаем после расшифровки.
+    scheduleIntentShadow({ msg, env, ctx, text: command || r.text, chatId, threadId, userId, isGroup, isOwner, turnId: intentTurnIdForMessage })
   }
 
   // Последнее аудио чата — в D1: просьбу о тексте часто пишут отдельным
@@ -7947,6 +8297,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     webContext = webContext.slice(0, 10000) + '\n\n[...контекст обрезан по длине...]'
   }
   // Сводка собрана в коде — модель не нужна и не может переврать пункты.
+  // Advisory применяется во всех чатах. В режимах off/shadow hint не читается
+  // и не передаётся в askLLM.
+  const intentDispatcherMode = String(env.INTENT_DISPATCHER || 'shadow').toLowerCase()
+  const advisoryAllowedForChat = intentDispatcherMode === 'advisory'
+  const advisoryIntentHint = advisoryAllowedForChat
+    ? readIntentHintForNextTurn(intentScopeKeyForMessage, intentTurnIdForMessage)
+    : null
   const llmText = newsDigest ? '' : await askLLM(history, {
     debug: llmDebug,
     coarenaKey: env.COARENA_API_KEY || '',
@@ -7985,6 +8342,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     photo: photo || undefined,
     // v0.3.57: разбор одной истории — больше выходных токенов (1600)
     detail: detailMode,
+    // Advisory intent hint: подсказка о предыдущем сообщении, не команда.
+    intentHint: advisoryIntentHint || undefined,
     // Жёсткий потолок на весь мозг: поиск уже съел время, а воркера убьют
     // посреди ответа — после «печатает…» наступает тишина. Поднят до 25 с:
     // бесплатные модели Coarena медленные на длинных промптах, 18 с не хватало.
@@ -10683,6 +11042,33 @@ export async function cleanupProcessedUpdates(env: Env, retentionMs: number = 7 
     console.error('cleanupProcessedUpdates failed', e)
     return 0
   }
+}
+
+export {
+  DISPATCHER_INTENTS as DISPATCHER_INTENTS_EXPORT,
+  DISPATCHER_CAPABILITIES as DISPATCHER_CAPABILITIES_EXPORT,
+  DISPATCHER_SYSTEM_PROMPT as DISPATCHER_SYSTEM_PROMPT_EXPORT,
+  parseDispatcherJSON as parseDispatcherJSONExport,
+  validateDispatcherResult as validateDispatcherResultExport,
+  buildDispatcherUserPayload as buildDispatcherUserPayloadExport,
+  callDispatcherModel as callDispatcherModelExport,
+  dispatchIntentShadow as dispatchIntentShadowExport,
+  buildIntentHint as buildIntentHintExport,
+} from './intent-dispatcher.js'
+
+export {
+  loadIntentShadowHistory as loadIntentShadowHistoryExport,
+  scheduleIntentShadow as scheduleIntentShadowExport,
+  intentShadowInFlight as intentShadowInFlightExport,
+  intentShadowSeen as intentShadowSeenExport,
+  intentShadowRate as intentShadowRateExport,
+  pruneIntentShadowMaps as pruneIntentShadowMapsExport,
+  intentScopeKey as intentScopeKeyExport,
+  nextScopeTurn as nextScopeTurnExport,
+  saveIntentHint as saveIntentHintExport,
+  readIntentHintForNextTurn as readIntentHintForNextTurnExport,
+  intentHintByScope as intentHintByScopeExport,
+  scopeTurnCounter as scopeTurnCounterExport,
 }
 
 export default {

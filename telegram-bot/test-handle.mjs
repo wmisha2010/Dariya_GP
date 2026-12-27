@@ -195,6 +195,7 @@ const fakeSearch = async (query, opts = {}) => {
 
 const env = {
   TELEGRAM_BOT_TOKEN: 'test-token',
+  INTENT_DISPATCHER: 'off',
   WEB_SEARCH: 'on',
   OPENROUTER_API_KEY: 'stub-key',
   OPENROUTER_MODEL: 'stub/model',
