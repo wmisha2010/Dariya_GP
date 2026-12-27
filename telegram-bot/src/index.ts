@@ -1452,20 +1452,11 @@ async function buildActivityStats(chatId: string | number, threadId: string | nu
   const peakWeekday = hasData ? agg.weekdays.indexOf(Math.max(...agg.weekdays)) : 0
   const avgPerDay = agg.uniqueDays.size > 0 ? (agg.total / agg.uniqueDays.size) : 0
 
-  const BAR_WIDTH = 20
-  const makeBar = (value: number, max: number): string => {
-    if (max <= 0 || value <= 0) return '░'.repeat(BAR_WIDTH)
-    const filled = Math.max(1, Math.round((value / max) * BAR_WIDTH))
-    const empty = Math.max(0, BAR_WIDTH - filled)
-    return '█'.repeat(filled) + '░'.repeat(empty)
-  }
   const esc = (v: any): string => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const boldify = (s: string): string => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
 
   const periodLabel = currentPeriod ? currentPeriod.label : 'выбранный период'
   const uniqueDays = agg.uniqueDays.size > 0 ? agg.uniqueDays.size : 1
-  const maxHour = Math.max(1, ...agg.hours)
-  const maxWeekday = Math.max(1, ...agg.weekdays)
   const wdNames = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
 
   const plainLines: string[] = []
@@ -1484,8 +1475,8 @@ async function buildActivityStats(chatId: string | number, threadId: string | nu
     return { text: plain, html, stats: { tz, period: currentPeriod, agg, prevAgg, prevPeriod, peakHour, quietHour, peakWeekday, avgPerDay, hasData } }
   }
 
-  const hourChartLines = agg.hours.map((v: number, i: number) => `${String(i).padStart(2, '0')}:00 ${makeBar(v, maxHour)} ${v}`)
-  const dayChartLines = agg.weekdays.map((v: number, i: number) => `${wdNames[i]}     ${makeBar(v, maxWeekday)} ${v}`)
+  const hourList = agg.hours.map((v: number, i: number) => `${String(i).padStart(2, '0')}:00 — ${v}`).join(', ')
+  const dayList = agg.weekdays.map((v: number, i: number) => `${wdNames[i]} — ${v}`).join(', ')
 
   const headLines = [
     `📊 АКТИВНОСТЬ ЧАТА`,
@@ -1524,20 +1515,14 @@ async function buildActivityStats(chatId: string | number, threadId: string | nu
 
   const plainLines2: string[] = [...headLines]
   plainLines2.push('')
-  plainLines2.push('**По часам:**')
-  plainLines2.push(...hourChartLines)
-  plainLines2.push('')
-  plainLines2.push('**По дням недели:**')
-  plainLines2.push(...dayChartLines)
+  plainLines2.push(`**По часам:** ${hourList}`)
+  plainLines2.push(`**По дням недели:** ${dayList}`)
   plainLines2.push(...tailLines)
 
   const htmlParts2: string[] = [...headLines.map(boldify)]
   htmlParts2.push('')
-  htmlParts2.push(boldify('**По часам:**'))
-  htmlParts2.push('<pre>' + hourChartLines.map(esc).join('\n') + '</pre>')
-  htmlParts2.push('')
-  htmlParts2.push(boldify('**По дням недели:**'))
-  htmlParts2.push('<pre>' + dayChartLines.map(esc).join('\n') + '</pre>')
+  htmlParts2.push(boldify(`**По часам:** ${hourList}`))
+  htmlParts2.push(boldify(`**По дням недели:** ${dayList}`))
   htmlParts2.push(...tailLines.map(boldify))
 
   const plain = plainLines2.join('\n')
