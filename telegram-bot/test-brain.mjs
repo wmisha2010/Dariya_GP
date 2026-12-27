@@ -4284,5 +4284,27 @@ check('media: no media', extractTelegramMedia({ text: 'hello' }) === null)
 check('media: null input', extractTelegramMedia(null) === null)
 check('media: incomplete photo', extractTelegramMedia({ photo: [{ width: 10 }] }) === null)
 
+console.log('\n── Атрибуция в групповой истории ──')
+{
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init = {}) => {
+    let body = {}
+    try { body = JSON.parse(String(init.body || '{}')) } catch { body = {} }
+    const system = String(body?.messages?.[0]?.content || '')
+    const hasRule = system.includes('Атрибуция в групповой истории') || system.includes('Исправление пользователя')
+    return new Response(JSON.stringify({ choices: [{ message: { content: hasRule ? 'RULE_OK' : 'NO_RULE' } }] }), { headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    const withGroupHistory = await askLLM([{ role: 'user', content: 'что было во флуде?' }], { openrouterKey: 'or', groupHistoryContext: '[Ветка «Флуд»: Vadim: Скок денег?]' })
+    check('attribution: правило передаётся вместе с групповой историей', withGroupHistory === 'RULE_OK')
+    const correction = await askLLM([{ role: 'user', content: 'Ты путаешь меня с другим' }], { openrouterKey: 'or' })
+    check('attribution: правило исправления передаётся при возражении пользователя', correction === 'RULE_OK')
+    const normal = await askLLM([{ role: 'user', content: 'привет' }], { openrouterKey: 'or' })
+    check('attribution: обычный разговор не получает лишнее правило', normal === 'NO_RULE')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+}
+
 console.log(`\nИтого: ${passed} прошло, ${failed} упало`)
 process.exit(failed ? 1 : 0)
