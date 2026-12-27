@@ -44,6 +44,9 @@ const {
   loadMediaLastSearchIdsExport: loadMediaLastSearchIds,
   loadMediaLastSearchResultsExport: loadMediaLastSearchResults,
   loadGroupHistoryAsHistoryExport: loadGroupHistoryAsHistory,
+  searchChatMessageArchiveExport: searchChatMessageArchive,
+  buildChatMessageArchiveContextExport: buildChatMessageArchiveContext,
+  isArchiveUsefulQuestionExport: isArchiveUsefulQuestion,
   handleMessage,
 } = mod
 
@@ -53,6 +56,7 @@ function fakeGroupDb() {
   const groupMemories = []
   const cursors = new Map()
   const groupDialogHistory = []
+  const chatMessages = []
   const groupMediaHistory = []
   const groupMediaAnalyses = []
   const mediaLastSearches = []
@@ -60,6 +64,7 @@ function fakeGroupDb() {
     groupMemories,
     cursors,
     groupDialogHistory,
+    chatMessages,
     groupMediaHistory,
     groupMediaAnalyses,
     mediaLastSearches,
@@ -362,6 +367,15 @@ function fakeGroupDb() {
                 const [chatId, threadId, userId] = args
                 const threadIdStr = threadId == null ? '' : String(threadId).trim()
                 const rows = mediaLastSearches.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && String(m.userId) === String(userId)).sort((a,b) => b.createdAt - a.createdAt).slice(0,1).map((m) => ({ mediaIds: m.mediaIds, createdAt: m.createdAt }))
+                return { results: rows }
+              }
+              if (/SELECT id, chatId, userId, role, content, createdAt FROM ChatMessage WHERE chatId = \? ORDER BY createdAt DESC/i.test(q)) {
+                const [chatId] = args
+                const rows = chatMessages
+                  .filter((m) => String(m.chatId) === String(chatId))
+                  .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+                  .slice(0, 100)
+                  .map((m) => ({ id: m.id, chatId: String(m.chatId), userId: m.userId != null ? String(m.userId) : null, role: String(m.role || ''), content: String(m.content || ''), createdAt: String(m.createdAt || '') }))
                 return { results: rows }
               }
               return { results: [] }
@@ -1027,6 +1041,34 @@ console.log('\n── Этап 2.4.1: полнота, disambiguation, лимит
   await handleMessage({ message_id: 7907, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь первое фото из альбома', message_thread_id: 2 }, eA, {})
   check('регрессия: «Отправь первое фото из альбома» отправляет sendPhoto', sentPhotos.length === 1 && sentMediaGroups.length === 0)
 }
+
+console.log('\n── ChatMessage archive ──')
+{
+  const db = fakeGroupDb()
+  db.chatMessages.push({ id: 1, chatId: '42', userId: '100', role: 'user', content: 'Вадим сказал про Lift бесплатный', createdAt: '2026-11-25T10:00:00Z' })
+  db.chatMessages.push({ id: 2, chatId: '42', userId: null, role: 'assistant', content: 'Дария ответила про Lift', createdAt: '2026-11-25T10:01:00Z' })
+  db.chatMessages.push({ id: 3, chatId: '99', userId: '200', role: 'user', content: 'другой чат Lift', createdAt: '2026-11-25T10:02:00Z' })
+  const e = { ...env, DB: db }
+  const rows = await searchChatMessageArchive(42, e, 'Lift', 20)
+  check('archive search: finds records in same chat', rows.length === 2)
+  check('archive search: filters by chatId', !rows.some((r) => String(r.chatId) === '99'))
+  const ctx = await buildChatMessageArchiveContext(42, e, 'Lift', 'Europe/Moscow', Date.now())
+  check('archive context: not empty', ctx.length > 0)
+  check('archive context: contains limitation', ctx.includes('неполный'))
+  check('archive context: size <= 4000', ctx.length <= 4000)
+  const emptyDb = fakeGroupDb()
+  const emptyCtx = await buildChatMessageArchiveContext(42, { ...env, DB: emptyDb }, 'Lift', 'Europe/Moscow', Date.now())
+  check('archive context: empty result -> empty', emptyCtx === '')
+  check('isArchiveUsefulQuestion: history question true', isArchiveUsefulQuestion('Что мы раньше обсуждали?') === true)
+  check('isArchiveUsefulQuestion: stats question false', isArchiveUsefulQuestion('Статистика активности') === false)
+  db.chatMessages.push({ id: 4, chatId: '42', userId: null, role: 'user', content: 'неизвестный автор', createdAt: '2026-11-25T10:03:00Z' })
+  const rows2 = await searchChatMessageArchive(42, e, 'неизвестный', 20)
+  check('archive search: unknown author included as archive record', rows2.length === 1)
+  for (let i = 0; i < 30; i++) db.chatMessages.push({ id: 100 + i, chatId: '42', userId: '1', role: 'user', content: 'Lift ' + 'x'.repeat(200), createdAt: '2026-11-25T10:04:00Z' })
+  const bigCtx = await buildChatMessageArchiveContext(42, e, 'Lift', 'Europe/Moscow', Date.now())
+  check('archive context: size limited', bigCtx.length <= 4000)
+}
+
 console.log(`
 Итого: ${failed === 0 ? "все проверки прошли" : failed + " провалов"}`)
 console.log(`

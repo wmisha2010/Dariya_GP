@@ -1655,6 +1655,71 @@ async function buildGroupHistoryContext(chatId: number, threadId: string | numbe
   return lines.join('\n')
 }
 
+const ARCHIVE_STOP_WORDS = new Set([
+  'что', 'как', 'где', 'когда', 'почему', 'зачем', 'сколько', 'какой', 'какая', 'какие', 'это', 'эта', 'этот', 'эти', 'мы', 'вы', 'он', 'она', 'они', 'был', 'была', 'было', 'были', 'ли', 'или', 'и', 'а', 'но', 'в', 'на', 'по', 'для', 'из', 'к', 'с', 'у', 'о', 'об', 'про', 'от', 'до', 'же', 'бы', 'не', 'ни', 'то', 'так', 'вот', 'там', 'тут', 'здесь', 'теперь', 'уже', 'ещё', 'еще', 'быть', 'этот', 'тот', 'этих', 'чего', 'кто', 'помнишь', 'помни', 'раньше', 'прошлый', 'прошлые', 'прошлом', 'говорили', 'обсуждали',
+])
+
+function extractArchiveKeywords(text: string): string[] {
+  const words = String(text || '').toLowerCase().match(/[a-zа-яё0-9]{3,}/gi) || []
+  return Array.from(new Set(words.filter((w) => !ARCHIVE_STOP_WORDS.has(w.toLowerCase())))).slice(0, 8)
+}
+
+async function searchChatMessageArchive(chatId: string | number, env: Env, question: string, limit: number = 20): Promise<Array<{ id: number; chatId: string; userId: string | null; role: string; content: string; createdAt: string }>> {
+  const db = await ensureSchema(env)
+  if (!db) return []
+  try {
+    const res = await db.prepare('SELECT id, chatId, userId, role, content, createdAt FROM ChatMessage WHERE chatId = ? ORDER BY createdAt DESC LIMIT 100').bind(String(chatId)).all()
+    const rows = (res?.results || []).map((r: any) => ({
+      id: Number(r?.id) || 0,
+      chatId: String(r?.chatId || ''),
+      userId: r?.userId != null ? String(r.userId) : null,
+      role: String(r?.role || ''),
+      content: String(r?.content || ''),
+      createdAt: String(r?.createdAt || ''),
+    }))
+    const words = extractArchiveKeywords(question)
+    let selected = rows
+    if (words.length) {
+      const matching = rows.filter((r: { content: string }) => words.some((w) => r.content.toLowerCase().includes(w)))
+      if (matching.length) selected = matching
+      else selected = rows.slice(0, limit)
+    } else {
+      selected = rows.slice(0, limit)
+    }
+    return selected.slice(0, Math.max(1, Math.min(20, Number(limit) || 20)))
+  } catch (e) {
+    console.error('searchChatMessageArchive failed', { chatId }, e)
+    return []
+  }
+}
+
+async function buildChatMessageArchiveContext(chatId: string | number, env: Env, question: string, tz: string, nowMs: number = Date.now()): Promise<string> {
+  const rows = await searchChatMessageArchive(chatId, env, question, 20)
+  if (!rows.length) return ''
+  const lines: string[] = []
+  lines.push('[Архив диалогов с Дарией (ChatMessage; неполный; не является полной историей группы):]')
+  for (const r of rows) {
+    const roleLabel = r.role === 'assistant' ? 'Дария' : 'запись из архива'
+    const text = r.content.trim().slice(0, 300)
+    const when = r.createdAt ? `${r.createdAt} (время сохранения записи)` : 'время неизвестно'
+    lines.push(`- ${roleLabel} (${when}): ${text}`)
+  }
+  lines.push('[Ограничения архива: данные неполные; createdAt — время сохранения записи, а не точное время Telegram-сообщения; role=user не гарантирует, что автор человек; авторов, даты, темы и связи нельзя додумывать; архив не является статистикой и не заменяет GroupDialogHistory.]')
+  let context = lines.join('\n')
+  while (context.length > 3800 && lines.length > 3) {
+    lines.splice(lines.length - 2, 1)
+    context = lines.join('\n')
+  }
+  return context
+}
+
+function isArchiveUsefulQuestion(text: string): boolean {
+  const t = String(text || '')
+  if (isGroupHistoryQuestion(t)) return true
+  if (/(?:фильм|погода|цена|музык|песн|новост)/i.test(t)) return false
+  return /(?:помнишь|вспомни|раньше|прошл|обсуждали|говорили|что[ ]+было|до[ ]+этого|в[ ]+начале|что[ ]+там)/i.test(t)
+}
+
 
 
 
@@ -2242,7 +2307,9 @@ async function answerOwnerGroupHistory(chatId: number, userId: number, command: 
   const db = await ensureSchema(env)
   const primaryChatId = await getPrimaryGroupChatId(db, env)
   const userTz = (await loadUserTimezone(chatId, userId, env)) || String(env.TIMEZONE || 'Europe/Moscow')
-  const contextBlock = await buildOwnerGroupHistoryContext(primaryChatId, env, command, userTz)
+  const baseContextBlock = await buildOwnerGroupHistoryContext(primaryChatId, env, command, userTz)
+  const archiveContextBlock = isArchiveUsefulQuestion(command) ? await buildChatMessageArchiveContext(primaryChatId, env, command, userTz, Date.now()) : ''
+  const contextBlock = [baseContextBlock, archiveContextBlock].filter((x) => String(x || '').trim()).join('\n\n')
   const prevContext = await loadOwnerHistoryContext(chatId, userId, env)
   const clarification = isOwnerHistoryClarification(command)
   const usePrev = clarification && !!prevContext
@@ -5287,6 +5354,15 @@ export async function loadMediaLastSearchResultsExport(chatId: number, threadId:
 export async function loadGroupHistoryAsHistoryExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
   return loadGroupHistoryAsHistory(chatId, threadId, env)
 }
+export async function searchChatMessageArchiveExport(chatId: string | number, env: Env, question: string, limit?: number): Promise<any[]> {
+  return searchChatMessageArchive(chatId, env, question, limit || 20)
+}
+export async function buildChatMessageArchiveContextExport(chatId: string | number, env: Env, question: string, tz?: string, nowMs?: number): Promise<string> {
+  return buildChatMessageArchiveContext(chatId, env, question, tz || 'Europe/Moscow', nowMs || Date.now())
+}
+export function isArchiveUsefulQuestionExport(text: string): boolean {
+  return isArchiveUsefulQuestion(text)
+}
 export async function loadGroupMemoryCursorExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<number> {
   return loadGroupMemoryCursor(chatId, threadId, env)
 }
@@ -7229,7 +7305,14 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const freshMemories = groupMemoryList.filter((m) => !m.lastUsedAt || new Date(m.lastUsedAt).getTime() < oneDayAgo)
   const groupMemoryStrings = freshMemories.map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU', { timeZone: tz })})`)
   // Расширенная история группового разговора — только для вопросов о прошлом
-  const groupHistoryContext = (isGroup && isGroupHistoryQuestion(command)) ? await buildGroupHistoryContext(chatId, threadId, env, tz) : ''
+  let groupHistoryContext = ''
+  const loadGroupHistory = isGroup && isGroupHistoryQuestion(command)
+  const loadArchive = isGroup && isArchiveUsefulQuestion(command)
+  if (loadGroupHistory || loadArchive) {
+    const baseGroupHistoryContext = loadGroupHistory ? await buildGroupHistoryContext(chatId, threadId, env, tz) : ''
+    const archiveGroupHistoryContext = loadArchive ? await buildChatMessageArchiveContext(chatId, env, command, tz, Date.now()) : ''
+    groupHistoryContext = [baseGroupHistoryContext, archiveGroupHistoryContext].filter((x) => String(x || '').trim()).join('\n\n')
+  }
 
   // 2а) Сначала интернет, потом ответ: поиск на КАЖДЫЙ вопрос (v0.3.19, не
   // только по ключевым словам — владелец попросил «хоть что спрошу — должна
