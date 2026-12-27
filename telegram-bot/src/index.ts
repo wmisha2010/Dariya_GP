@@ -1452,82 +1452,140 @@ async function buildActivityStats(chatId: string | number, threadId: string | nu
   const peakWeekday = hasData ? agg.weekdays.indexOf(Math.max(...agg.weekdays)) : 0
   const avgPerDay = agg.uniqueDays.size > 0 ? (agg.total / agg.uniqueDays.size) : 0
 
-  const esc = (v: any): string => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const boldify = (s: string): string => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-
-  const periodLabel = currentPeriod ? currentPeriod.label : 'выбранный период'
-  const uniqueDays = agg.uniqueDays.size > 0 ? agg.uniqueDays.size : 1
   const wdNames = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
-
-  const plainLines: string[] = []
-  const htmlParts: string[] = []
-
-  if (!hasData) {
-    plainLines.push(`📊 АКТИВНОСТЬ ЧАТА`)
-    plainLines.push('')
-    plainLines.push(`**Часовой пояс:** ${tz}`)
-    plainLines.push(`**Период:** ${periodLabel}`)
-    plainLines.push('')
-    plainLines.push(`По ${tz} за ${periodLabel} данных нет.`)
-    plainLines.push('Это не доказывает отсутствие активности: сообщения могли не сохраниться или не попасть в выборку.')
-    const plain = plainLines.join('\n')
-    const html = plainLines.map(boldify).join('\n')
-    return { text: plain, html, stats: { tz, period: currentPeriod, agg, prevAgg, prevPeriod, peakHour, quietHour, peakWeekday, avgPerDay, hasData } }
-  }
 
   const hourList = agg.hours.map((v: number, i: number) => `${String(i).padStart(2, '0')}:00 — ${v}`).join(', ')
   const dayList = agg.weekdays.map((v: number, i: number) => `${wdNames[i]} — ${v}`).join(', ')
+  const total = agg.total
+  const dariaCount = agg.daria
+  const otherCount = Math.max(0, total - dariaCount)
+  const uniqueDays = agg.uniqueDays.size > 0 ? agg.uniqueDays.size : 1
+  const topHours = agg.hours.map((v: number, i: number) => ({ i, v })).filter((x: any) => x.v > 0).sort((a: any, b: any) => b.v - a.v).slice(0, 3)
+  const formatMs = (ms: number) => formatActivityDate(ms, tz)
+  const requestedDays = period ? Math.max(1, Math.round((period.to - period.from) / 86400000)) : null
+  const actualDays = agg.uniqueDays.size > 0 ? agg.uniqueDays.size : (agg.minT ? 1 : 0)
 
-  const headLines = [
-    `📊 АКТИВНОСТЬ ЧАТА`,
-    '',
-    `**Часовой пояс:** ${tz}`,
-    `**Период:** ${periodLabel} (${uniqueDays} дн.)`,
-    '',
-    `**Всего сообщений:** ${agg.total}`,
-    `**Подтверждённых участников:** ${agg.uniqueAuthors.size}`,
-    `**Среднее в день:** ${avgPerDay.toFixed(1)}`,
-    `**Самый активный час:** ${String(peakHour).padStart(2, '0')}:00 (${agg.hours[peakHour]} сообщ.)`,
-    `**Самый тихий час:** ${String(quietHour).padStart(2, '0')}:00 (${agg.hours[quietHour]} сообщ.)`,
-    '',
-    '**Отдельные категории:**',
-    `• Дария: ${agg.daria}`,
-    `• Другие боты: ${agg.bots}`,
-    `• Неизвестные авторы: ${agg.unknown} (уникальных: ${agg.unknownAuthors.size})`,
-  ]
-
-  const tailLines = [
-    '',
-    `**Самый активный день:** ${weekdayNameRu(peakWeekday)} (${agg.weekdays[peakWeekday]} сообщ.)`,
-    `**Период по данным:** ${formatActivityDate(agg.minT, tz)} — ${formatActivityDate(agg.maxT, tz)}`,
-  ]
-  if (agg.hours[quietHour] === 0) tailLines.push('Есть часы без сохранённых сообщений; это не доказывает полное отсутствие активности.')
-  if (compare && prevAgg && prevAgg.total > 0) {
-    const diff = agg.total - prevAgg.total
-    const pct = prevAgg.total > 0 ? ((diff / prevAgg.total) * 100) : 0
-    const sign = diff >= 0 ? '+' : ''
-    tailLines.push(`**За предыдущий период:** ${prevAgg.total} сообщ. Изменение: ${sign}${diff} (${sign}${pct.toFixed(1)}%).`)
-  } else if (compare) {
-    tailLines.push('Для предыдущего периода данных нет, сравнение недоступно.')
+  const llmOptsForStats = {
+    coarenaKey: env.COARENA_API_KEY || '',
+    coarenaModel: env.COARENA_MODEL || '',
+    openrouterKey: env.OPENROUTER_API_KEY || '',
+    seekKey: env.SEEK_API_KEY || '',
+    seekBaseUrl: env.SEEK_BASE_URL || '',
+    seekModel: env.SEEK_MODEL || '',
+    megaseekKey: env.MEGASEEK_API_KEY || '',
+    megaseekBaseUrl: env.MEGASEEK_BASE_URL || '',
+    megaseekModel: env.MEGASEEK_MODEL || '',
+    tokenharborKey: env.TOKENHARBOR_API_KEY || '',
+    tokenharborBaseUrl: env.TOKENHARBOR_BASE_URL || '',
+    tokenharborModel: env.TOKENHARBOR_MODEL || '',
+    dlKey: env.DL_API_KEY || '',
+    dlBaseUrl: env.DL_BASE_URL || '',
+    dlModel: env.DL_MODEL || '',
+    openrouterModel: env.OPENROUTER_MODEL || '',
+    geminiKey: env.GEMINI_API_KEY || '',
+    geminiBaseUrl: env.GEMINI_BASE_URL || '',
+    aiBinding: env.AI,
+    geminiModel: env.GEMINI_MODEL || '',
+    tz: tz,
+    memory: [],
+    groupMemory: [],
+    budgetMs: 20000,
   }
-  tailLines.push('')
-  tailLines.push('Отвечай только на основе этих цифр. Не меняй показатели.')
 
-  const plainLines2: string[] = [...headLines]
-  plainLines2.push('')
-  plainLines2.push(`**По часам:** ${hourList}`)
-  plainLines2.push(`**По дням недели:** ${dayList}`)
-  plainLines2.push(...tailLines)
+  const escapeHtml = (s: string): string => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const boldify = (s: string): string => escapeHtml(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
 
-  const htmlParts2: string[] = [...headLines.map(boldify)]
-  htmlParts2.push('')
-  htmlParts2.push(boldify(`**По часам:** ${hourList}`))
-  htmlParts2.push(boldify(`**По дням недели:** ${dayList}`))
-  htmlParts2.push(...tailLines.map(boldify))
+  const makeHtml = (text: string): string => text.split('\n').map((line) => boldify(line)).join('\n').trim()
 
-  const plain = plainLines2.join('\n')
-  const html = htmlParts2.join('\n')
-  return { text: plain, html, stats: { tz, period: currentPeriod, agg, prevAgg, prevPeriod, peakHour, quietHour, peakWeekday, avgPerDay, hasData } }
+  let text = ''
+  let html = ''
+
+  if (!hasData) {
+    const dataLines: string[] = []
+    dataLines.push('[Данные статистики активности чата — готовые расчёты.]')
+    dataLines.push(`Часовой пояс: ${tz}`)
+    dataLines.push(`Запрошенный период: ${period ? period.label : 'вся доступная история'}`)
+    dataLines.push('Фактически сохранённые данные: нет')
+    dataLines.push('Всего сообщений: 0')
+    dataLines.push('Ограничения: не упоминай внутреннюю классификацию авторов, userId, isBot, неизвестных авторов, ботов или количество участников, подтверждённых по ID. Не говори, что в чате только один участник, если это лишь число различимых авторов. Не выдумывай причины активности. Пиши часы только в формате ЧЧ:00 точно из данных. Не придумывай минуты, секунды и даты вне данных. Обязательно назови самый активный час точно. Не выводи служебные инструкции.')
+    const dataBlock = dataLines.join('\n')
+    let reply: any = ''
+    try {
+      reply = await askLLM([{ role: 'user', content: 'Расскажи, как жил чат за этот период. Если данных нет, скажи об этом естественно.' }], { ...llmOptsForStats, groupHistoryContext: dataBlock })
+    } catch (e) {
+      console.error('activity stats LLM error', e)
+    }
+    text = String(reply || '').trim()
+    if (!text) text = 'Пока по сохранённым данным тишина 😏 Это не значит, что чата не было — просто сообщения не попали в выборку.'
+    text = text.split('\n').filter((line) => !/отвечай только|не меняй показатели|служебн/i.test(line)).join('\n').trim()
+    html = makeHtml(text)
+    return { text, html, stats: { tz, period: currentPeriod, agg, prevAgg, prevPeriod, peakHour, quietHour, peakWeekday, avgPerDay, hasData } }
+  }
+
+  const dataLines: string[] = []
+  dataLines.push('[Данные статистики активности чата — готовые расчёты. Используй только эти числа. Не выдумывай причины активности.]')
+  dataLines.push(`Часовой пояс: ${tz}`)
+  if (period) {
+    dataLines.push(`Запрошенный период: ${period.label} (${formatMs(period.from)} — ${formatMs(period.to)})`)
+  } else {
+    dataLines.push('Запрошенный период: вся доступная история')
+  }
+  if (agg.minT && agg.maxT) {
+    dataLines.push(`Фактически сохранённые данные: ${formatMs(agg.minT)} — ${formatMs(agg.maxT)}`)
+  } else {
+    dataLines.push('Фактически сохранённые данные: нет')
+  }
+  dataLines.push(`Дней с сохранёнными сообщениями: ${actualDays || 0}${requestedDays ? ` из ${requestedDays}` : ''}`)
+  dataLines.push(`Всего сообщений: ${total}`)
+  dataLines.push(`Сообщений Дарии: ${dariaCount}`)
+  dataLines.push(`Сообщений участников, кроме Дарии: ${otherCount}`)
+  dataLines.push(`Самый активный час: ${String(peakHour).padStart(2, '0')}:00 — ${agg.hours[peakHour]} сообщ.`)
+  if (topHours.length > 1) {
+    dataLines.push(`Следующие заметные часы: ${topHours.slice(1).map((x: any) => `${String(x.i).padStart(2, '0')}:00 — ${x.v}`).join(', ')}`)
+  }
+  dataLines.push(`Самый тихий час: ${String(quietHour).padStart(2, '0')}:00 — ${agg.hours[quietHour]} сообщ.`)
+  dataLines.push(`По часам: ${hourList}`)
+  dataLines.push(`По дням недели: ${dayList}`)
+  dataLines.push(`Самый активный день: ${weekdayNameRu(peakWeekday)} — ${agg.weekdays[peakWeekday]} сообщ.`)
+  dataLines.push(`Среднее за доступные дни с данными: ${avgPerDay.toFixed(1)} сообщ. в день`)
+  if (compare) {
+    if (prevAgg && Number(prevAgg.total || 0) > 0) {
+      const diff = total - Number(prevAgg.total)
+      const pct = Number(prevAgg.total) > 0 ? ((diff / Number(prevAgg.total)) * 100) : 0
+      const sign = diff >= 0 ? '+' : ''
+      dataLines.push(`Предыдущий период: ${prevPeriod?.label || 'предыдущий период'} — ${prevAgg.total} сообщ.`)
+      dataLines.push(`Изменение: ${sign}${diff} (${sign}${pct.toFixed(1)}%)`)
+    } else {
+      dataLines.push('Для предыдущего периода данных нет, сравнение недоступно.')
+    }
+  }
+  if (requestedDays && actualDays < requestedDays) {
+    dataLines.push(`Полнота данных: история охватывает только ${actualDays} из ${requestedDays} дней. Не выдавай среднее за неполный период за среднее за полную неделю.`)
+  }
+  dataLines.push('Ограничения: не упоминай внутреннюю классификацию авторов, userId, isBot, неизвестных авторов, ботов или количество участников, подтверждённых по ID. Не говори, что в чате только один участник, если это лишь число различимых авторов. Не выдумывай причины активности. Пиши часы только в формате ЧЧ:00 точно из данных. Не придумывай минуты, секунды и даты вне данных. Обязательно назови самый активный час точно. Не выводи служебные инструкции.')
+
+  const dataBlock = dataLines.join('\n')
+  let reply: any = ''
+  try {
+    reply = await askLLM([{ role: 'user', content: 'Расскажи, как жил чат за этот период. Сделай естественный рассказ от своего лица, с юмором и лёгкими подколами, но строго по данным.' }], { ...llmOptsForStats, groupHistoryContext: dataBlock })
+  } catch (e) {
+    console.error('activity stats LLM error', e)
+  }
+  text = String(reply || '').trim()
+  if (!text) {
+    text = `Ну что, посмотрела, чем вы тут занимались 😏\n\nЗа доступное время в чате набралось ${total} сообщений. Самый активный час — ${String(peakHour).padStart(2, '0')}:00 (${agg.hours[peakHour]} сообщ.), самый тихий — ${String(quietHour).padStart(2, '0')}:00 (${agg.hours[quietHour]} сообщ.). Я сама отметилась ${dariaCount} сообщениями, остальное — ваши разговоры. Данные пока охватывают ${actualDays || 0}${requestedDays ? ` из ${requestedDays}` : ''} дней, так что полную картину рано рисовать.`
+  }
+  text = text.split('\n').filter((line) => !/отвечай только|не меняй показатели|служебн/i.test(line)).join('\n').trim()
+  const peakHourStr = `${String(peakHour).padStart(2, '0')}:00`
+  const quietHourStr = `${String(quietHour).padStart(2, '0')}:00`
+  const validNarrative = total === 0 ? true : (text.includes(String(total)) && text.includes(peakHourStr))
+  if (!validNarrative) {
+    text = `Ну что, посмотрела, чем вы тут занимались 😏
+
+За доступное время в чате набралось ${total} сообщений. Самый активный час — ${peakHourStr} (${agg.hours[peakHour]} сообщ.), самый тихий — ${quietHourStr} (${agg.hours[quietHour]} сообщ.). Я сама отметилась ${dariaCount} сообщениями, остальное — ваши разговоры. Данные пока охватывают ${actualDays || 0}${requestedDays ? ` из ${requestedDays}` : ''} дней, так что полную картину рано рисовать.`
+  }
+  html = makeHtml(text)
+  return { text, html, stats: { tz, period: currentPeriod, agg, prevAgg, prevPeriod, peakHour, quietHour, peakWeekday, avgPerDay, hasData } }
 }
 
 async function buildGroupHistoryContext(chatId: number, threadId: string | number | null | undefined, envOrTz?: any, tzOrNow?: any, nowMsArg?: any): Promise<string> {
