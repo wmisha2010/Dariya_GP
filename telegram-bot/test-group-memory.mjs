@@ -76,12 +76,18 @@ function fakeGroupDb() {
           return {
             async run() {
               if (/INSERT INTO GroupDialogHistory/i.test(q)) {
-                let chatId, threadId, msgId, updateId, who, text, t, replyToMsgId
-                if (args.length >= 8) {
+                let chatId, threadId, msgId, updateId, who, userId, isBot, text, t, replyToMsgId
+                if (args.length >= 10) {
+                  [chatId, threadId, msgId, updateId, who, userId, isBot, text, t, replyToMsgId] = args
+                } else if (args.length >= 8) {
                   [chatId, threadId, msgId, updateId, who, text, t, replyToMsgId] = args
+                  userId = null
+                  isBot = 0
                 } else {
                   [chatId, threadId, msgId, who, text, t, replyToMsgId] = args
                   updateId = null
+                  userId = null
+                  isBot = 0
                 }
                 const threadIdStr = threadId == null ? '' : String(threadId).trim()
                 const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null

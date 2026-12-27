@@ -72,6 +72,8 @@ import {
   isOrphanPersonDetail,
   isChatHistoryQuestion,
   isGroupHistoryQuestion,
+  isActivityStatsRequest,
+  isActivityComparisonRequest,
   isTranslateRequest,
   canGluePersonDetail,
   searchStateIsCurrent,
@@ -284,7 +286,7 @@ CREATE INDEX IF NOT EXISTS "GroupMemory_chatId_id_idx" ON "GroupMemory"("chatId"
 CREATE TABLE IF NOT EXISTS "GroupMemoryCursor" ("chatId" TEXT PRIMARY KEY, "lastProcessedId" INTEGER NOT NULL DEFAULT 0, "updatedAt" TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "GroupChatterBuffer" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS "GroupChatterBuffer_chatId_t_idx" ON "GroupChatterBuffer"("chatId","t");
-CREATE TABLE IF NOT EXISTS "GroupDialogHistory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "update_id" INTEGER, "who" TEXT NOT NULL, "text" TEXT NOT NULL, "t" INTEGER NOT NULL, "replyToMsgId" INTEGER, "createdAt" TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS "GroupDialogHistory" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "chatId" TEXT NOT NULL, "thread_id" TEXT NOT NULL DEFAULT '', "msgId" INTEGER, "update_id" INTEGER, "who" TEXT NOT NULL, "userId" TEXT, "isBot" INTEGER, "text" TEXT NOT NULL, "t" INTEGER NOT NULL, "replyToMsgId" INTEGER, "createdAt" TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_msgId_key" ON "GroupDialogHistory"("chatId","thread_id","msgId") WHERE "msgId" IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_updateId_key" ON "GroupDialogHistory"("chatId","thread_id","update_id") WHERE "msgId" IS NULL AND "update_id" IS NOT NULL;
 CREATE INDEX IF NOT EXISTS "GroupDialogHistory_chatId_threadId_t_idx" ON "GroupDialogHistory"("chatId","thread_id","t");
@@ -330,6 +332,8 @@ async function migrateSchema(db: any): Promise<void> {
     'ALTER TABLE GroupChatterBuffer ADD COLUMN thread_id TEXT NOT NULL DEFAULT \'\'',
     'ALTER TABLE GroupMemory ADD COLUMN thread_id TEXT NOT NULL DEFAULT \'\'',
     'ALTER TABLE GroupDialogHistory ADD COLUMN update_id INTEGER',
+    'ALTER TABLE GroupDialogHistory ADD COLUMN userId TEXT',
+    'ALTER TABLE GroupDialogHistory ADD COLUMN isBot INTEGER',
     'ALTER TABLE ProcessedUpdate ADD COLUMN status TEXT NOT NULL DEFAULT \'processing\'',
     'ALTER TABLE ProcessedUpdate ADD COLUMN started_at INTEGER',
     'ALTER TABLE ProcessedUpdate ADD COLUMN finished_at INTEGER',
@@ -1313,6 +1317,234 @@ function relativeLocalDay(msgMs: number, tz: string, nowMs: number): string {
   return msgDate
 }
 
+
+interface ActivityAggregate {
+  total: number
+  human: number
+  daria: number
+  bots: number
+  unknown: number
+  unknownAuthors: Set<string>
+  uniqueAuthors: Set<string>
+  uniqueDays: Set<string>
+  hours: number[]
+  weekdays: number[]
+  uniqueByHour: Set<string>[]
+  minT: number
+  maxT: number
+}
+
+function emptyActivityAggregate(): ActivityAggregate {
+  return {
+    total: 0,
+    human: 0,
+    daria: 0,
+    bots: 0,
+    unknown: 0,
+    unknownAuthors: new Set<string>(),
+    uniqueAuthors: new Set<string>(),
+    uniqueDays: new Set<string>(),
+    hours: Array(24).fill(0),
+    weekdays: Array(7).fill(0),
+    uniqueByHour: Array.from({ length: 24 }, () => new Set<string>()),
+    minT: 0,
+    maxT: 0,
+  }
+}
+
+function localPartsForTz(ms: number, tz: string): { hour: number; weekday: number; dateKey: string } {
+  const off = floodRecapTzOffsetMs(ms, tz)
+  const local = new Date(ms + off)
+  const y = local.getUTCFullYear()
+  const m = String(local.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(local.getUTCDate()).padStart(2, '0')
+  return { hour: local.getUTCHours(), weekday: local.getUTCDay(), dateKey: `${y}-${m}-${d}` }
+}
+
+async function loadActivityRows(chatId: string | number, threadId: string | number | null | undefined, env: Env, fromMs: number | null, toMs: number | null): Promise<Array<{ who: string; t: number; userId: string | null; isBot: boolean | null }>> {
+  const db = await ensureSchema(env)
+  if (!db) return []
+  const params: any[] = [String(chatId)]
+  let sql = 'SELECT who, t, userId, isBot FROM GroupDialogHistory WHERE chatId = ?'
+  const thread = threadId == null ? '' : String(threadId).trim()
+  if (thread) {
+    sql += ' AND thread_id = ?'
+    params.push(thread)
+  }
+  if (fromMs != null) {
+    sql += ' AND t >= ?'
+    params.push(Number(fromMs))
+  }
+  if (toMs != null) {
+    sql += ' AND t <= ?'
+    params.push(Number(toMs))
+  }
+  sql += ' ORDER BY t ASC'
+  try {
+    const res = await db.prepare(sql).bind(...params).all()
+    return (res?.results || []).map((r: any) => ({ who: String(r?.who || ''), t: Number(r?.t) || 0, userId: r?.userId != null ? String(r.userId) : null, isBot: r?.isBot == null ? null : Number(r.isBot) === 1 })).filter((r: any) => r.t > 0)
+  } catch (e) {
+    console.error('loadActivityRows failed', e)
+    return []
+  }
+}
+
+function aggregateActivityRows(rows: Array<{ who: string; t: number; userId: string | null; isBot: boolean | null }>, tz: string): ActivityAggregate {
+  const agg = emptyActivityAggregate()
+  if (!rows.length) return agg
+  agg.minT = rows[0].t
+  agg.maxT = rows[0].t
+  for (const r of rows) {
+    if (r.t < agg.minT) agg.minT = r.t
+    if (r.t > agg.maxT) agg.maxT = r.t
+    const lp = localPartsForTz(r.t, tz)
+    agg.hours[lp.hour] += 1
+    agg.weekdays[lp.weekday] += 1
+    agg.total += 1
+    if (r.who === 'Дария') {
+      agg.daria += 1
+    } else if (r.isBot === true) {
+      agg.bots += 1
+    } else if (r.isBot === null) {
+      agg.unknown += 1
+      agg.unknownAuthors.add(r.who || 'неизвестно')
+    } else {
+      agg.human += 1
+      const participantKey = r.userId ? `u:${r.userId}` : `n:${r.who || 'неизвестно'}`
+      agg.uniqueAuthors.add(participantKey)
+      agg.uniqueByHour[lp.hour].add(participantKey)
+      agg.uniqueDays.add(lp.dateKey)
+    }
+  }
+  if (agg.uniqueDays.size === 0) agg.uniqueDays.add(localPartsForTz(agg.minT, tz).dateKey)
+  return agg
+}
+
+function formatActivityDate(ms: number, tz: string): string {
+  try { return new Date(ms).toLocaleString('ru-RU', { timeZone: tz, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) } catch { return new Date(ms).toLocaleString('ru-RU') }
+}
+
+function weekdayNameRu(n: number): string {
+  return ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'][n] || String(n)
+}
+
+async function buildActivityStats(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz: string, nowMs: number, period: { from: number; to: number; label: string } | null, compare: boolean): Promise<{ text: string; html?: string; stats: any }> {
+  const threadFilter = threadId == null ? null : String(threadId).trim()
+  let currentPeriod = period
+  if (compare && !currentPeriod) {
+    currentPeriod = { from: nowMs - 7 * 24 * 60 * 60 * 1000, to: nowMs, label: 'последние 7 дней' }
+  }
+  const rows = await loadActivityRows(chatId, threadFilter, env, currentPeriod ? currentPeriod.from : null, currentPeriod ? currentPeriod.to : null)
+  const agg = aggregateActivityRows(rows, tz)
+  const hasData = agg.total > 0
+
+  let prevAgg: ActivityAggregate | null = null
+  let prevPeriod: { from: number; to: number; label: string } | null = null
+  if (compare && currentPeriod) {
+    const dur = Math.max(60 * 60 * 1000, currentPeriod.to - currentPeriod.from)
+    prevPeriod = { from: currentPeriod.from - dur, to: currentPeriod.from - 1, label: 'предыдущий период' }
+    const prevRows = await loadActivityRows(chatId, threadFilter, env, prevPeriod.from, prevPeriod.to)
+    prevAgg = aggregateActivityRows(prevRows, tz)
+  }
+
+  const peakHour = hasData ? agg.hours.indexOf(Math.max(...agg.hours)) : 0
+  const quietHour = hasData ? agg.hours.indexOf(Math.min(...agg.hours)) : 0
+  const peakWeekday = hasData ? agg.weekdays.indexOf(Math.max(...agg.weekdays)) : 0
+  const avgPerDay = agg.uniqueDays.size > 0 ? (agg.total / agg.uniqueDays.size) : 0
+
+  const BAR_WIDTH = 20
+  const makeBar = (value: number, max: number): string => {
+    if (max <= 0 || value <= 0) return '░'.repeat(BAR_WIDTH)
+    const filled = Math.max(1, Math.round((value / max) * BAR_WIDTH))
+    const empty = Math.max(0, BAR_WIDTH - filled)
+    return '█'.repeat(filled) + '░'.repeat(empty)
+  }
+  const esc = (v: any): string => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const boldify = (s: string): string => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+
+  const periodLabel = currentPeriod ? currentPeriod.label : 'выбранный период'
+  const uniqueDays = agg.uniqueDays.size > 0 ? agg.uniqueDays.size : 1
+  const maxHour = Math.max(1, ...agg.hours)
+  const maxWeekday = Math.max(1, ...agg.weekdays)
+  const wdNames = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
+
+  const plainLines: string[] = []
+  const htmlParts: string[] = []
+
+  if (!hasData) {
+    plainLines.push(`📊 АКТИВНОСТЬ ЧАТА`)
+    plainLines.push('')
+    plainLines.push(`**Часовой пояс:** ${tz}`)
+    plainLines.push(`**Период:** ${periodLabel}`)
+    plainLines.push('')
+    plainLines.push(`По ${tz} за ${periodLabel} данных нет.`)
+    plainLines.push('Это не доказывает отсутствие активности: сообщения могли не сохраниться или не попасть в выборку.')
+    const plain = plainLines.join('\n')
+    const html = plainLines.map(boldify).join('\n')
+    return { text: plain, html, stats: { tz, period: currentPeriod, agg, prevAgg, prevPeriod, peakHour, quietHour, peakWeekday, avgPerDay, hasData } }
+  }
+
+  const hourChartLines = agg.hours.map((v: number, i: number) => `${String(i).padStart(2, '0')}:00 ${makeBar(v, maxHour)} ${v}`)
+  const dayChartLines = agg.weekdays.map((v: number, i: number) => `${wdNames[i]}     ${makeBar(v, maxWeekday)} ${v}`)
+
+  const headLines = [
+    `📊 АКТИВНОСТЬ ЧАТА`,
+    '',
+    `**Часовой пояс:** ${tz}`,
+    `**Период:** ${periodLabel} (${uniqueDays} дн.)`,
+    '',
+    `**Всего сообщений:** ${agg.total}`,
+    `**Подтверждённых участников:** ${agg.uniqueAuthors.size}`,
+    `**Среднее в день:** ${avgPerDay.toFixed(1)}`,
+    `**Самый активный час:** ${String(peakHour).padStart(2, '0')}:00 (${agg.hours[peakHour]} сообщ.)`,
+    `**Самый тихий час:** ${String(quietHour).padStart(2, '0')}:00 (${agg.hours[quietHour]} сообщ.)`,
+    '',
+    '**Отдельные категории:**',
+    `• Дария: ${agg.daria}`,
+    `• Другие боты: ${agg.bots}`,
+    `• Неизвестные авторы: ${agg.unknown} (уникальных: ${agg.unknownAuthors.size})`,
+  ]
+
+  const tailLines = [
+    '',
+    `**Самый активный день:** ${weekdayNameRu(peakWeekday)} (${agg.weekdays[peakWeekday]} сообщ.)`,
+    `**Период по данным:** ${formatActivityDate(agg.minT, tz)} — ${formatActivityDate(agg.maxT, tz)}`,
+  ]
+  if (agg.hours[quietHour] === 0) tailLines.push('Есть часы без сохранённых сообщений; это не доказывает полное отсутствие активности.')
+  if (compare && prevAgg && prevAgg.total > 0) {
+    const diff = agg.total - prevAgg.total
+    const pct = prevAgg.total > 0 ? ((diff / prevAgg.total) * 100) : 0
+    const sign = diff >= 0 ? '+' : ''
+    tailLines.push(`**За предыдущий период:** ${prevAgg.total} сообщ. Изменение: ${sign}${diff} (${sign}${pct.toFixed(1)}%).`)
+  } else if (compare) {
+    tailLines.push('Для предыдущего периода данных нет, сравнение недоступно.')
+  }
+  tailLines.push('')
+  tailLines.push('Отвечай только на основе этих цифр. Не меняй показатели.')
+
+  const plainLines2: string[] = [...headLines]
+  plainLines2.push('')
+  plainLines2.push('**По часам:**')
+  plainLines2.push(...hourChartLines)
+  plainLines2.push('')
+  plainLines2.push('**По дням недели:**')
+  plainLines2.push(...dayChartLines)
+  plainLines2.push(...tailLines)
+
+  const htmlParts2: string[] = [...headLines.map(boldify)]
+  htmlParts2.push('')
+  htmlParts2.push(boldify('**По часам:**'))
+  htmlParts2.push('<pre>' + hourChartLines.map(esc).join('\n') + '</pre>')
+  htmlParts2.push('')
+  htmlParts2.push(boldify('**По дням недели:**'))
+  htmlParts2.push('<pre>' + dayChartLines.map(esc).join('\n') + '</pre>')
+  htmlParts2.push(...tailLines.map(boldify))
+
+  const plain = plainLines2.join('\n')
+  const html = htmlParts2.join('\n')
+  return { text: plain, html, stats: { tz, period: currentPeriod, agg, prevAgg, prevPeriod, peakHour, quietHour, peakWeekday, avgPerDay, hasData } }
+}
+
 async function buildGroupHistoryContext(chatId: number, threadId: string | number | null | undefined, envOrTz?: any, tzOrNow?: any, nowMsArg?: any): Promise<string> {
   // Гибкая сигнатура: (chatId, threadId, env, tz?, nowMs?) либо (chatId, threadId, tz, nowMs?)
   let env: Env = (envOrTz && typeof envOrTz === 'object' && (typeof envOrTz.prepare === 'function' || 'TIMEZONE' in envOrTz || 'DB' in envOrTz)) ? envOrTz : ({} as any)
@@ -2059,6 +2291,8 @@ function buildGroupDialogInsert(
   replyToMsgId: number | null | undefined,
   updateId: number | null | undefined,
   mediaMarker?: string,
+  userId?: number | null,
+  isBot?: boolean,
 ): { sql: string; params: any[] } | null {
   const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const marker = String(mediaMarker || '').trim()
@@ -2067,33 +2301,35 @@ function buildGroupDialogInsert(
   const safeMsgId = msgId != null && Number.isFinite(Number(msgId)) ? Number(msgId) : null
   const safeReplyTo = replyToMsgId != null && Number.isFinite(Number(replyToMsgId)) ? Number(replyToMsgId) : null
   const safeUpdateId = updateId != null && Number.isFinite(Number(updateId)) ? Number(updateId) : null
+  const safeUserId = userId != null && Number.isFinite(Number(userId)) ? String(userId) : null
+  const safeIsBot = isBot ? 1 : 0
   if (safeMsgId != null) {
     return {
-      sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING',
-      params: [String(chatId), threadIdStr, safeMsgId, safeUpdateId, who, replyText, t, safeReplyTo],
+      sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, userId, isBot, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, msgId) WHERE msgId IS NOT NULL DO NOTHING',
+      params: [String(chatId), threadIdStr, safeMsgId, safeUpdateId, who, safeUserId, safeIsBot, replyText, t, safeReplyTo],
     }
   }
   if (safeUpdateId != null) {
     return {
-      sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, update_id) WHERE msgId IS NULL AND update_id IS NOT NULL DO NOTHING',
-      params: [String(chatId), threadIdStr, null, safeUpdateId, who, replyText, t, safeReplyTo],
+      sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, userId, isBot, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chatId, thread_id, update_id) WHERE msgId IS NULL AND update_id IS NOT NULL DO NOTHING',
+      params: [String(chatId), threadIdStr, null, safeUpdateId, who, safeUserId, safeIsBot, replyText, t, safeReplyTo],
     }
   }
   if (who === 'Дария') {
     return {
-      sql: `INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId)
-        SELECT ?,?,?,?,?,?,?,?
+      sql: `INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, userId, isBot, text, t, replyToMsgId)
+        SELECT ?,?,?,?,?,?,?,?,?,?
         WHERE NOT EXISTS (
           SELECT 1 FROM GroupDialogHistory
           WHERE chatId = ? AND thread_id = ? AND who = ? AND text = ? AND t >= ?
         )`,
-      params: [String(chatId), threadIdStr, null, null, who, replyText, t, safeReplyTo,
+      params: [String(chatId), threadIdStr, null, null, who, safeUserId, safeIsBot, replyText, t, safeReplyTo,
         String(chatId), threadIdStr, who, replyText, Date.now() - 10000],
     }
   }
   return {
-    sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?)',
-    params: [String(chatId), threadIdStr, null, null, who, replyText, t, safeReplyTo],
+    sql: 'INSERT INTO GroupDialogHistory (chatId, thread_id, msgId, update_id, who, userId, isBot, text, t, replyToMsgId) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    params: [String(chatId), threadIdStr, null, null, who, safeUserId, safeIsBot, replyText, t, safeReplyTo],
   }
 }
 
@@ -2108,10 +2344,12 @@ async function recordDialogMessage(
   env: Env,
   updateId?: number | null,
   mediaMarker?: string,
+  userId?: number | null,
+  isBot?: boolean,
 ): Promise<void> {
   const db = await ensureSchema(env)
   if (!db) return
-  const insert = buildGroupDialogInsert(chatId, threadId, msgId, who, text, t, replyToMsgId, updateId, mediaMarker)
+  const insert = buildGroupDialogInsert(chatId, threadId, msgId, who, text, t, replyToMsgId, updateId, mediaMarker, userId, !!isBot)
   if (!insert) return
   await d1RunRetry(db, insert.sql, insert.params, chatId, msgId != null ? Number(msgId) : null, 'recordDialogMessage')
 }
@@ -2159,6 +2397,7 @@ async function recordGroupMessageWithMedia(
     mediaGroupId?: string | null
   } | null,
   env: Env,
+  isBot?: boolean,
 ): Promise<void> {
   const db = await ensureSchema(env)
   if (!db) return
@@ -2168,7 +2407,7 @@ async function recordGroupMessageWithMedia(
   const safeReplyTo = replyToMsgId != null && Number.isFinite(Number(replyToMsgId)) ? Number(replyToMsgId) : null
   const safeUpdateId = updateId != null && Number.isFinite(Number(updateId)) ? Number(updateId) : null
   const statements: any[] = []
-  const dialog = buildGroupDialogInsert(chatId, threadId, msgId, who, text, t, replyToMsgId, updateId, mediaMarker)
+  const dialog = buildGroupDialogInsert(chatId, threadId, msgId, who, text, t, replyToMsgId, updateId, mediaMarker, userId, !!isBot)
   if (dialog) statements.push(db.prepare(dialog.sql).bind(...dialog.params))
   if (media) {
     const mediaParams = [
@@ -2488,7 +2727,7 @@ async function recordBotDialogReply(
 ): Promise<void> {
   const safeReplyMsgId = replyMsgId && Number(replyMsgId) > 0 ? Number(replyMsgId) : null
   const safeReplyToMsgId = replyToMsgId && Number(replyToMsgId) > 0 ? Number(replyToMsgId) : null
-  await recordDialogMessage(chatId, threadId, safeReplyMsgId, 'Дария', text, Date.now(), safeReplyToMsgId, env)
+  await recordDialogMessage(chatId, threadId, safeReplyMsgId, 'Дария', text, Date.now(), safeReplyToMsgId, env, null, undefined, null, true)
 }
 
 /** Загрузить историю группового диалога как массив сообщений для модели. */
@@ -4969,8 +5208,8 @@ export async function recordGroupMediaMessageExport(chatId: number, threadId: st
   return recordGroupMediaMessage(chatId, threadId, msgId, who, userId, t, replyToMsgId, updateId, media, env)
 }
 
-export async function recordGroupMessageWithMediaExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, userId: number | null | undefined, t: number, replyToMsgId: number | null | undefined, updateId: number | null | undefined, text: string, mediaMarker: string | undefined, media: any, env: Env): Promise<void> {
-  return recordGroupMessageWithMedia(chatId, threadId, msgId, who, userId, t, replyToMsgId, updateId, text, mediaMarker, media, env)
+export async function recordGroupMessageWithMediaExport(chatId: number, threadId: string | number | null | undefined, msgId: number | null | undefined, who: string, userId: number | null | undefined, t: number, replyToMsgId: number | null | undefined, updateId: number | null | undefined, text: string, mediaMarker: string | undefined, media: any, env: Env, isBot?: boolean): Promise<void> {
+  return recordGroupMessageWithMedia(chatId, threadId, msgId, who, userId, t, replyToMsgId, updateId, text, mediaMarker, media, env, isBot)
 }
 
 export async function recordGroupMediaAnalysisExport(chatId: number, threadId: string | number | null | undefined, mediaHistoryId: number, description: string, tags: any, confidence: number | null | undefined, visionModel: string | null | undefined, error: string | null | undefined, env: Env): Promise<void> {
@@ -5176,7 +5415,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     // даже при неупорядоченной доставке webhook'ов.
     const msgTime = msg?.date ? Number(msg.date) * 1000 : Date.now()
     const dialogText = text || msg?.caption || (incomingMedia ? incomingMedia.marker : '')
-    await recordGroupMessageWithMedia(chatId, threadId, msg?.message_id ?? null, authorLabel, userId, msgTime, msg?.reply_to_message?.message_id ?? null, deps?.updateId, dialogText, incomingMedia?.marker, incomingMedia, env)
+    const incomingIsBot = Boolean((msg as any)?.from?.is_bot || (msg as any)?.sender_chat)
+    await recordGroupMessageWithMedia(chatId, threadId, msg?.message_id ?? null, authorLabel, userId, msgTime, msg?.reply_to_message?.message_id ?? null, deps?.updateId, dialogText, incomingMedia?.marker, incomingMedia, env, incomingIsBot)
   }
   // Аудио без подписи тоже разбираем: в личке или по обращению (в группе иначе тишина).
   // Названия топиков кэшируем даже для сервисных сообщений без текста
@@ -5217,6 +5457,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Команды управления долговременной памятью группы
   // В группе — как раньше. В личке — только для владельца (OWNER_ID), показывает все чаты.
   const groupMemoryCmdAllowed = isGroup || isOwner
+
   // Личный доступ владельца к истории группового диалога (только чтение).
   const ownerGroupHistoryAt = (globalThis as any).__ownerGroupHistoryAt || ((globalThis as any).__ownerGroupHistoryAt = new Map())
   if (isPrivate && !isOwner && isGroupHistoryQuestion(text)) {
@@ -5705,7 +5946,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const _floodEarlyAfterRecap = (floodRecapRecentAt.get(String(chatId) + ':' + String(threadId ?? '')) || 0) > Date.now() - 30 * 60 * 1000
     const _floodEarlyPending = await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env)
     const _floodEarlyBypass = !!_floodEarlyPending || (resolveTimezoneInput(text) != null && !isFloodRecapRequest(text, false) && String(text || '').trim().length <= 80) || isFloodRecapRequest(text, _floodEarlyAfterRecap)
-    if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection && !_floodEarlyBypass) {
+     const _activityEarlyBypass = isActivityStatsRequest(text)
+    if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection && !_floodEarlyBypass && !_activityEarlyBypass) {
       // Вмешательство — только в чате -1002565914866.
       // Это значение жёстко фиксировано: автоматические реплики не должны
       // переноситься в другие группы из-за изменения MUSIC_CHAT_ID или env.
@@ -5812,7 +6054,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         }
         }
       }
-      if (!isMediaSearchRequest(text) && !isMediaResendRequest(text)) {
+      if (!isMediaSearchRequest(text) && !isMediaResendRequest(text) && !isActivityStatsRequest(text)) {
         return
       }
     }
@@ -5857,6 +6099,53 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   if (_isCreator) {
     try { _targetGroupChatId = Number(await getPrimaryGroupChatId(catalogDb, env)) } catch (e) { stopTyping(); throw e }
   }
+
+  // Статистика активности группы по часам/дням.
+  if (isActivityStatsRequest(text)) {
+    if (isPrivate && !isOwner) {
+      await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
+      return
+    }
+    try {
+      const statsChatId = _isCreator ? _targetGroupChatId : chatId
+      let statsThreadId: string | number | null = null
+      const threadMatch = text.match(/тем[аеуы]?\s*(\d+)/i) || text.match(/ветк[аеуы]?\s*(\d+)/i) || text.match(/топик\s*(\d+)/i)
+      if (/флуд/i.test(text)) statsThreadId = '2'
+      else if (threadMatch) statsThreadId = threadMatch[1]
+      else if (/эт[аоей]\s*тем|эт[аоей]\s*ветк|здесь|тут/i.test(text) && threadId != null) statsThreadId = threadId
+
+      let tz = resolveTimezoneInput(text)
+      if (!tz) tz = await loadUserTimezone(chatId, userId, env)
+      if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
+      if (!isValidTimeZone(tz)) tz = String(env.TIMEZONE || 'Europe/Moscow')
+      const compare = isActivityComparisonRequest(text)
+
+      let period: { from: number; to: number; label: string } | null = null
+      try { period = parseFloodRecapPeriod(text, tz, Date.now()) } catch { period = null }
+
+      const result = await buildActivityStats(statsChatId, statsThreadId, env, tz, Date.now(), period, compare)
+      const replyText = String(result.text || '').trim() || 'Не смогла рассчитать статистику.'
+      const replyHtml = String(result.html || '').trim()
+      let sentOk = false
+      if (replyHtml) {
+        const payload: Record<string, unknown> = {
+          chat_id: chatId,
+          text: replyHtml,
+          parse_mode: 'HTML',
+          disable_web_page_preview: false,
+        }
+        if (!isPrivate && msg?.message_id) payload.reply_to_message_id = msg.message_id
+        const res = await tgCall(token, 'sendMessage', payload)
+        if (res?.ok) sentOk = true
+      }
+      if (!sentOk) await sendMessage(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+      if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
+      return
+    } finally {
+      stopTyping()
+    }
+  }
+
   const _floodRecapKey = String(chatId) + ':' + String(threadId ?? '')
   const _floodAfterRecap = _floodAllowed && (floodRecapRecentAt.get(_floodRecapKey) || 0) > Date.now() - 30 * 60 * 1000
   // Обработка ожидающего ответа на вопрос о часовом поясе (30 мин TTL).
@@ -5897,7 +6186,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     }
   }
 
-  if (_floodAllowed && isFloodRecapRequest(text, _floodAfterRecap)) {
+  if (_floodAllowed && isFloodRecapRequest(text, _floodAfterRecap) && !isActivityStatsRequest(text)) {
     try {
       const recapThreadId = threadId != null ? Number(threadId) : undefined
       let tz = await loadUserTimezone(chatId, userId, env)

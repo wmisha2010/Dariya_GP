@@ -8780,3 +8780,18 @@ export function parseMediaResendIndex(text) {
 
 export const isMediaResend = isMediaResendRequest
 export const parseMediaResend = parseMediaResendIndex
+
+/** Запрос статистики активности группы по часам/дням. */
+export function isActivityStatsRequest(text) {
+  const t = String(text || '').toLowerCase()
+  if (!t) return false
+  if (/(статистик|активност|активн|пик|затиха|тихие|тихий|по часам|по дням|дни недели|сравни.*активност|активност.*сравни)/i.test(t)) return true
+  if (/(в какие часы|когда больше всего|когда меньше всего|когда народ активнее|когда чат активнее|когда обычно)/i.test(t)) return true
+  return false
+}
+
+/** Запрос сравнения периодов активности. */
+export function isActivityComparisonRequest(text) {
+  const t = String(text || '').toLowerCase()
+  return /(сравни|по сравнению|с прошл|прошлая неделя|прошлые 7|прошлый период)/i.test(t)
+}
