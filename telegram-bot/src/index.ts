@@ -1294,7 +1294,46 @@ async function buildGroupContext(chatId: number, threadId: string | number | nul
 /** Расширенная история группового разговора для ответа на вопросы о прошлом.
  *  Источники: GroupChatterBuffer (последние реплики) + GroupMemory (факты/события).
  *  Возвращает текстовый блок. Если данных нет — пустая строка. */
-async function buildGroupHistoryContext(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<string> {
+function formatDurationMs(ms: number): string {
+  const totalMin = Math.max(0, Math.round(ms / 60000))
+  const h = Math.floor(totalMin / 60)
+  const m = totalMin % 60
+  if (h <= 0) return `${m} мин`
+  if (m === 0) return `${h} ч`
+  return `${h} ч ${m} мин`
+}
+function relativeLocalDay(msgMs: number, tz: string, nowMs: number): string {
+  const msgDate = new Date(msgMs).toLocaleDateString('en-CA', { timeZone: tz })
+  const nowDate = new Date(nowMs).toLocaleDateString('en-CA', { timeZone: tz })
+  if (msgDate === nowDate) return 'сегодня'
+  const yestDate = new Date(nowMs - 86400000).toLocaleDateString('en-CA', { timeZone: tz })
+  if (msgDate === yestDate) return 'вчера'
+  const dayBefore = new Date(nowMs - 2 * 86400000).toLocaleDateString('en-CA', { timeZone: tz })
+  if (msgDate === dayBefore) return 'позавчера'
+  return msgDate
+}
+
+async function buildGroupHistoryContext(chatId: number, threadId: string | number | null | undefined, envOrTz?: any, tzOrNow?: any, nowMsArg?: any): Promise<string> {
+  // Гибкая сигнатура: (chatId, threadId, env, tz?, nowMs?) либо (chatId, threadId, tz, nowMs?)
+  let env: Env = (envOrTz && typeof envOrTz === 'object' && (typeof envOrTz.prepare === 'function' || 'TIMEZONE' in envOrTz || 'DB' in envOrTz)) ? envOrTz : ({} as any)
+  let tz: string = 'Europe/Moscow'
+  let nowMs: number = Date.now()
+  const args = [envOrTz, tzOrNow, nowMsArg]
+  for (const a of args) {
+    if (a == null) continue
+    if (typeof a === 'string') {
+      if (isValidTimeZone(a)) tz = a
+      else if (!env?.TIMEZONE && !env?.DB) { /* treat as env? no */ }
+    } else if (typeof a === 'number') {
+      nowMs = a
+    } else if (typeof a === 'object') {
+      if (typeof a.prepare === 'function' || 'TIMEZONE' in a || 'DB' in a) env = a
+      else if (typeof a.tz === 'string') tz = a.tz
+      else if (typeof a.nowMs === 'number') nowMs = a.nowMs
+    }
+  }
+  if (!tz || !isValidTimeZone(tz)) tz = String((env && env.TIMEZONE) || 'Europe/Moscow')
+  if (!isValidTimeZone(tz)) tz = 'Europe/Moscow'
   const threadIdStr = threadId == null ? '' : String(threadId).trim()
   const lines: string[] = []
   const db = await ensureSchema(env)
@@ -1310,7 +1349,7 @@ async function buildGroupHistoryContext(chatId: number, threadId: string | numbe
   if (buf.length) {
     lines.push('[Реплики участников (последние сохранённые)]:')
     for (const m of buf) {
-      const when = m.t ? new Date(m.t).toLocaleString('ru-RU') : ''
+      const when = m.t ? new Date(m.t).toLocaleString('ru-RU', { timeZone: tz }) : ''
       lines.push(`${m.who}${when ? ` (${when})` : ''}: ${m.text}`)
     }
   }
@@ -1322,15 +1361,27 @@ async function buildGroupHistoryContext(chatId: number, threadId: string | numbe
     if (mems.length) {
       lines.push('[Важные факты/события из памяти группы]:')
       for (const m of mems) {
-        const when = m.createdAt ? new Date(m.createdAt).toLocaleDateString('ru-RU') : ''
+        const when = m.createdAt ? new Date(m.createdAt).toLocaleDateString('ru-RU', { timeZone: tz }) : ''
         lines.push(`${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content}${m.category ? ` [${m.category}]` : ''}${when ? ` (${when})` : ''}`)
       }
     }
   } catch (e) { console.error('buildGroupHistoryContext mem error', e) }
+    // Готовые данные последней активности (не давать LLM считать самой).
+  const lastBufMsg = (Array.isArray(buf) && buf.length) ? buf[buf.length - 1] : null
+  if (lastBufMsg && Number.isFinite(Number(lastBufMsg.t)) && Number(lastBufMsg.t) > 0) {
+    const lastT = Number(lastBufMsg.t)
+    const localTime = new Date(lastT).toLocaleString('ru-RU', { timeZone: tz })
+    const age = formatDurationMs(nowMs - lastT)
+    const relDay = relativeLocalDay(lastT, tz, nowMs)
+    lines.push(`[Последняя активность: автор — ${lastBufMsg.who || 'неизвестно'}; время сообщения (UTC) — ${new Date(lastT).toISOString()}; локальное время — ${localTime}; прошло — ${age}; дата сообщения — ${relDay}. Не пересчитывай давность самостоятельно, используй готовые значения.]`)
+  }
   if (!lines.length) return '[Истории группового разговора недостаточно для достоверного ответа. Скажи честно, что не помнишь или история неполная, не придумывай реплики, имена, события и решения.]'
-  lines.push('Отвечай только на основе этих данных. Не придумывай реплики, имена, события и решения. Если данных недостаточно для достоверного ответа — честно скажи, что не помнишь или история неполная.')
+  lines.push('Отвечай только на основе этих данных. Не придумывай реплики, имена, события и решения. Если данных недостаточно для достоверного ответа — честно скажи, что не помнишь или история неполная. Последняя активность уже посчитана в коде — не пересчитывай её самостоятельно.')
   return lines.join('\n')
 }
+
+
+
 
 /** Определить основную группу, доступную владельцу (bot_settings main_chat_id → env MUSIC_CHAT_ID → дефолт). */
 async function getPrimaryGroupChatId(db: any, env: Env): Promise<string> {
@@ -1346,7 +1397,30 @@ async function getPrimaryGroupChatId(db: any, env: Env): Promise<string> {
 /** Загрузить историю группового диалога основной группы (все thread_id) с пометками темы.
  *  Интеллектуальная выборка: сохраняет начало, развитие, завершение, цепочки ответов
  *  и реплики, связанные с вопросом. Хронология сохраняется. */
-async function buildOwnerGroupHistoryContext(chatIdStr: string, env: Env, question?: string): Promise<string> {
+async function buildOwnerGroupHistoryContext(chatIdStr: string, envOrTz?: any, questionOrTz?: any, tzOrNow?: any, nowMsArg?: any): Promise<string> {
+  // Гибкая сигнатура: (chatIdStr, env, question?, tz?, nowMs?)
+  let env: any = null
+  let question: string = ''
+  let tz: string = 'Europe/Moscow'
+  let nowMs: number = Date.now()
+  const args = [envOrTz, questionOrTz, tzOrNow, nowMsArg]
+  for (const a of args) {
+    if (a == null) continue
+    if (typeof a === 'string') {
+      if (isValidTimeZone(a)) tz = a
+      else question = a
+    } else if (typeof a === 'number') {
+      nowMs = a
+    } else if (typeof a === 'object') {
+      if (typeof a.prepare === 'function' || 'TIMEZONE' in a || 'DB' in a) env = a
+      else if (typeof a.tz === 'string') tz = a.tz
+      else if (typeof a.nowMs === 'number') nowMs = a.nowMs
+      else if (typeof a.question === 'string') question = a.question
+    }
+  }
+  if (!env) env = {} as any
+  if (!tz || !isValidTimeZone(tz)) tz = String((env && env.TIMEZONE) || 'Europe/Moscow')
+  if (!isValidTimeZone(tz)) tz = 'Europe/Moscow'
   const db = await ensureSchema(env)
   if (!db) {
     return '[Истории группового разговора пока нет. Скажи честно, что ничего не помнишь, не придумывай реплики, имена, события.]'
@@ -1435,13 +1509,13 @@ async function buildOwnerGroupHistoryContext(chatIdStr: string, env: Env, questi
   const chosen = Array.from(seen.values()).sort((a, b) => a.row.t - b.row.t || ((a.row.msgId == null) ? 1 : 0) - ((b.row.msgId == null) ? 1 : 0) || (a.row.msgId || 0) - (b.row.msgId || 0) || a.row.id - b.row.id)
   const firstT = chosen.length ? chosen[0].row.t : 0
   const lastT = chosen.length ? chosen[chosen.length - 1].row.t : 0
-  const header = '[Обзор разговора: участники: ' + (participants.join(', ') || '—') + '; темы: ' + (threads.join(', ') || 'общая') + '; период: ' + (firstT ? new Date(firstT).toLocaleDateString('ru-RU') : '') + '–' + (lastT ? new Date(lastT).toLocaleDateString('ru-RU') : '') + '; всего реплик: ' + total + ']'
+  const header = '[Обзор разговора: участники: ' + (participants.join(', ') || '—') + '; темы: ' + (threads.join(', ') || 'общая') + '; период: ' + (firstT ? new Date(firstT).toLocaleDateString('ru-RU', { timeZone: tz }) : '') + '–' + (lastT ? new Date(lastT).toLocaleDateString('ru-RU', { timeZone: tz }) : '') + '; всего реплик: ' + total + ']'
   const buildLine = (item: any) => {
     const r = item.row
     const tid = r.thread_id
     const topicName = tid ? (topicNames.get(tid) || tid) : ''
     const topicLabel = tid ? '[тема: ' + topicName + ']' : '[общая]'
-    const when = r.t ? new Date(Number(r.t)).toLocaleString('ru-RU') : ''
+    const when = r.t ? new Date(Number(r.t)).toLocaleString('ru-RU', { timeZone: tz }) : ''
     const replyInfo = r.replyToMsgId != null ? ' (ответ на #' + r.replyToMsgId + ')' : ''
     return topicLabel + ' ' + String(r.who || '') + (when ? ' (' + when + ')' : '') + replyInfo + ': ' + String(r.text || '')
   }
@@ -1472,6 +1546,15 @@ async function buildOwnerGroupHistoryContext(chatIdStr: string, env: Env, questi
   lines.push('[Групповой разговор (основная группа; thread_id — тема, "" — общая/старая запись):]')
   if (total > 20) lines.push(header)
   for (const item of chosenItems) lines.push(buildLine(item))
+  // Готовые данные последней активности.
+  const lastOwnerRow = chosenItems.length ? chosenItems[chosenItems.length - 1].row : (chosen.length ? chosen[chosen.length - 1].row : null)
+  if (lastOwnerRow && Number.isFinite(Number(lastOwnerRow.t)) && Number(lastOwnerRow.t) > 0) {
+    const lastT = Number(lastOwnerRow.t)
+    const localTime = new Date(lastT).toLocaleString('ru-RU', { timeZone: tz })
+    const age = formatDurationMs(nowMs - lastT)
+    const relDay = relativeLocalDay(lastT, tz, nowMs)
+    lines.push(`[Последняя активность: автор — ${lastOwnerRow.who || 'неизвестно'}; время сообщения (UTC) — ${new Date(lastT).toISOString()}; локальное время — ${localTime}; прошло — ${age}; дата сообщения — ${relDay}. Не пересчитывай давность самостоятельно, используй готовые значения.]`)
+  }
   if (db) {
     try {
       const res = await db.prepare('SELECT authorLabel, content, category, createdAt, thread_id FROM GroupMemory WHERE chatId = ? ORDER BY id DESC LIMIT 50').bind(String(chatIdStr)).all()
@@ -1481,7 +1564,7 @@ async function buildOwnerGroupHistoryContext(chatIdStr: string, env: Env, questi
         for (const m of mems) {
           const tid = String(m?.thread_id || '').trim()
           const topicLabel = tid ? '[тема ' + tid + ']' : ''
-          const when = m?.createdAt ? new Date(m.createdAt).toLocaleDateString('ru-RU') : ''
+          const when = m?.createdAt ? new Date(m.createdAt).toLocaleDateString('ru-RU', { timeZone: tz }) : ''
           lines.push((topicLabel + ' ' + (m?.authorLabel ? m.authorLabel + ': ' : '') + (m?.content || '') + (m?.category ? ' [' + m.category + ']' : '') + (when ? ' (' + when + ')' : '')).trim())
         }
       }
@@ -1493,7 +1576,7 @@ async function buildOwnerGroupHistoryContext(chatIdStr: string, env: Env, questi
     const idx = context.indexOf('\n', cut)
     context = '[...часть разговора обрезана, показаны реплики по приоритету...]\n' + (idx > 0 ? context.slice(idx + 1) : context.slice(cut))
   }
-  context += '\nОтвечай только на основе этих данных. Связывай реплики разных участников, учитывай собственные предыдущие ответы, различай факты, предположения и шутки. Не придумывай сообщения, авторов и события. Если данных недостаточно — честно скажи, что не помнишь.'
+  context += '\nОтвечай только на основе этих данных. Связывай реплики разных участников, учитывай собственные предыдущие ответы, различай факты, предположения и шутки. Не придумывай сообщения, авторов и события. Если данных недостаточно — честно скажи, что не помнишь. Последняя активность уже посчитана в коде — не пересчитывай её самостоятельно.'
   return context
 }
 
@@ -1719,14 +1802,25 @@ async function buildFloodRecapContext(chatId: number, env: Env, question?: strin
   const participants = Array.from(participantsSet)
   const firstT = rows.length ? rows[0].t : 0
   const lastT = rows.length ? rows[rows.length - 1].t : 0
-  const header = '[Ветка «Флуд»: участники: ' + (participants.join(', ') || '—') + '; период: ' + (firstT ? new Date(firstT).toLocaleDateString('ru-RU') : '') + '–' + (lastT ? new Date(lastT).toLocaleDateString('ru-RU') : '') + '; всего реплик: ' + total + ']'
+  const header = '[Ветка «Флуд»: участники: ' + (participants.join(', ') || '—') + '; период: ' + (firstT ? new Date(firstT).toLocaleDateString('ru-RU', { timeZone: tz }) : '') + '–' + (lastT ? new Date(lastT).toLocaleDateString('ru-RU', { timeZone: tz }) : '') + '; всего реплик: ' + total + ']'
   const MAX_CTX = 8000
   const lines: string[] = []
   lines.push('[Разговор в ветке «Флуд» (thread_id=2):]')
   if (total > 20) lines.push(header)
   for (const r of rows) {
-    const when = r.t ? new Date(Number(r.t)).toLocaleString('ru-RU') : ''
+    const when = r.t ? new Date(Number(r.t)).toLocaleString('ru-RU', { timeZone: tz }) : ''
     lines.push('[' + topicName + '] ' + String(r.who || '') + (when ? ' (' + when + ')' : '') + ': ' + String(r.text || ''))
+  }
+  // Готовые данные последней активности.
+  if (rows.length) {
+    const lastFlood = rows[rows.length - 1]
+    const lastT = Number(lastFlood.t)
+    if (Number.isFinite(lastT) && lastT > 0) {
+      const localTime = new Date(lastT).toLocaleString('ru-RU', { timeZone: tz })
+      const age = formatDurationMs(nowMs - lastT)
+      const relDay = relativeLocalDay(lastT, tz, nowMs)
+      lines.push(`[Последняя активность: автор — ${lastFlood.who || 'неизвестно'}; время сообщения (UTC) — ${new Date(lastT).toISOString()}; локальное время — ${localTime}; прошло — ${age}; дата сообщения — ${relDay}. Не пересчитывай давность самостоятельно, используй готовые значения.]`)
+    }
   }
   let context = lines.join('\n')
   if (context.length > MAX_CTX) {
@@ -1734,7 +1828,7 @@ async function buildFloodRecapContext(chatId: number, env: Env, question?: strin
     const idx = context.indexOf('\n', cut)
     context = '[...часть разговора обрезана...]\n' + (idx > 0 ? context.slice(idx + 1) : context.slice(cut))
   }
-  context += '\nСоставь краткий естественный пересказ только на основе этих данных: основные темы, интересные события, важные договорённости, кто участвовал и что говорил, интересные моменты общения с Дарией. Не придумывай сообщения, авторов и события. Если данных недостаточно — честно скажи, что не помнишь.'
+  context += '\nСоставь краткий естественный пересказ только на основе этих данных: основные темы, интересные события, важные договорённости, кто участвовал и что говорил, интересные моменты общения с Дарией. Не придумывай сообщения, авторов и события. Если данных недостаточно — честно скажи, что не помнишь. Последняя активность уже посчитана в коде — не пересчитывай её самостоятельно.'
   return context
 }
 
@@ -1872,7 +1966,8 @@ async function saveOwnerHistoryContext(ownerChatId: number, userId: number, ques
 async function answerOwnerGroupHistory(chatId: number, userId: number, command: string, env: Env): Promise<string> {
   const db = await ensureSchema(env)
   const primaryChatId = await getPrimaryGroupChatId(db, env)
-  const contextBlock = await buildOwnerGroupHistoryContext(primaryChatId, env, command)
+  const userTz = (await loadUserTimezone(chatId, userId, env)) || String(env.TIMEZONE || 'Europe/Moscow')
+  const contextBlock = await buildOwnerGroupHistoryContext(primaryChatId, env, command, userTz)
   const prevContext = await loadOwnerHistoryContext(chatId, userId, env)
   const clarification = isOwnerHistoryClarification(command)
   const usePrev = clarification && !!prevContext
@@ -1907,7 +2002,7 @@ async function answerOwnerGroupHistory(chatId: number, userId: number, command: 
       geminiBaseUrl: env.GEMINI_BASE_URL || '',
       aiBinding: env.AI,
       geminiModel: env.GEMINI_MODEL || '',
-      tz: env.TIMEZONE || 'Europe/Moscow',
+      tz: userTz,
       groupHistoryContext: contextBlock,
       memory: [],
       groupMemory: [],
@@ -4969,8 +5064,16 @@ export async function loadOwnerHistoryContextExport(ownerChatId: number, userId:
   return loadOwnerHistoryContext(ownerChatId, userId, env)
 }
 
-export async function buildOwnerGroupHistoryContextExport(chatIdStr: string, env: Env, question?: string): Promise<string> {
-  return buildOwnerGroupHistoryContext(chatIdStr, env, question)
+export async function buildOwnerGroupHistoryContextExport(chatIdStr: string, env: any, question?: any, tz?: any, nowMs?: any): Promise<string> {
+  return buildOwnerGroupHistoryContext(chatIdStr, env, question, tz, nowMs)
+}
+
+export async function buildGroupHistoryContextExport(chatId: number, threadId: any, env: any, tz?: any, nowMs?: any): Promise<string> {
+  return buildGroupHistoryContext(chatId, threadId, env, tz, nowMs)
+}
+
+export async function buildFloodRecapContextExport(chatId: number, env: any, question?: any, tzOrEnv?: any, nowMs?: number): Promise<string> {
+  return buildFloodRecapContext(chatId, env, question, tzOrEnv, nowMs)
 }
 
 export async function saveOwnerHistoryContextExport(ownerChatId: number, userId: number, question: string, answer: string, topic: string, env: Env): Promise<void> {
@@ -5908,7 +6011,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const lastResults = (resendIdx != null && Number.isFinite(Number(userId)) && Number(userId) > 0) ? await loadMediaLastSearchResults(chatId, threadId, userId, env) : null
   if (resendIdx != null && lastResults && lastResults.length > 0) {
     try {
-      const tz = String(env.TIMEZONE || 'Europe/Moscow')
+      const tz = (await loadUserTimezone(chatId, userId, env)) || String(env.TIMEZONE || 'Europe/Moscow')
       const target = lastResults[(resendIdx as number) - 1]
       if (!target) {
         await sendMessageStopped(token, chatId, `Нашла только ${lastResults.length} ${lastResults.length === 1 ? 'запись' : 'записей'} — выбери номер от 1 до ${lastResults.length}.`, isPrivate ? undefined : msg.message_id)
@@ -6443,7 +6546,8 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const knownName = await loadConfirmedName(chatId, userId, env)
   const senderContext = formatSenderContext(senderProfile, knownName)
 
-  const tz = env.TIMEZONE || 'Europe/Moscow'
+  // Персональный часовой пояс пользователя (D1). Fallback — глобальный env.TIMEZONE.
+  let tz: string = (await loadUserTimezone(chatId, userId, env)) || String(env.TIMEZONE || 'Europe/Moscow')
   const webAppUrl = env.WEB_APP_URL || DEFAULT_WEB_APP_URL
 
   // 0) Вопросы про дни рождения — отдаём из базы: свой, чужой или полный список.
@@ -6791,9 +6895,9 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Не повторять воспоминания, использованные за последние 24 часа
   const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000
   const freshMemories = groupMemoryList.filter((m) => !m.lastUsedAt || new Date(m.lastUsedAt).getTime() < oneDayAgo)
-  const groupMemoryStrings = freshMemories.map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU')})`)
+  const groupMemoryStrings = freshMemories.map((m) => `[${m.category}] ${m.authorLabel ? m.authorLabel + ': ' : ''}${m.content} (${new Date(m.createdAt).toLocaleDateString('ru-RU', { timeZone: tz })})`)
   // Расширенная история группового разговора — только для вопросов о прошлом
-  const groupHistoryContext = (isGroup && isGroupHistoryQuestion(command)) ? await buildGroupHistoryContext(chatId, threadId, env) : ''
+  const groupHistoryContext = (isGroup && isGroupHistoryQuestion(command)) ? await buildGroupHistoryContext(chatId, threadId, env, tz) : ''
 
   // 2а) Сначала интернет, потом ответ: поиск на КАЖДЫЙ вопрос (v0.3.19, не
   // только по ключевым словам — владелец попросил «хоть что спрошу — должна

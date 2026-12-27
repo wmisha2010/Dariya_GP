@@ -7786,7 +7786,7 @@ export async function askLLM(history, opts = {}) {
       const now = new Intl.DateTimeFormat('ru-RU', {
         timeZone: opts.tz, hour: '2-digit', minute: '2-digit',
       }).format(new Date())
-      system += ` Сейчас ${now} по времени хозяина, сегодня ${today}. Не называй прошедших дат как «сегодня».`
+      system += ` Сейчас ${now} по времени хозяина, сегодня ${today}. Не называй прошедших дат как «сегодня». Не пересчитывай давность сообщений самостоятельно — используй готовые значения из контекста.`
     } catch { /* кривой tz — без даты */ }
   }
   if (webContext) system += `\n\n${webContext}`
