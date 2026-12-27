@@ -8640,7 +8640,7 @@ export function resolveTimezone(city) {
   if (CITY_TIMEZONE[c]) return CITY_TIMEZONE[c]
   if (COUNTRY_TIMEZONE[c]) return COUNTRY_TIMEZONE[c]
   // «в москве» / «город москва»
-  const stripped = c.replace(/^(?:в|во|на|город)\s+/i, '').trim()
+  const stripped = c.replace(/^(?:в|во|на|по|город)\s+/i, '').trim()
   if (stripped !== c && (CITY_TIMEZONE[stripped] || COUNTRY_TIMEZONE[stripped]))
     return CITY_TIMEZONE[stripped] || COUNTRY_TIMEZONE[stripped]
   return null
@@ -8781,10 +8781,28 @@ export function parseMediaResendIndex(text) {
 export const isMediaResend = isMediaResendRequest
 export const parseMediaResend = parseMediaResendIndex
 
+/** Запрос о последней активности: точечный вопрос о последнем сообщении. */
+export function isLastActivityQuestion(text) {
+  const t = String(text || '').toLowerCase()
+  if (!t) return false
+  if (/(?:последн(?:яя|ее|ий|его)?\s*(?:активност|сообщени)|сколько\s+(?:час|минут).*назад|когда\s+(?:была|было|был)\s+последн|когда\s+кто[-\s]*нибудь\s+писал|когда\s+последн(?:ее|ий)\s+сообщени)/i.test(t)) return true
+  if (/(?:последн(?:яя|ее|ий|его)?\s*активност)/i.test(t)) return true
+  return false
+}
+
+/** Запрос об авторах активности: кто писал, кто активничал, последний автор. */
+export function isWhoActiveQuestion(text) {
+  const t = String(text || '').toLowerCase()
+  if (!t) return false
+  if (/(?:кто\s+(?:писал|активничал|активен|активны|говорил|участвовал|отправил|был\s+актив)|кто\s+последн|последн(?:ий|его)?\s*автор|сколько\s+сообщений\s+у\s+кажд|кто\s+больше\s+всего)/i.test(t)) return true
+  return false
+}
+
 /** Запрос статистики активности группы по часам/дням. */
 export function isActivityStatsRequest(text) {
   const t = String(text || '').toLowerCase()
   if (!t) return false
+  if (isLastActivityQuestion(t) || isWhoActiveQuestion(t)) return false
   if (/(статистик|активност|активн|пик|затиха|тихие|тихий|по часам|по дням|дни недели|сравни.*активност|активност.*сравни)/i.test(t)) return true
   if (/(в какие часы|когда больше всего|когда меньше всего|когда народ активнее|когда чат активнее|когда обычно)/i.test(t)) return true
   return false

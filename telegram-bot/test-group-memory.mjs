@@ -47,6 +47,14 @@ const {
   searchChatMessageArchiveExport: searchChatMessageArchive,
   buildChatMessageArchiveContextExport: buildChatMessageArchiveContext,
   isArchiveUsefulQuestionExport: isArchiveUsefulQuestion,
+  isLastActivityQuestionExport: isLastActivityQuestionExport,
+  isWhoActiveQuestionExport: isWhoActiveQuestionExport,
+  buildLastActivityAnswerExport: buildLastActivityAnswer,
+  buildWhoActiveAnswerExport: buildWhoActiveAnswer,
+  buildActivityStatsExport: buildActivityStats,
+  loadActivityRowsExport: loadActivityRows,
+  aggregateActivityRowsExport: aggregateActivityRows,
+  localPartsForTzExport: localPartsForTz,
   handleMessage,
 } = mod
 
@@ -120,6 +128,8 @@ function fakeGroupDb() {
                   msgId: safeMsgId,
                   update_id: safeUpdateId,
                   who: String(who || ''),
+                  userId: userId != null ? String(userId) : null,
+                  isBot: isBot == null ? null : Number(isBot) === 1 ? 1 : 0,
                   text: String(text || '').trim().slice(0, 500),
                   t: Number(t) || Date.now(),
                   replyToMsgId: safeReplyTo,
@@ -368,6 +378,16 @@ function fakeGroupDb() {
                 const threadIdStr = threadId == null ? '' : String(threadId).trim()
                 const rows = mediaLastSearches.filter((m) => String(m.chatId) === String(chatId) && String(m.threadId || '') === threadIdStr && String(m.userId) === String(userId)).sort((a,b) => b.createdAt - a.createdAt).slice(0,1).map((m) => ({ mediaIds: m.mediaIds, createdAt: m.createdAt }))
                 return { results: rows }
+              }
+              if (/SELECT who, t, userId, isBot FROM GroupDialogHistory WHERE chatId = \?/i.test(q)) {
+                const [chatId, threadId, fromMs, toMs] = args
+                const threadIdStr = threadId == null ? '' : String(threadId).trim()
+                let rows = groupDialogHistory.filter((m) => String(m.chatId) === String(chatId))
+                if (threadIdStr) rows = rows.filter((m) => String(m.threadId || '') === threadIdStr)
+                if (fromMs != null) rows = rows.filter((m) => Number(m.t) >= Number(fromMs))
+                if (toMs != null) rows = rows.filter((m) => Number(m.t) <= Number(toMs))
+                rows = rows.sort((a, b) => Number(a.t) - Number(b.t) || Number(a.id) - Number(b.id))
+                return { results: rows.map((m) => ({ who: m.who, t: m.t, userId: m.userId != null ? String(m.userId) : null, isBot: m.isBot == null ? null : Number(m.isBot) === 1 ? 1 : 0 })) }
               }
               if (/SELECT id, chatId, userId, role, content, createdAt FROM ChatMessage WHERE chatId = \? ORDER BY createdAt DESC/i.test(q)) {
                 const [chatId] = args
@@ -1073,4 +1093,50 @@ console.log(`
 Итого: ${failed === 0 ? "все проверки прошли" : failed + " провалов"}`)
 console.log(`
 Итого: ${failed === 0 ? 'все проверки прошли' : failed + ' провалов'}`)
+
+console.log('\n── Activity helpers ──')
+{
+  const now = Date.now()
+  const db = fakeGroupDb()
+  db.groupDialogHistory.push({ id: 1, chatId: '42', threadId: '', msgId: 1, update_id: null, who: 'Анна', userId: '1', isBot: 0, text: 'привет', t: now - 8 * 60 * 1000, replyToMsgId: null })
+  db.groupDialogHistory.push({ id: 2, chatId: '42', threadId: '', msgId: 2, update_id: null, who: 'Борис', userId: '2', isBot: 0, text: 'ок', t: now - 3 * 60 * 60 * 1000, replyToMsgId: null })
+  const e = { ...env, DB: db }
+  const last = await buildLastActivityAnswer(42, '', e, 'Europe/Moscow', now)
+  check('last activity: minutes', last.includes('8 минут'))
+  const last2 = await buildLastActivityAnswer(42, '', { ...env, DB: fakeGroupDb() }, 'Europe/Moscow', now)
+  check('last activity: empty history', last2 === 'Сохранённых сообщений пока нет.')
+  const db2 = fakeGroupDb()
+  db2.groupDialogHistory.push({ id: 1, chatId: '42', threadId: '', msgId: 1, update_id: null, who: 'Анна', userId: '1', isBot: 0, text: 'hi', t: now - 3 * 60 * 60 * 1000, replyToMsgId: null })
+  const lastH = await buildLastActivityAnswer(42, '', { ...env, DB: db2 }, 'Europe/Moscow', now)
+  check('last activity: hours', lastH.includes('час'))
+  const whoLast = await buildWhoActiveAnswer(42, '', e, 'Europe/Moscow', now, 'Кто писал последним?')
+  check('who active: latest author Anna', whoLast.includes('Последним писал: Анна'))
+  const whoAll = await buildWhoActiveAnswer(42, '', e, 'Europe/Moscow', now, 'Кто активничал?')
+  check('who active: multiple authors', whoAll.includes('Анна — 1') && whoAll.includes('Борис — 1'))
+  const dbU = fakeGroupDb()
+  dbU.groupDialogHistory.push({ id: 1, chatId: '42', threadId: '', msgId: 1, update_id: null, who: '', userId: null, isBot: null, text: 'x', t: now - 1000, replyToMsgId: null })
+  const whoU = await buildWhoActiveAnswer(42, '', { ...env, DB: dbU }, 'Europe/Moscow', now, 'Кто активничал?')
+  check('who active: unknown author', whoU.includes('Неизвестный автор — 1'))
+  const dbB = fakeGroupDb()
+  dbB.groupDialogHistory.push({ id: 1, chatId: '42', threadId: '', msgId: 1, update_id: null, who: 'Дария', userId: '777', isBot: 1, text: 'я', t: now - 2000, replyToMsgId: null })
+  dbB.groupDialogHistory.push({ id: 2, chatId: '42', threadId: '', msgId: 2, update_id: null, who: 'BotX', userId: '888', isBot: 1, text: 'бип', t: now - 1000, replyToMsgId: null })
+  const whoB = await buildWhoActiveAnswer(42, '', { ...env, DB: dbB }, 'Europe/Moscow', now, 'Кто активничал?')
+  check('who active: Daria separated', whoB.includes('Дария — 1 (бот, не человек-участник)'))
+  check('who active: bot separated', whoB.includes('BotX — 1'))
+  const dbT = fakeGroupDb()
+  dbT.groupDialogHistory.push({ id: 1, chatId: '42', threadId: '1', msgId: 1, update_id: null, who: 'A', userId: '1', isBot: 0, text: 'x', t: now - 1000, replyToMsgId: null })
+  dbT.groupDialogHistory.push({ id: 2, chatId: '42', threadId: '2', msgId: 2, update_id: null, who: 'B', userId: '2', isBot: 0, text: 'y', t: now - 1000, replyToMsgId: null })
+  dbT.groupDialogHistory.push({ id: 3, chatId: '99', threadId: '1', msgId: 3, update_id: null, who: 'C', userId: '3', isBot: 0, text: 'z', t: now - 1000, replyToMsgId: null })
+  const rowsT = await loadActivityRows(42, '1', { ...env, DB: dbT }, null, null)
+  check('activity: thread/chat filter', rowsT.length === 1 && rowsT[0].who === 'A')
+  const agg = aggregateActivityRows([{ who: 'A', t: Date.UTC(2026, 0, 1, 10, 0, 0), userId: '1', isBot: false }], 'UTC')
+  check('hourly: UTC hour', agg.hours[10] === 1)
+  const lp = localPartsForTz(Date.UTC(2026, 0, 1, 10, 0, 0), 'Europe/Warsaw')
+  check('Warsaw: hour shifted', lp.hour === 11)
+  const lp2 = localPartsForTz(Date.UTC(2026, 6, 1, 10, 0, 0), 'Europe/Warsaw')
+  check('Warsaw DST: summer hour', lp2.hour === 12)
+  check('isLastActivityQuestion: true', isLastActivityQuestionExport('Когда была последняя активность?') === true)
+  check('isWhoActiveQuestion: true', isWhoActiveQuestionExport('Кто писал последним?') === true)
+}
+
 process.exit(failed > 0 ? 1 : 0)

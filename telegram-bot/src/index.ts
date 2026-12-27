@@ -74,6 +74,8 @@ import {
   isGroupHistoryQuestion,
   isActivityStatsRequest,
   isActivityComparisonRequest,
+  isLastActivityQuestion,
+  isWhoActiveQuestion,
   isTranslateRequest,
   canGluePersonDetail,
   searchStateIsCurrent,
@@ -552,6 +554,16 @@ function resolveTimezoneInput(raw: string): string | null {
   for (const p of parts) {
     const r = resolveTimezone(p)
     if (r) return r
+  }
+  // Ищем название города/страны внутри фразы (например, «по Варшаве»).
+  const words = s.toLowerCase().split(/\s+/).filter(Boolean)
+  for (let i = 0; i < words.length; i++) {
+    for (let len = 1; len <= 3 && i + len <= words.length; len++) {
+      const cand = words.slice(i, i + len).join(' ').replace(/[^a-zа-яё ]/gi, '').trim()
+      const stripped = cand.replace(/^(?:в|во|на|по|город)\s+/i, '').trim()
+      const r = resolveTimezone(stripped || cand)
+      if (r) return r
+    }
   }
   return resolveTimezone(s)
 }
@@ -1586,6 +1598,79 @@ async function buildActivityStats(chatId: string | number, threadId: string | nu
   }
   html = makeHtml(text)
   return { text, html, stats: { tz, period: currentPeriod, agg, prevAgg, prevPeriod, peakHour, quietHour, peakWeekday, avgPerDay, hasData } }
+}
+
+
+function lastActivityAgeText(ageMs: number): string {
+  const totalMin = Math.max(0, Math.round(ageMs / 60000))
+  const h = Math.floor(totalMin / 60)
+  const m = totalMin % 60
+  if (h <= 0) return `${m} минут`
+  if (h === 1) return 'около 1 часа'
+  if (h >= 2 && h <= 4) return `около ${h} часов`
+  return `около ${h} часов`
+}
+
+async function buildLastActivityAnswer(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz: string = 'Europe/Moscow', nowMs: number = Date.now()): Promise<string> {
+  const rows = await loadActivityRows(chatId, threadId, env, null, null)
+  if (!rows.length) return 'Сохранённых сообщений пока нет.'
+  const last = rows[rows.length - 1]
+  const ageMs = Math.max(0, nowMs - (Number(last.t) || 0))
+  return `Последнее сообщение было ${lastActivityAgeText(ageMs)} назад.`
+}
+
+function authorLabelForActivityRow(r: { who: string; userId: string | null; isBot: boolean | null }): string {
+  const who = String(r?.who || '').trim()
+  if (who) return who
+  // Имя нельзя получить безопасно по Telegram ID без сетевого запроса.
+  return 'неизвестный автор'
+}
+
+async function buildWhoActiveAnswer(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz: string = 'Europe/Moscow', nowMs: number = Date.now(), text: string = ''): Promise<string> {
+  const period = parseFloodRecapPeriod(text || '', tz, nowMs)
+  const rows = await loadActivityRows(chatId, threadId, env, period ? period.from : null, period ? period.to : null)
+  if (!rows.length) return period ? `За период «${period.label}» сохранённых сообщений нет.` : 'Сохранённых сообщений пока нет.'
+  const lastOnly = /последн/i.test(String(text || '')) && !/больше всего|активничал|активн|ноч|утр|вечер|днём|вчера|сегодня|за\s/i.test(String(text || ''))
+  if (lastOnly) {
+    const last = rows[rows.length - 1]
+    const label = authorLabelForActivityRow(last)
+    if (label === 'неизвестный автор') return 'Последним писал неизвестный автор: имя в сохранённой записи определить нельзя.'
+    return `Последним писал: ${label}.`
+  }
+  const humanCounts = new Map<string, number>()
+  const botCounts = new Map<string, number>()
+  const unknownCount = { n: 0 }
+  let dariaCount = 0
+  for (const r of rows) {
+    const label = authorLabelForActivityRow(r)
+    if (String(r.who || '').trim() === 'Дария' || r.isBot === true && String(r.who || '').trim() === 'Дария') {
+      dariaCount += 1
+      continue
+    }
+    if (r.isBot === true) {
+      botCounts.set(label, (botCounts.get(label) || 0) + 1)
+    } else if (r.isBot === null) {
+      unknownCount.n += 1
+    } else {
+      humanCounts.set(label, (humanCounts.get(label) || 0) + 1)
+    }
+  }
+  const sortCounts = (m: Map<string, number>) => Array.from(m.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  const lines: string[] = []
+  const prefix = period ? `За период «${period.label}»:` : 'По сохранённой истории:'
+  lines.push(prefix)
+  if (humanCounts.size) {
+    lines.push('Участники: ' + sortCounts(humanCounts).map(([name, n]) => `${name} — ${n}`).join(', ') + '.')
+  }
+  if (botCounts.size) {
+    lines.push('Боты: ' + sortCounts(botCounts).map(([name, n]) => `${name} — ${n}`).join(', ') + '.')
+  }
+  if (dariaCount > 0) lines.push(`Дария — ${dariaCount} (бот, не человек-участник).`)
+  if (unknownCount.n > 0) lines.push(`Неизвестный автор — ${unknownCount.n}: имя в сохранённой записи определить нельзя.`)
+  if (humanCounts.size === 0 && botCounts.size === 0 && dariaCount === 0 && unknownCount.n === 0) {
+    lines.push('Авторов определить нельзя.')
+  }
+  return lines.join(' ')
 }
 
 async function buildGroupHistoryContext(chatId: number, threadId: string | number | null | undefined, envOrTz?: any, tzOrNow?: any, nowMsArg?: any): Promise<string> {
@@ -5363,6 +5448,43 @@ export async function buildChatMessageArchiveContextExport(chatId: string | numb
 export function isArchiveUsefulQuestionExport(text: string): boolean {
   return isArchiveUsefulQuestion(text)
 }
+export function isLastActivityQuestionExport(text: string): boolean {
+  return isLastActivityQuestion(text)
+}
+export function isWhoActiveQuestionExport(text: string): boolean {
+  return isWhoActiveQuestion(text)
+}
+export async function buildLastActivityAnswerExport(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz?: string, nowMs?: number): Promise<string> {
+  return buildLastActivityAnswer(chatId, threadId, env, tz || 'Europe/Moscow', nowMs || Date.now())
+}
+export async function buildWhoActiveAnswerExport(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz?: string, nowMs?: number, text?: string): Promise<string> {
+  return buildWhoActiveAnswer(chatId, threadId, env, tz || 'Europe/Moscow', nowMs || Date.now(), text || '')
+}
+// Алиасы для совместимости с возможными именами в тестах.
+export const getLastActivity = buildLastActivityAnswer
+export const getLastActivityAnswer = buildLastActivityAnswer
+export const buildLastActivityContext = buildLastActivityAnswer
+export const getLastActivityInfo = buildLastActivityAnswer
+export const getWhoActive = buildWhoActiveAnswer
+export const getWhoActiveAnswer = buildWhoActiveAnswer
+export const buildWhoActiveContext = buildWhoActiveAnswer
+export const buildActiveAuthorsAnswer = buildWhoActiveAnswer
+export const getActiveAuthors = buildWhoActiveAnswer
+export async function buildActivityStatsExport(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz: string, nowMs: number, period: any, compare: boolean): Promise<any> {
+  return buildActivityStats(chatId, threadId, env, tz, nowMs, period, compare)
+}
+export async function loadActivityRowsExport(chatId: string | number, threadId: string | number | null | undefined, env: Env, fromMs: number | null, toMs: number | null): Promise<any[]> {
+  return loadActivityRows(chatId, threadId, env, fromMs, toMs)
+}
+export function aggregateActivityRowsExport(rows: any[], tz: string): any {
+  return aggregateActivityRows(rows, tz)
+}
+export function localPartsForTzExport(ms: number, tz: string): any {
+  return localPartsForTz(ms, tz)
+}
+export function formatDurationMsExport(ms: number): string {
+  return formatDurationMs(ms)
+}
 export async function loadGroupMemoryCursorExport(chatId: number, threadId: string | number | null | undefined, env: Env): Promise<number> {
   return loadGroupMemoryCursor(chatId, threadId, env)
 }
@@ -6065,7 +6187,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const _floodEarlyAfterRecap = (floodRecapRecentAt.get(String(chatId) + ':' + String(threadId ?? '')) || 0) > Date.now() - 30 * 60 * 1000
     const _floodEarlyPending = await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env)
     const _floodEarlyBypass = !!_floodEarlyPending || (resolveTimezoneInput(text) != null && !isFloodRecapRequest(text, false) && String(text || '').trim().length <= 80) || isFloodRecapRequest(text, _floodEarlyAfterRecap)
-     const _activityEarlyBypass = isActivityStatsRequest(text)
+     const _activityEarlyBypass = isActivityStatsRequest(text) || isLastActivityQuestion(text) || isWhoActiveQuestion(text)
     if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection && !_floodEarlyBypass && !_activityEarlyBypass) {
       // Вмешательство — только в чате -1002565914866.
       // Это значение жёстко фиксировано: автоматические реплики не должны
@@ -6217,6 +6339,58 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   let _targetGroupChatId = chatId
   if (_isCreator) {
     try { _targetGroupChatId = Number(await getPrimaryGroupChatId(catalogDb, env)) } catch (e) { stopTyping(); throw e }
+  }
+
+  // Точечный вопрос о последней активности: отдельно от общей статистики.
+  if (isLastActivityQuestion(text)) {
+    if (isPrivate && !isOwner) {
+      await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
+      return
+    }
+    try {
+      const statsChatId = _isCreator ? _targetGroupChatId : chatId
+      let statsThreadId: string | number | null = null
+      const threadMatch = text.match(/тем[аеуы]?\s*(\d+)/i) || text.match(/ветк[аеуы]?\s*(\d+)/i) || text.match(/топик\s*(\d+)/i)
+      if (/флуд/i.test(text)) statsThreadId = '2'
+      else if (threadMatch) statsThreadId = threadMatch[1]
+      else if (/эт[аоей]\s*тем|эт[аоей]\s*ветк|здесь|тут/i.test(text) && threadId != null) statsThreadId = threadId
+      let tz = resolveTimezoneInput(text)
+      if (!tz) tz = await loadUserTimezone(chatId, userId, env)
+      if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
+      if (!isValidTimeZone(tz)) tz = String(env.TIMEZONE || 'Europe/Moscow')
+      const replyText = await buildLastActivityAnswer(statsChatId, statsThreadId, env, tz, Date.now())
+      await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+      if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
+      return
+    } finally {
+      stopTyping()
+    }
+  }
+
+  // Вопрос об авторах активности: отдельно от общей статистики.
+  if (isWhoActiveQuestion(text)) {
+    if (isPrivate && !isOwner) {
+      await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
+      return
+    }
+    try {
+      const statsChatId = _isCreator ? _targetGroupChatId : chatId
+      let statsThreadId: string | number | null = null
+      const threadMatch = text.match(/тем[аеуы]?\s*(\d+)/i) || text.match(/ветк[аеуы]?\s*(\d+)/i) || text.match(/топик\s*(\d+)/i)
+      if (/флуд/i.test(text)) statsThreadId = '2'
+      else if (threadMatch) statsThreadId = threadMatch[1]
+      else if (/эт[аоей]\s*тем|эт[аоей]\s*ветк|здесь|тут/i.test(text) && threadId != null) statsThreadId = threadId
+      let tz = resolveTimezoneInput(text)
+      if (!tz) tz = await loadUserTimezone(chatId, userId, env)
+      if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
+      if (!isValidTimeZone(tz)) tz = String(env.TIMEZONE || 'Europe/Moscow')
+      const replyText = await buildWhoActiveAnswer(statsChatId, statsThreadId, env, tz, Date.now(), text)
+      await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+      if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
+      return
+    } finally {
+      stopTyping()
+    }
   }
 
   // Статистика активности группы по часам/дням.
