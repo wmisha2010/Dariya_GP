@@ -5932,7 +5932,10 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       // Альбом отправляем целиком только по явному запросу на альбом.
       // Упоминание альбома в родительном/предложном падеже или отрицание
       // («только одно фото из альбома», «не весь альбом») означает одиночное фото.
-      const resendWantsAlbum = Boolean(albumGroupId) && /(?<![а-яёa-zА-ЯЁA-Z])альбом(?![а-яёa-zА-ЯЁA-Z])/i.test(text) && !/(?:фото|один|одна|одно|одного|перв|только|не\s+весь)/i.test(text)
+      const hasAlbumNoun = /(?<![а-яёa-zА-ЯЁA-Z])альбом(?![а-яёa-zА-ЯЁA-Z])/i.test(text)
+      const hasPhotoNoun = /фото|фотограф/i.test(text)
+      const hasNegation = /(^|[^а-яёa-zА-ЯЁA-Z])не([^а-яёa-zА-ЯЁA-Z]|$)/i.test(text)
+      const resendWantsAlbum = Boolean(albumGroupId) && hasAlbumNoun && !hasPhotoNoun && !hasNegation
       if (albumGroupId && resendWantsAlbum) {
         const albumItems = await loadGroupMediaAlbum(chatId, threadId, albumGroupId, env)
         const validItems = Array.isArray(albumItems) ? albumItems.filter((x: any) => x && x.fileId) : []

@@ -991,6 +991,35 @@ console.log('\n── Этап 2.4.1: полнота, disambiguation, лимит
   sentMediaGroups.length = 0
   await handleMessage({ message_id: 7804, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь первое фото', message_thread_id: 2 }, eR, {})
   check('диагностика: «Найди последний альбом» → «Отправь первое фото» отправляет один sendPhoto', sentPhotos.length === 1 && sentMediaGroups.length === 0)
+
+  // Регрессия: выбор альбома при явной команде на весь альбом
+  const dbA = fakeGroupDb()
+  const eA = { ...env, DB: dbA, MUSIC_CHAT_ID: String(chatId) }
+  const gidA = 'album-a'
+  await recordGroupMediaMessage(chatId, 2, 7900, 'Наташа', 501, now - 2*60*1000, null, 9990, { type: 'photo', fileId: 'A1', fileUniqueId: 'UA1', mimeType: 'image/jpeg', caption: 'a1', mediaGroupId: gidA }, eA)
+  await recordGroupMediaMessage(chatId, 2, 7901, 'Наташа', 501, now - 2*60*1000 + 1000, null, 9991, { type: 'photo', fileId: 'A2', fileUniqueId: 'UA2', mimeType: 'image/jpeg', caption: 'a2', mediaGroupId: gidA }, eA)
+  await recordGroupMediaMessage(chatId, 2, 7902, 'Наташа', 501, now - 2*60*1000 + 2000, null, 9992, { type: 'photo', fileId: 'A3', fileUniqueId: 'UA3', mimeType: 'image/jpeg', caption: 'a3', mediaGroupId: gidA }, eA)
+  sentMessages.length = 0
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7903, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Найди последний альбом', message_thread_id: 2 }, eA, {})
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7904, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь первый альбом целиком', message_thread_id: 2 }, eA, {})
+  check('регрессия: «Отправь первый альбом целиком» отправляет sendMediaGroup', sentMediaGroups.length === 1 && sentMediaGroups[0].media.length === 3)
+  check('регрессия: «Отправь первый альбом целиком» не отправляет sendPhoto', sentPhotos.length === 0)
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7905, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь весь первый альбом', message_thread_id: 2 }, eA, {})
+  check('регрессия: «Отправь весь первый альбом» отправляет sendMediaGroup', sentMediaGroups.length === 1 && sentMediaGroups[0].media.length === 3)
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7906, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь первый альбом', message_thread_id: 2 }, eA, {})
+  check('регрессия: «Отправь первый альбом» отправляет sendMediaGroup', sentMediaGroups.length === 1 && sentMediaGroups[0].media.length === 3)
+  sentPhotos.length = 0
+  sentMediaGroups.length = 0
+  await handleMessage({ message_id: 7907, date: Math.floor(now/1000), chat: { id: chatId, type: 'supergroup' }, from: { id: uid, is_bot: false, first_name: 'Тестер' }, text: 'Отправь первое фото из альбома', message_thread_id: 2 }, eA, {})
+  check('регрессия: «Отправь первое фото из альбома» отправляет sendPhoto', sentPhotos.length === 1 && sentMediaGroups.length === 0)
 }
 console.log(`
 Итого: ${failed === 0 ? "все проверки прошли" : failed + " провалов"}`)
