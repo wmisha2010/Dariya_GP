@@ -2260,6 +2260,7 @@ export function incomingAttachmentType(msg) {
   if (msg?.animation) return 'animation'
   if (isGifDocument(msg?.document)) return 'animation'
   if (msg?.voice) return 'voice'
+  if (msg?.sticker?.file_id) return 'sticker'
   return ''
 }
 
@@ -2269,6 +2270,10 @@ export function attachmentMarker(typeOrMsg) {
   if (type === 'photo') return '[прислано изображение]'
   if (type === 'animation') return '[прислана GIF-анимация]'
   if (type === 'voice') return '[прислано голосовое]'
+  if (type === 'sticker') {
+    const emoji = typeof typeOrMsg === 'object' ? String(typeOrMsg?.sticker?.emoji || typeOrMsg?.emoji || '').trim() : ''
+    return emoji ? `[прислан стикер ${emoji}]` : '[прислан стикер]'
+  }
   return ''
 }
 
@@ -2413,9 +2418,10 @@ export function extractTelegramMedia(msg) {
   // sticker
   if (msg.sticker?.file_id) {
     const s = msg.sticker
+    const emoji = String(s.emoji || '').trim()
     return {
       type: 'sticker',
-      marker: '[прислан стикер]',
+      marker: emoji ? `[прислан стикер ${emoji}]` : '[прислан стикер]',
       fileId: String(s.file_id),
       fileUniqueId: String(s.file_unique_id || s.file_id),
       mimeType: String(s.mime_type || (s.is_video ? 'video/webm' : s.is_animated ? 'application/x-tgsticker' : 'image/webp')),
@@ -2424,7 +2430,8 @@ export function extractTelegramMedia(msg) {
       width: Number(s.width) || null,
       height: Number(s.height) || null,
       duration: null,
-      caption: String(s.emoji || '').trim(),
+      caption: emoji,
+      setName: String(s.set_name || '').trim(),
       mediaGroupId,
     }
   }
@@ -2466,8 +2473,9 @@ export function normalizeIncomingMessage(msg, botId) {
   const isPhoto = attachmentType === 'photo'
   const isAnimation = attachmentType === 'animation'
   const isVoice = attachmentType === 'voice'
-  const isMedia = isPhoto || isAnimation
-  const marker = attachmentMarker(attachmentType)
+  const isSticker = attachmentType === 'sticker'
+  const isMedia = isPhoto || isAnimation || isSticker
+  const marker = attachmentMarker(msg)
   const replyToMessage = msg?.reply_to_message || null
   const quotedText = String(replyToMessage?.text || replyToMessage?.caption || '').trim()
   const quotedAttachmentType = incomingAttachmentType(replyToMessage)
@@ -2485,6 +2493,7 @@ export function normalizeIncomingMessage(msg, botId) {
     isPhoto,
     isAnimation,
     isVoice,
+    isSticker,
     isMedia,
     attachmentType,
     attachmentMarker: marker,
@@ -2509,9 +2518,11 @@ export function planIncomingMedia(msg, opts = {}) {
     ? 'Что на этом фото? Опиши подробно и живо.'
     : normalized.isAnimation
       ? 'Что на этой GIF-анимации? Опиши подробно и живо.'
-      : audioOnly && addressed
-        ? AUDIO_DEFAULT_COMMAND
-        : ''
+      : normalized.isSticker
+        ? 'Пользователь прислал стикер. Отреагируй естественно и коротко, если уместно, по emoji и контексту. Не выдумывай смысл, если он неочевиден.'
+        : audioOnly && addressed
+          ? AUDIO_DEFAULT_COMMAND
+          : ''
   return {
     ...normalized,
     defaultCommand,

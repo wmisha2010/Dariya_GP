@@ -4306,5 +4306,24 @@ console.log('\n── Атрибуция в групповой истории �
   }
 }
 
+console.log('\n── Стикеры ──')
+{
+  const stickerMsg = { sticker: { file_id: 's1', file_unique_id: 'u1', emoji: '😂', set_name: 'funny', width: 10, height: 10, is_animated: false, is_video: false } }
+  const stickerNorm = normalizeIncomingMessage(stickerMsg)
+  check('sticker: attachmentType', stickerNorm.attachmentType === 'sticker')
+  check('sticker: isSticker', stickerNorm.isSticker === true)
+  check('sticker: isMedia', stickerNorm.isMedia === true)
+  check('sticker: marker с emoji', stickerNorm.attachmentMarker === '[прислан стикер 😂]')
+  const stickerMedia = extractTelegramMedia(stickerMsg)
+  check('sticker: extractTelegramMedia', stickerMedia?.type === 'sticker' && stickerMedia?.fileId === 's1' && stickerMedia?.caption === '😂' && stickerMedia?.setName === 'funny')
+  check('sticker: vision не включён на этом этапе', incomingMediaForVision(stickerMsg) === null)
+  const stickerPlan = planIncomingMedia(stickerMsg, { isPrivate: true, botId: 1 })
+  check('sticker: default command', /стикер/i.test(String(stickerPlan.defaultCommand || '')))
+  check('sticker: не попадает под ранний выход', !(stickerPlan.text === '' && !stickerPlan.isMedia && !stickerPlan.isVoice && !stickerPlan.audioOnly && !stickerPlan.isSticker))
+  const animatedSticker = { sticker: { file_id: 's2', file_unique_id: 'u2', emoji: '😎', is_animated: true } }
+  const animatedNorm = normalizeIncomingMessage(animatedSticker)
+  check('animated sticker: marker', animatedNorm.attachmentMarker === '[прислан стикер 😎]')
+}
+
 console.log(`\nИтого: ${passed} прошло, ${failed} упало`)
 process.exit(failed ? 1 : 0)
