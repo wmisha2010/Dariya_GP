@@ -691,14 +691,25 @@ function clearLastTaskState(scopeKey: string): void {
   lastTaskStateByScope.delete(scopeKey)
 }
 
-function inferActivityMetric(text: string, state: LastTaskState | null): LastTaskState['metric'] {
+function isMessageCountQuestion(text: string): boolean {
   const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
+  if (/(?:сообщ|реплик|пост).*(?:сколько|количество|число|count)|(?:сколько|количество|число|count).*(?:сообщ|реплик|пост|всего|актив|вчера|позавчера|сегодня|недел|утр|вечер|ноч|дн)/i.test(t)) return true
+  if (/^а/i.test(t) && /сколько/i.test(t) && /(вчера|позавчера|сегодня|недел|утр|вечер|ночь|дн|сообщ|реплик|всего)/i.test(t)) return true
+  return false
+}
+
+function detectActivityMetric(text: string): LastTaskState['metric'] | null {
+  const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
+  if (/последн.*актив|когда.*писал/i.test(t)) return 'last_activity'
   if (/по участникам|распредел|отдельно по|по авторам/i.test(t)) return 'distribution'
   if (/кто|участник|автор|самый актив/i.test(t)) return 'authors'
-  if (/когда|начина|пик|время|час/i.test(t)) return 'time'
-  if (/последн.*актив|когда.*писал/i.test(t)) return 'last_activity'
-  if (/сколько|сообщени|всего|count/i.test(t)) return 'messages'
-  return state?.metric || 'messages'
+  if (/когда|начина|пик|время|час|в какое время/i.test(t)) return 'time'
+  if (isMessageCountQuestion(text) || /сообщени|всего/i.test(t)) return 'messages'
+  return null
+}
+
+function inferActivityMetric(text: string, state: LastTaskState | null): LastTaskState['metric'] {
+  return detectActivityMetric(text) ?? state?.metric ?? 'messages'
 }
 
 function isActivityTaskContinuation(text: string, state: LastTaskState | null, now: number = Date.now()): boolean {
@@ -1762,6 +1773,7 @@ interface ActivityAggregate {
   unknownAuthors: Set<string>
   uniqueAuthors: Set<string>
   uniqueDays: Set<string>
+  allDays: Set<string>
   hours: number[]
   weekdays: number[]
   uniqueByHour: Set<string>[]
@@ -1779,6 +1791,7 @@ function emptyActivityAggregate(): ActivityAggregate {
     unknownAuthors: new Set<string>(),
     uniqueAuthors: new Set<string>(),
     uniqueDays: new Set<string>(),
+    allDays: new Set<string>(),
     hours: Array(24).fill(0),
     weekdays: Array(7).fill(0),
     uniqueByHour: Array.from({ length: 24 }, () => new Set<string>()),
@@ -1833,6 +1846,7 @@ function aggregateActivityRows(rows: Array<{ who: string; t: number; userId: str
     if (r.t < agg.minT) agg.minT = r.t
     if (r.t > agg.maxT) agg.maxT = r.t
     const lp = localPartsForTz(r.t, tz)
+    agg.allDays.add(lp.dateKey)
     agg.hours[lp.hour] += 1
     agg.weekdays[lp.weekday] += 1
     agg.total += 1
@@ -1885,7 +1899,8 @@ async function buildActivityStats(chatId: string | number, threadId: string | nu
   const peakHour = hasData ? agg.hours.indexOf(Math.max(...agg.hours)) : 0
   const quietHour = hasData ? agg.hours.indexOf(Math.min(...agg.hours)) : 0
   const peakWeekday = hasData ? agg.weekdays.indexOf(Math.max(...agg.weekdays)) : 0
-  const avgPerDay = agg.uniqueDays.size > 0 ? (agg.total / agg.uniqueDays.size) : 0
+  const periodDays = currentPeriod ? Math.max(1, Math.round((currentPeriod.to - currentPeriod.from + 1) / (24 * 60 * 60 * 1000))) : (agg.allDays.size > 0 ? agg.allDays.size : 0)
+  const avgPerDay = periodDays > 0 ? (agg.total / periodDays) : 0
 
   const wdNames = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
 
@@ -1982,7 +1997,7 @@ async function buildActivityStats(chatId: string | number, threadId: string | nu
   dataLines.push(`По часам: ${hourList}`)
   dataLines.push(`По дням недели: ${dayList}`)
   dataLines.push(`Самый активный день: ${weekdayNameRu(peakWeekday)} — ${agg.weekdays[peakWeekday]} сообщ.`)
-  dataLines.push(`Среднее за доступные дни с данными: ${avgPerDay.toFixed(1)} сообщ. в день`)
+  dataLines.push(`Среднее за период: ${avgPerDay.toFixed(1)} сообщ. в день`)
   if (compare) {
     if (prevAgg && Number(prevAgg.total || 0) > 0) {
       const diff = total - Number(prevAgg.total)
@@ -6014,6 +6029,7 @@ export async function saveOwnerHistoryContextExport(ownerChatId: number, userId:
 function isFloodRecapRequest(text: string, afterRecap: boolean = false): boolean {
   const t = String(text || '').trim()
   if (!t || t.length > 90) return false
+  if (isMessageCountQuestion(t)) return false
   if (/(погод|цен|товар|курс|новост|время|дат|картин|музык|день рождения|который час|сколько врем)/i.test(t)) return false
   const hasKeyword = /(пропустил|что( +тут)? +было|о *ч[её]м +говорили|что +интересного|что +обсуждали|пока +меня +не +было|что +произошло|перескажи|расскажи +что +было|что +тут +происходило|что +там +было)/i.test(t)
   if (hasKeyword) return true
@@ -6604,10 +6620,12 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Обращение: в личке — всегда; в группе — имя Дарии, @бот или ответ на её сообщение
   const _activityStateForMessage = loadLastTaskState(intentScopeKeyForMessage)
   const _activityContinuation = isActivityTaskContinuation(text, _activityStateForMessage)
-  if (_activityStateForMessage && !_activityContinuation && (incomingPlan.addressed || isPrivate)) {
+  const _activityMetricForMessage = detectActivityMetric(text) ?? (_activityContinuation ? (_activityStateForMessage?.metric ?? null) : null)
+  const _activityIsStatsRequest = isActivityStatsRequest(text) || isWhoActiveQuestion(text) || isLastActivityQuestion(text) || isMessageCountQuestion(text)
+  if (_activityStateForMessage && !_activityContinuation && (incomingPlan.addressed || isPrivate) && !_activityIsStatsRequest) {
     clearLastTaskState(intentScopeKeyForMessage)
   }
-  const _activityEarlyBypass = isActivityStatsRequest(text) || isLastActivityQuestion(text) || isWhoActiveQuestion(text) || _activityContinuation
+  const _activityEarlyBypass = isActivityStatsRequest(text) || isLastActivityQuestion(text) || isWhoActiveQuestion(text) || isMessageCountQuestion(text) || _activityContinuation
 
   let command = ''
   let groupMusicSelection = false
@@ -6806,7 +6824,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
 
   // Точечный вопрос о последней активности: отдельно от общей статистики.
-  if (isLastActivityQuestion(text) || (_activityContinuation && _activityStateForMessage?.metric === 'last_activity')) {
+  if (isLastActivityQuestion(text) || _activityMetricForMessage === 'last_activity' || (_activityContinuation && _activityStateForMessage?.metric === 'last_activity' && !_activityMetricForMessage)) {
     if (isPrivate && !isOwner) {
       await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
       return
@@ -6841,7 +6859,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
 
   // Вопрос об авторах активности: отдельно от общей статистики.
-  if (isWhoActiveQuestion(text) || (_activityContinuation && (_activityStateForMessage?.metric === 'authors' || _activityStateForMessage?.metric === 'distribution'))) {
+  if (isWhoActiveQuestion(text) || (_activityContinuation && (_activityMetricForMessage === 'authors' || _activityMetricForMessage === 'distribution')) || (_activityContinuation && (_activityStateForMessage?.metric === 'authors' || _activityStateForMessage?.metric === 'distribution') && !_activityMetricForMessage)) {
     if (isPrivate && !isOwner) {
       await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
       return
@@ -6871,7 +6889,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
       saveLastTaskState(intentScopeKeyForMessage, {
         taskType: 'activity_stats',
-        metric: inferActivityMetric(text, _activityStateForMessage),
+        metric: (_activityMetricForMessage === 'authors' || _activityMetricForMessage === 'distribution') ? _activityMetricForMessage : (_activityStateForMessage?.metric === 'distribution' ? 'distribution' : 'authors'),
         period: periodOverride,
         params: { statsChatId: Number(statsChatId), statsThreadId, tz, compare: false },
         resultSummary: String(replyText || '').slice(0, 500),
@@ -6885,7 +6903,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
 
   // Статистика активности группы по часам/дням.
-  if (isActivityStatsRequest(text) || (_activityContinuation && _activityStateForMessage?.metric !== 'authors' && _activityStateForMessage?.metric !== 'last_activity')) {
+  if (isActivityStatsRequest(text) || isMessageCountQuestion(text) || (_activityContinuation && _activityMetricForMessage === 'time') || (_activityContinuation && (_activityStateForMessage?.metric === 'messages' || _activityStateForMessage?.metric === 'time') && !_activityMetricForMessage)) {
     if (isPrivate && !isOwner) {
       await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
       return
@@ -6934,7 +6952,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
       saveLastTaskState(intentScopeKeyForMessage, {
         taskType: 'activity_stats',
-        metric: inferActivityMetric(text, _activityStateForMessage),
+        metric: (_activityMetricForMessage === 'time' || _activityMetricForMessage === 'messages') ? _activityMetricForMessage : ((_activityStateForMessage?.metric === 'time' || _activityStateForMessage?.metric === 'messages') ? _activityStateForMessage!.metric : 'messages'),
         period: (result as any)?.stats?.period || period,
         params: { statsChatId: Number(statsChatId), statsThreadId, tz, compare },
         resultSummary: replyText.slice(0, 500),

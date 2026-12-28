@@ -8821,7 +8821,7 @@ export function isLastActivityQuestion(text) {
 export function isWhoActiveQuestion(text) {
   const t = String(text || '').toLowerCase()
   if (!t) return false
-  if (/(?:кто\s+(?:писал|активничал|активен|активны|говорил|участвовал|отправил|был\s+актив)|кто\s+последн|последн(?:ий|его)?\s*автор|сколько\s+сообщений\s+у\s+кажд|кто\s+больше\s+всего)/i.test(t)) return true
+  if (/(?:кто\s+(?:писал|активничал|активен|активны|активн\w*|говорил|участвовал|отправил|был\s+актив|самый\s+актив\w*)|кто\s+последн|последн(?:ий|его)?\s*автор|сколько\s+сообщений\s+у\s+кажд|кто\s+больше\s+всего|по\s+участникам)/i.test(t)) return true
   return false
 }
 
@@ -8830,6 +8830,7 @@ export function isActivityStatsRequest(text) {
   const t = String(text || '').toLowerCase()
   if (!t) return false
   if (isLastActivityQuestion(t) || isWhoActiveQuestion(t)) return false
+  if (/(?:сколько|количество|число|count).*(?:сообщ|реплик|пост)|(?:сообщ|реплик|пост).*(?:сколько|количество|число|count)/i.test(t)) return true
   if (/(статистик|активност|активн|пик|затиха|тихие|тихий|по часам|по дням|дни недели|сравни.*активност|активност.*сравни)/i.test(t)) return true
   if (/(в какие часы|когда больше всего|когда меньше всего|когда народ активнее|когда чат активнее|когда обычно)/i.test(t)) return true
   return false

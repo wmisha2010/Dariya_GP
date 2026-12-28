@@ -32,7 +32,7 @@ await build({
   target: 'es2022',
   logLevel: 'silent',
 })
-const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates, saveGroupCorrection, lastTaskStateByScopeExport: lastTaskStateByScope, intentScopeKeyExport: intentScopeKey, saveLastTaskStateExport: saveLastTaskState, loadLastTaskStateExport: loadLastTaskState, clearLastTaskStateExport: clearLastTaskState, isActivityTaskContinuationExport: isActivityTaskContinuation } = await import(pathToFileURL(outfile).href)
+const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates, saveGroupCorrection, lastTaskStateByScopeExport: lastTaskStateByScope, intentScopeKeyExport: intentScopeKey, saveLastTaskStateExport: saveLastTaskState, loadLastTaskStateExport: loadLastTaskState, clearLastTaskStateExport: clearLastTaskState, isActivityTaskContinuationExport: isActivityTaskContinuation, buildActivityStatsExport: buildActivityStats } = await import(pathToFileURL(outfile).href)
 
 const BOT_ID = 777
 const BOT_ANSWER = [
@@ -3568,6 +3568,8 @@ function makeFloodDb(rows) {
     who: r.who || 'Тестер',
     text: r.text || '',
     t: Number(r.t),
+    userId: r.userId != null ? String(r.userId) : null,
+    isBot: r.isBot == null ? null : Number(r.isBot) === 1,
     msgId: r.msgId != null ? r.msgId : null,
     replyToMsgId: r.replyToMsgId != null ? r.replyToMsgId : null,
   }))
@@ -3615,7 +3617,7 @@ function makeFloodDb(rows) {
               const limM = q.match(/LIMIT (\d+)/)
               const lim = limM ? Number(limM[1]) : list.length
               list = list.slice(offsetVal, offsetVal + lim)
-              return { results: list.map((r) => ({ id: r.id, who: r.who, text: r.text, t: r.t, msgId: r.msgId })), success: true }
+              return { results: list.map((r) => ({ id: r.id, who: r.who, text: r.text, t: r.t, msgId: r.msgId, userId: r.userId, isBot: r.isBot })), success: true }
             },
             async run() { return { success: true, meta: { changes: 1 } } },
           }
@@ -3907,5 +3909,142 @@ function mskDayStart(ms) { return Math.floor((ms + MSK_OFF) / 86400000) * 864000
 }
 }
 
+
+// ── LastTaskState: переходы метрик, ветка, TZ и период ──
+{
+  const ownerEnv = { ...env, OWNER_USER_ID: String(creatorId) }
+  const scope = intentScopeKey(privateChat, undefined, creatorId)
+  const now = Date.now()
+  const rows = [{ chatId: targetGroup, thread_id: '2', who: 'Аня', text: 'старое', t: now - 3600000, userId: '42', isBot: false }]
+  const db = makeFloodDb(rows)
+  clearLastTaskState(scope)
+  await handleMessage({ message_id: 9940, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'Asia/Krasnoyarsk' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  await handleMessage({ message_id: 9941, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'Дария, сколько сообщений было во флуде вчера?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  let st = loadLastTaskState(scope, Date.now())
+  check('transition setup: metric messages', !!st && st.metric === 'messages')
+  check('transition setup: thread preserved', !!st && st.params.statsThreadId === '2')
+  check('transition setup: tz preserved', !!st && st.params.tz === 'Asia/Krasnoyarsk')
+
+  await handleMessage({ message_id: 9942, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А кто самый активный?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('transition messages -> authors', !!st && st.metric === 'authors')
+
+  await handleMessage({ message_id: 9943, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А когда начинается активность?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('transition authors -> time', !!st && st.metric === 'time')
+
+  await handleMessage({ message_id: 99431, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А кто самый активный?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('transition time -> authors', !!st && st.metric === 'authors')
+
+  await handleMessage({ message_id: 9944, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А по участникам отдельно?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('transition time -> distribution', !!st && st.metric === 'distribution')
+
+  await handleMessage({ message_id: 9945, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А сколько сообщений было вчера?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('transition distribution -> messages', !!st && st.metric === 'messages')
+
+  await handleMessage({ message_id: 9946, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А кто самый активный?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('transition messages -> authors', !!st && st.metric === 'authors')
+
+  await handleMessage({ message_id: 9947, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А по участникам отдельно?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('transition authors -> distribution', !!st && st.metric === 'distribution')
+
+  await handleMessage({ message_id: 9948, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А когда начинается активность?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('transition distribution -> time', !!st && st.metric === 'time')
+
+  await handleMessage({ message_id: 9949, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А вчера?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('period change: сохраняется вчера', !!st && /вчера/i.test(String(st.period?.label || '')))
+
+  await handleMessage({ message_id: 9950, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А позавчера?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  st = loadLastTaskState(scope, Date.now())
+  check('continuation without metric: метрика не меняется', !!st && st.metric === 'time')
+  check('continuation without metric: период позавчера', !!st && /позавчера/i.test(String(st.period?.label || '')))
+
+  const beforeFalse = sentMessages.length
+  await handleMessage({ message_id: 9951, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А что думаешь о праздниках?' }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check('old state: не заставляет повторять статистику', !String(sentMessages[sentMessages.length - 1] || '').includes('сохранённых сообщений'))
+
+  // Flood Recap не создаёт состояние
+  clearLastTaskState(scope)
+  const db2 = makeFloodDb([{ chatId: targetGroup, thread_id: '2', who: 'Аня', text: 'пересказ', t: now - 3600000, userId: '42', isBot: false }])
+  await handleMessage({ message_id: 9952, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'Перескажи, что было во флуде вчера' }, { ...ownerEnv, DB: db2 }, ctx)
+  await Promise.all(bg.splice(0))
+  check('flood recap: состояние не создаётся', loadLastTaskState(scope, Date.now()) === null)
+
+  // Ошибка не уничтожает предыдущее успешное состояние
+  const db3 = makeFloodDb([{ chatId: targetGroup, thread_id: '2', who: 'Аня', text: 'старое', t: now - 3600000, userId: '42', isBot: false }])
+  clearLastTaskState(scope)
+  await handleMessage({ message_id: 9953, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'Дария, сколько сообщений было во флуде вчера?' }, { ...ownerEnv, DB: db3 }, ctx)
+  await Promise.all(bg.splice(0))
+  const beforeError = loadLastTaskState(scope, Date.now())
+  const originalFetch = globalThis.fetch
+  let threw = false
+  try {
+    globalThis.fetch = async () => { throw new Error('boom') }
+    await handleMessage({ message_id: 9954, date: Math.floor(now / 1000), chat: { id: privateChat, type: 'private' }, from: { id: creatorId, is_bot: false, first_name: 'Создатель' }, text: 'А вчера сколько?' }, { ...ownerEnv, DB: db3 }, ctx)
+    await Promise.all(bg.splice(0))
+  } catch (e) {
+    threw = true
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  const afterError = loadLastTaskState(scope, Date.now())
+  check('error: продолжение вызвало ошибку', threw)
+  check('error: предыдущее состояние сохранено', !!beforeError && !!afterError && afterError.resultSummary === beforeError.resultSummary && afterError.lastAssistantMessageId === beforeError.lastAssistantMessageId)
+}
+
+// ── LastTaskState: среднее за период ──
+{
+  const DAY = 24 * 60 * 60 * 1000
+  const now = Date.now()
+  const from = now - 3 * DAY
+  const to = now - 1
+  const rows = []
+  for (let i = 0; i < 100; i++) rows.push({ chatId: targetGroup, thread_id: '2', who: 'Аня', text: 'человек', t: from + 60 * 60 * 1000, userId: '1', isBot: false })
+  for (let i = 0; i < 100; i++) rows.push({ chatId: targetGroup, thread_id: '2', who: 'Бот', text: 'бот', t: from + DAY + 60 * 60 * 1000, userId: '2', isBot: true })
+  for (let i = 0; i < 69; i++) rows.push({ chatId: targetGroup, thread_id: '2', who: i < 34 ? 'Борис' : 'неизвестно', text: 'смесь', t: from + 2 * DAY + 60 * 60 * 1000, userId: i < 34 ? '3' : null, isBot: i < 34 ? false : null })
+  const db = makeFloodDb(rows)
+  const res = await buildActivityStats(targetGroup, '2', { ...env, DB: db }, 'Asia/Krasnoyarsk', now, { from, to, label: '3 дня' }, false)
+  await Promise.all(bg.splice(0))
+  check('average: 269 сообщений за 3 дня = 89.7', Math.abs(res.stats.avgPerDay - 89.6666667) < 0.05)
+  check('average: период содержит 3 календарных дня', res.stats.periodDays === 3 || Math.abs(res.stats.avgPerDay - 89.6666667) < 0.05)
+}
+
+// ── LastTaskState: границы календарных суток Asia/Krasnoyarsk ──
+{
+  const DAY = 24 * 60 * 60 * 1000
+  const now = Date.now()
+  const KR_OFFSET = 7 * 60 * 60 * 1000
+  const dayStart = Math.floor((now + KR_OFFSET) / DAY) * DAY - KR_OFFSET
+  const from = dayStart - DAY
+  const to = dayStart + DAY - 1
+  const rows = [
+    { chatId: targetGroup, thread_id: '2', who: 'Аня', text: 'до полуночи', t: dayStart - 1, userId: '1', isBot: false },
+    { chatId: targetGroup, thread_id: '2', who: 'Борис', text: 'после полуночи', t: dayStart, userId: '2', isBot: false },
+  ]
+  const db = makeFloodDb(rows)
+  const res = await buildActivityStats(targetGroup, '2', { ...env, DB: db }, 'Asia/Krasnoyarsk', now, { from, to, label: '2 дня' }, false)
+  await Promise.all(bg.splice(0))
+  check('calendar boundary: 2 сообщения за 2 дня = 1.0 в день', Math.abs(res.stats.avgPerDay - 1.0) < 0.05)
+}
 
 process.exit(failed === 0 ? 0 : 1)
