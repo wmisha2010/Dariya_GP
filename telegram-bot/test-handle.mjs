@@ -32,7 +32,7 @@ await build({
   target: 'es2022',
   logLevel: 'silent',
 })
-const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates, saveGroupCorrection, lastTaskStateByScopeExport: lastTaskStateByScope, intentScopeKeyExport: intentScopeKey, saveLastTaskStateExport: saveLastTaskState, loadLastTaskStateExport: loadLastTaskState, clearLastTaskStateExport: clearLastTaskState, isActivityTaskContinuationExport: isActivityTaskContinuation, buildActivityStatsExport: buildActivityStats } = await import(pathToFileURL(outfile).href)
+const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates, saveGroupCorrection, lastTaskStateByScopeExport: lastTaskStateByScope, intentScopeKeyExport: intentScopeKey, saveLastTaskStateExport: saveLastTaskState, loadLastTaskStateExport: loadLastTaskState, clearLastTaskStateExport: clearLastTaskState, isActivityTaskContinuationExport: isActivityTaskContinuation, buildActivityStatsExport: buildActivityStats, buildGroupHistoryContextExport: buildGroupHistoryContext, buildOwnerGroupHistoryContextExport: buildOwnerGroupHistoryContext } = await import(pathToFileURL(outfile).href)
 
 const BOT_ID = 777
 const BOT_ANSWER = [
@@ -3611,6 +3611,13 @@ function makeFloodDb(rows) {
                 list = list.filter((r) => words.some((w) => r.text.toLowerCase().includes(w)))
               }
               if (/replyToMsgId IS NOT NULL/.test(q)) list = list.filter((r) => r.replyToMsgId != null)
+              const authorEq = q.match(/LOWER\(who\) = LOWER\(\?\)/)
+              if (authorEq) {
+                const before = q.slice(0, authorEq.index)
+                const pos = (before.match(/\?/g) || []).length
+                const author = String(args[pos] || '')
+                list = list.filter((r) => String(r.who || '').toLowerCase() === author.toLowerCase())
+              }
               if (/ORDER BY t DESC/.test(q)) list.sort((a, b) => b.t - a.t || b.id - a.id)
               else list.sort((a, b) => a.t - b.t || a.id - b.id)
               if (/COUNT\(\*\)/.test(q)) return { results: [{ c: list.length }], success: true }
@@ -4045,6 +4052,46 @@ function mskDayStart(ms) { return Math.floor((ms + MSK_OFF) / 86400000) * 864000
   const res = await buildActivityStats(targetGroup, '2', { ...env, DB: db }, 'Asia/Krasnoyarsk', now, { from, to, label: '2 дня' }, false)
   await Promise.all(bg.splice(0))
   check('calendar boundary: 2 сообщения за 2 дня = 1.0 в день', Math.abs(res.stats.avgPerDay - 1.0) < 0.05)
+}
+
+// ── Нормализация автора и достоверность поиска ──
+{
+  const now = Date.now()
+  const rows = [
+    { chatId: targetGroup, thread_id: '7', who: '[TG: локс · нейросеть (@lawxagent)]', text: 'я писал промпт для календаря', t: 1798399486000, userId: '8156226478', isBot: true },
+    { chatId: targetGroup, thread_id: '7', who: '[TG: локс · нейросеть (@lawxagent)]', text: 'второй промпт про козу', t: now - 4000, userId: '8156226478', isBot: true },
+    { chatId: targetGroup, thread_id: '7', who: 'Корсов', text: 'Локс писал промпт, но это не его сообщение', t: now - 3000, userId: '11', isBot: false },
+    { chatId: targetGroup, thread_id: '8', who: '[TG: локс · нейросеть (@lawxagent)]', text: 'промпт в другой ветке', t: now - 2000, userId: '8156226478', isBot: true },
+    { chatId: '999', thread_id: '7', who: '[TG: локс · нейросеть (@lawxagent)]', text: 'промпт в другой группе', t: now - 1000, userId: '8156226478', isBot: true },
+  ]
+  const db = makeFloodDb(rows)
+  const ctx = await buildGroupHistoryContext(targetGroup, '7', { ...env, DB: db }, 'Найди в истории группы, что Локс писал про промпт', 'Asia/Krasnoyarsk', now, '5025858663')
+  await Promise.all(bg.splice(0))
+  check('author norm: Локс находит полный label', ctx.includes('автор сообщения: [TG: локс · нейросеть (@lawxagent)]'))
+  check('author norm: находит оба сообщения Локса', ctx.includes('я писал промпт для календаря') && ctx.includes('второй промпт про козу'))
+  check('author norm: не выдаёт сообщение Корсова как Локса', !ctx.includes('Локс писал промпт, но это не его сообщение'))
+  check('author norm: время в Красноярске 02:24', ctx.includes('02:24'))
+
+  const byUsername = await buildGroupHistoryContext(targetGroup, '7', { ...env, DB: db }, 'Что писал @lawxagent про промпт?', 'Europe/Moscow', now, '5025858663')
+  await Promise.all(bg.splice(0))
+  check('author norm: поиск по username', byUsername.includes('автор сообщения: [TG: локс · нейросеть (@lawxagent)]'))
+
+  const noneCtx = await buildGroupHistoryContext(targetGroup, '7', { ...env, DB: db }, 'Найди в истории группы, что Локс писал про ракету', 'Europe/Moscow', now, '5025858663')
+  await Promise.all(bg.splice(0))
+  check('author norm: нет записи — честное сообщение', noneCtx.includes('запись не найдена') && noneCtx.includes('Не придумывай'))
+
+  const threadCtx = await buildGroupHistoryContext(targetGroup, '8', { ...env, DB: db }, 'Найди в истории группы, что Локс писал про промпт', 'Europe/Moscow', now, '5025858663')
+  await Promise.all(bg.splice(0))
+  check('author norm: чужая ветка не даёт запись Локса', !threadCtx.includes('я писал промпт для календаря'))
+
+  const groupCtx = await buildGroupHistoryContext('999', '7', { ...env, DB: db }, 'Найди в истории группы, что Локс писал про промпт', 'Europe/Moscow', now, '5025858663')
+  await Promise.all(bg.splice(0))
+  check('author norm: чужая группа не даёт запись Локса', !groupCtx.includes('я писал промпт для календаря'))
+
+  // продолжение предыдущего поиска
+  const cont = await buildGroupHistoryContext(targetGroup, '7', { ...env, DB: db }, 'Когда он это написал?', 'Europe/Moscow', now, '5025858663')
+  await Promise.all(bg.splice(0))
+  check('continuation: ссылается на предыдущий результат', cont.includes('подтверждённый предыдущий результат поиска') && cont.includes('я писал промпт для календаря'))
 }
 
 process.exit(failed === 0 ? 0 : 1)

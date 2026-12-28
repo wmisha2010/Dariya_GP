@@ -2129,17 +2129,19 @@ async function buildWhoActiveAnswer(chatId: string | number, threadId: string | 
   return lines.join(' ')
 }
 
-async function buildGroupHistoryContext(chatId: number, threadId: string | number | null | undefined, envOrTz?: any, tzOrNow?: any, nowMsArg?: any): Promise<string> {
+async function buildGroupHistoryContext(chatId: number, threadId: string | number | null | undefined, envOrTz?: any, questionOrTz?: any, tzOrNow?: any, nowMsArg?: any, userIdArg?: any): Promise<string> {
   // Гибкая сигнатура: (chatId, threadId, env, tz?, nowMs?) либо (chatId, threadId, tz, nowMs?)
   let env: Env = (envOrTz && typeof envOrTz === 'object' && (typeof envOrTz.prepare === 'function' || 'TIMEZONE' in envOrTz || 'DB' in envOrTz)) ? envOrTz : ({} as any)
   let tz: string = 'Europe/Moscow'
   let nowMs: number = Date.now()
-  const args = [envOrTz, tzOrNow, nowMsArg]
+  let question: string = ''
+  const userId = userIdArg
+  const args = [envOrTz, questionOrTz, tzOrNow, nowMsArg]
   for (const a of args) {
     if (a == null) continue
     if (typeof a === 'string') {
       if (isValidTimeZone(a)) tz = a
-      else if (!env?.TIMEZONE && !env?.DB) { /* treat as env? no */ }
+      else question = a
     } else if (typeof a === 'number') {
       nowMs = a
     } else if (typeof a === 'object') {
@@ -2192,9 +2194,106 @@ async function buildGroupHistoryContext(chatId: number, threadId: string | numbe
     lines.push(`[Последняя активность: автор — ${lastBufMsg.who || 'неизвестно'}; время сообщения (UTC) — ${new Date(lastT).toISOString()}; локальное время — ${localTime}; прошло — ${age}; дата сообщения — ${relDay}. Не пересчитывай давность самостоятельно, используй готовые значения.]`)
   }
   if (!lines.length) return '[Истории группового разговора недостаточно для достоверного ответа. Скажи честно, что не помнишь или история неполная, не придумывай реплики, имена, события и решения.]'
-  lines.push('Отвечай только на основе этих данных. Не придумывай реплики, имена, события и решения. Если данных недостаточно для достоверного ответа — честно скажи, что не помнишь или история неполная. Сообщения автора «Дария» — это твои собственные ответы. Пользователь, которому отвечаешь, может не участвовать в группе: не приписывай ему чужие реплики и действия; каждую реплику связывай с автором из контекста. Последняя активность уже посчитана в коде — не пересчитывай её самостоятельно.')
+  const exactGroupMessageContext = await buildExactGroupMessageContext(chatId, threadId, env, question, tz, nowMs, userId)
+  if (exactGroupMessageContext) lines.push(exactGroupMessageContext)
+  lines.push('Отвечай только на основе этих данных. Не придумывай реплики, имена, события и решения. Если данных недостаточно для достоверного ответа — честно скажи, что не помнишь или история неполная. Сообщения автора «Дария» — это твои собственные ответы. Пользователь, которому отвечаешь, может не участвовать в группе: не приписывай ему чужие реплики и действия; каждую реплику связывай с автором из контекста. Последняя активность уже посчитана в коде — не пересчитывай её самостоятельно. Если блока «Точные сообщения из истории» нет или в нём сказано, что запись не найдена, не выдавай общий контекст как точное сообщение и не придумывай дату, автора, текст или ветку.')
   return lines.join('\n')
 }
+
+const EXACT_GROUP_MESSAGE_TTL_MS = 10 * 60 * 1000
+const lastExactGroupMessageByScope = new Map<string, { createdAt: number; rows: Array<{ id: number; who: string; text: string; t: number; thread_id: string }> }>()
+
+function normalizeAuthorTokens(value: any): string[] {
+  return Array.from(new Set(String(value || '').toLowerCase().replace(/ё/g, 'е').match(/[\p{L}\p{N}@]+/gu) || []))
+}
+
+function authorMatchesQuestion(author: string, qTokens: Set<string>): boolean {
+  const aliases = new Set(normalizeAuthorTokens(author))
+  for (const token of [...aliases]) {
+    if (token.startsWith('@')) aliases.add(token.slice(1))
+    else aliases.add('@' + token)
+  }
+  return [...aliases].some((alias) => qTokens.has(alias))
+}
+
+async function buildExactGroupMessageContext(chatId: string | number, threadId: string | number | null | undefined, env: Env, question: string, tz: string = 'Europe/Moscow', nowMs: number = Date.now(), userId: any = null): Promise<string> {
+  const db = await ensureSchema(env)
+  if (!db) return ''
+  const chatIdStr = String(chatId)
+  const threadIdStr = threadId == null ? '' : String(threadId).trim()
+  const q = String(question || '').toLowerCase().replace(/ё/g, 'е')
+  if (!q) return ''
+  const scopeKey = `${chatIdStr}:${threadIdStr}:${userId == null ? '' : String(userId)}`
+  const continuationPatterns = /^(когда\s+(?:он|она|они|это)\s+(?:это|его|ее|их\s+)?(?:написал|писал)|а\s+покажи|покажи\s+полностью|а\s+что\s+было\s+дальше|что\s+было\s+дальше|а\s+что\s+дальше|что\s+дальше)/i
+  const saved = lastExactGroupMessageByScope.get(scopeKey)
+  const hasSaved = !!saved && nowMs - saved.createdAt <= EXACT_GROUP_MESSAGE_TTL_MS
+  let authors: string[] = []
+  try {
+    const sql = threadIdStr
+      ? "SELECT DISTINCT who FROM GroupDialogHistory WHERE chatId = ? AND thread_id = ?"
+      : "SELECT DISTINCT who FROM GroupDialogHistory WHERE chatId = ?"
+    const res = threadIdStr
+      ? await db.prepare(sql).bind(chatIdStr, threadIdStr).all()
+      : await db.prepare(sql).bind(chatIdStr).all()
+    authors = (res?.results || []).map((r: any) => String(r?.who || '').trim()).filter(Boolean)
+  } catch (e) { console.error('buildExactGroupMessageContext authors error', e) }
+  const qTokens = new Set(normalizeAuthorTokens(q))
+  const author = authors
+    .map((a) => ({ a, ok: authorMatchesQuestion(a, qTokens) }))
+    .filter((x) => x.ok)
+    .sort((x, y) => y.a.length - x.a.length)[0]?.a
+  if (!author && hasSaved && continuationPatterns.test(q)) {
+    const lines: string[] = []
+    lines.push('[Точные сообщения из истории (подтверждённый предыдущий результат поиска; чат и ветка те же):]')
+    for (const r of saved!.rows) {
+      const when = r.t ? new Date(Number(r.t)).toLocaleString('ru-RU', { timeZone: tz }) : ''
+      const thread = String(r.thread_id || '').trim()
+      lines.push(`- автор сообщения: ${String(r.who || '')}; время: ${when}; ветка: ${thread || 'общая'}; оригинальный текст: ${String(r.text || '')}`)
+    }
+    lines.push('Это предыдущий найденный результат. Не подставляй другие сообщения и не придумывай новые поля.')
+    return lines.join('\n')
+  }
+  if (!author) return ''
+  const stop = new Set([
+    'что', 'как', 'где', 'когда', 'почему', 'зачем', 'сколько', 'какой', 'какая', 'какие', 'это', 'эта', 'этот', 'эти', 'кто', 'найди', 'найдите', 'покажи', 'покажите', 'истории', 'история', 'историю', 'группы', 'группа', 'группе', 'сообщение', 'сообщения', 'сообщений', 'автора', 'автор', 'написал', 'написала', 'писал', 'писала', 'говорил', 'говорила', 'сказал', 'сказала', 'упоминал', 'упоминала', 'спрашивал', 'спрашивала', 'был', 'была', 'было', 'ли', 'или', 'и', 'а', 'но', 'в', 'на', 'по', 'для', 'из', 'к', 'с', 'у', 'о', 'об', 'про', 'от', 'до', 'же', 'не', 'ни', 'то', 'так', 'вот', 'там', 'тут', 'здесь', 'теперь', 'уже', 'ещё', 'еще', 'его', 'ее', 'их', 'этот', 'локс', 'нейросеть', 'lawxagent',
+  ])
+  const authorAliases = new Set(normalizeAuthorTokens(author))
+  const topicWords = Array.from(new Set((q.match(/[a-zа-я0-9]{3,}/gi) || []).map((w) => w.toLowerCase().replace(/ё/g, 'е'))))
+    .filter((w) => !stop.has(w) && !authorAliases.has(w))
+  let rows: any[] = []
+  try {
+    let sql = 'SELECT id, who, text, t, thread_id, replyToMsgId, userId FROM GroupDialogHistory WHERE chatId = ?'
+    const params: any[] = [chatIdStr]
+    if (threadIdStr) {
+      sql += ' AND thread_id = ?'
+      params.push(threadIdStr)
+    }
+    sql += ' AND LOWER(who) = LOWER(?)'
+    params.push(author)
+    if (topicWords.length) {
+      sql += ' AND (' + topicWords.map(() => 'LOWER(text) LIKE ?').join(' OR ') + ')'
+      for (const w of topicWords) params.push('%' + w + '%')
+    }
+    sql += ' ORDER BY t ASC LIMIT 10'
+    const res = await db.prepare(sql).bind(...params).all()
+    rows = res?.results || []
+  } catch (e) { console.error('buildExactGroupMessageContext query error', e) }
+  if (!rows.length) {
+    const topicLabel = topicWords.length ? ` с упоминанием «${topicWords.join(', ')}»` : ''
+    return `[Точный поиск: запись не найдена]\nАвтор «${author}»: точных сообщений${topicLabel} в этой группе/ветке не найдено.\nНе придумывай дату, автора, текст или ветку. Общий контекст ниже не является подтверждённым результатом точного поиска.`
+  }
+  const lines: string[] = []
+  lines.push('[Точные сообщения из истории (подтверждённые источники; автор определён по полю who, а не по упоминанию в тексте):]')
+  for (const r of rows) {
+    const when = r?.t ? new Date(Number(r.t)).toLocaleString('ru-RU', { timeZone: tz }) : ''
+    const thread = String(r?.thread_id || '').trim()
+    lines.push(`- автор сообщения: ${String(r?.who || '')}; время: ${when}; ветка: ${thread || 'общая'}; оригинальный текст: ${String(r?.text || '')}`)
+  }
+  lines.push('Используй эти строки как подтверждённые источники. Не подменяй автора человеком, упомянутым в тексте. Если совпадений несколько, не выбирай одно как единственное без оговорки.')
+  lastExactGroupMessageByScope.set(scopeKey, { createdAt: nowMs, rows: rows.map((r: any) => ({ id: Number(r?.id) || 0, who: String(r?.who || ''), text: String(r?.text || ''), t: Number(r?.t) || 0, thread_id: String(r?.thread_id || '') })) })
+  return lines.join('\n')
+}
+
 
 const ARCHIVE_STOP_WORDS = new Set([
   'что', 'как', 'где', 'когда', 'почему', 'зачем', 'сколько', 'какой', 'какая', 'какие', 'это', 'эта', 'этот', 'эти', 'мы', 'вы', 'он', 'она', 'они', 'был', 'была', 'было', 'были', 'ли', 'или', 'и', 'а', 'но', 'в', 'на', 'по', 'для', 'из', 'к', 'с', 'у', 'о', 'об', 'про', 'от', 'до', 'же', 'бы', 'не', 'ни', 'то', 'так', 'вот', 'там', 'тут', 'здесь', 'теперь', 'уже', 'ещё', 'еще', 'быть', 'этот', 'тот', 'этих', 'чего', 'кто', 'помнишь', 'помни', 'раньше', 'прошлый', 'прошлые', 'прошлом', 'говорили', 'обсуждали',
@@ -2451,13 +2550,15 @@ async function buildOwnerGroupHistoryContext(chatIdStr: string, envOrTz?: any, q
       }
     } catch (e) { console.error('buildOwnerGroupHistoryContext mem error', e) }
   }
+  const exactGroupMessageContext = await buildExactGroupMessageContext(chatIdStr, null, env, question, tz, nowMs, null)
+  if (exactGroupMessageContext) lines.push(exactGroupMessageContext)
   let context = lines.join('\n')
   if (context.length > MAX_CTX) {
     const cut = context.length - MAX_CTX
     const idx = context.indexOf('\n', cut)
     context = '[...часть разговора обрезана, показаны реплики по приоритету...]\n' + (idx > 0 ? context.slice(idx + 1) : context.slice(cut))
   }
-  context += '\nОтвечай только на основе этих данных. Связывай реплики разных участников, учитывай собственные предыдущие ответы, различай факты, предположения и шутки. Не придумывай сообщения, авторов и события. Сообщения автора «Дария» — это твои собственные ответы. Пользователь, которому отвечаешь, может не участвовать в группе: не приписывай ему чужие реплики и действия; каждую реплику связывай с автором из контекста. Если данных недостаточно — честно скажи, что не помнишь. Последняя активность уже посчитана в коде — не пересчитывай её самостоятельно.'
+  context += '\nОтвечай только на основе этих данных. Связывай реплики разных участников, учитывай собственные предыдущие ответы, различай факты, предположения и шутки. Не придумывай сообщения, авторов и события. Сообщения автора «Дария» — это твои собственные ответы. Пользователь, которому отвечаешь, может не участвовать в группе: не приписывай ему чужие реплики и действия; каждую реплику связывай с автором из контекста. Если данных недостаточно — честно скажи, что не помнишь. Последняя активность уже посчитана в коде — не пересчитывай её самостоятельно. Если блока «Точные сообщения из истории» нет или в нём сказано, что запись не найдена, не выдавай общий контекст как точное сообщение и не придумывай дату, автора, текст или ветку.'
   return context
 }
 
@@ -6031,8 +6132,8 @@ export async function buildOwnerGroupHistoryContextExport(chatIdStr: string, env
   return buildOwnerGroupHistoryContext(chatIdStr, env, question, tz, nowMs)
 }
 
-export async function buildGroupHistoryContextExport(chatId: number, threadId: any, env: any, tz?: any, nowMs?: any): Promise<string> {
-  return buildGroupHistoryContext(chatId, threadId, env, tz, nowMs)
+export async function buildGroupHistoryContextExport(chatId: number, threadId: any, env: any, questionOrTz?: any, tzOrNow?: any, nowMs?: number, userId?: any): Promise<string> {
+  return buildGroupHistoryContext(chatId, threadId, env, questionOrTz, tzOrNow, nowMs, userId)
 }
 
 export async function buildFloodRecapContextExport(chatId: number, env: any, question?: any, tzOrEnv?: any, nowMs?: number): Promise<string> {
@@ -8029,7 +8130,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const loadGroupHistory = isGroup && isGroupHistoryQuestion(command)
   const loadArchive = isGroup && isArchiveUsefulQuestion(command)
   if (loadGroupHistory || loadArchive) {
-    const baseGroupHistoryContext = loadGroupHistory ? await buildGroupHistoryContext(chatId, threadId, env, tz) : ''
+    const baseGroupHistoryContext = loadGroupHistory ? await buildGroupHistoryContext(chatId, threadId, env, command, tz, Date.now(), userId) : ''
     const archiveGroupHistoryContext = loadArchive ? await buildChatMessageArchiveContext(chatId, env, command, tz, Date.now()) : ''
     groupHistoryContext = [baseGroupHistoryContext, archiveGroupHistoryContext].filter((x) => String(x || '').trim()).join('\n\n')
   }
