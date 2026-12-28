@@ -69,6 +69,7 @@ import {
   extractTelegramMedia,
   isChatHistoryQuestion,
   isGroupHistoryQuestion,
+  isLastActivityQuestion,
   isTranslateRequest,
   isSelfOrUserTalk,
   threadSearchSeed,
@@ -3013,6 +3014,15 @@ console.log('\n── Поиск: когда идти в интернет ──
   check('group history: что за фильм не срабатывает', !isGroupHistoryQuestion('Что за фильм?'))
   check('group history: я тоже так думаю не срабатывает', !isGroupHistoryQuestion('Я тоже так думаю'))
   check('group history: ага понятно не срабатывает', !isGroupHistoryQuestion('Ага, понятно'))
+  // Регрессия: поиск конкретного сообщения автора
+  check('group history: найди в истории Локс писал про промпт', isGroupHistoryQuestion('Найди в истории группы, что Локс писал про промпт. Покажи его сообщение и когда он его написал'))
+  check('group history: что Локс написал про промпт', isGroupHistoryQuestion('Что Локс написал про промпт?'))
+  check('group history: когда он это написал', isGroupHistoryQuestion('Когда он это написал?'))
+  check('last activity: когда Локс последний раз писал', !isGroupHistoryQuestion('Когда Локс последний раз писал в группе?'))
+  check('last activity: когда было последнее сообщение', !isGroupHistoryQuestion('Когда было последнее сообщение в группе?'))
+  check('last activity: Локс последний раз писал', isLastActivityQuestion('Когда Локс последний раз писал в группе?'))
+  check('last activity: последнее сообщение', isLastActivityQuestion('Когда было последнее сообщение в группе?'))
+  check('last activity: не срабатывает на конкретное сообщение', !isLastActivityQuestion('Когда он это написал?'))
   check('group history: что за погода не срабатывает', !isGroupHistoryQuestion('Что за погода?'))
   check('group history: обычный вопрос не срабатывает', !isGroupHistoryQuestion('Что ты умеешь?'))
   check('search: «погугли» без темы — голая команда', isBareSearchCommand('погугли'))

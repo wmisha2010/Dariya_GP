@@ -700,7 +700,9 @@ function isMessageCountQuestion(text: string): boolean {
 
 function detectActivityMetric(text: string): LastTaskState['metric'] | null {
   const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
-  if (/последн.*актив|когда.*писал/i.test(t)) return 'last_activity'
+  // Вопрос о времени конкретного сообщения/автора не является статистикой последней активности.
+  if (/когда\s+(?:он|она|они|это)\s+(?:это|его|ее|их\s+)?(?:написал|писал)/i.test(t)) return null
+  if (/последн(?:яя|ее|ий|его)?\s*(?:раз\s*)?(?:писал|активност|сообщени)|когда\s+(?:была|было|был)\s+последн|когда\s+кто[-\s]*нибудь\s+писал/i.test(t)) return 'last_activity'
   if (/по участникам|распредел|отдельно по|по авторам/i.test(t)) return 'distribution'
   if (/кто|участник|автор|самый актив/i.test(t)) return 'authors'
   if (/когда|начина|пик|время|час|в какое время/i.test(t)) return 'time'
