@@ -639,6 +639,88 @@ const scopeTurnCounter = new Map<string, number>()
 const scopeTurnLastSeen = new Map<string, number>()
 const intentHintByScope = new Map<string, IntentHintEntry>()
 
+// ── Временное состояние последней задачи (этап: короткие продолжения) ──
+// Хранится только в памяти процесса. Новые таблицы D1 и миграции не нужны.
+const LAST_TASK_STATE_TTL_MS = 10 * 60 * 1000
+
+type LastTaskState = {
+  taskType: 'activity_stats'
+  metric: 'messages' | 'authors' | 'time' | 'distribution' | 'last_activity'
+  period: { from: number; to: number; label: string } | null
+  params: {
+    statsChatId: number
+    statsThreadId: string | number | null
+    tz: string
+    compare: boolean
+  }
+  resultSummary: string
+  lastAssistantMessageId: number | null
+  createdAt: number
+}
+
+const lastTaskStateByScope = new Map<string, LastTaskState>()
+
+function pruneLastTaskState(now: number = Date.now()): void {
+  for (const [key, state] of lastTaskStateByScope) {
+    if (!state || now - state.createdAt > LAST_TASK_STATE_TTL_MS) lastTaskStateByScope.delete(key)
+  }
+  if (lastTaskStateByScope.size > 500) {
+    const entries = [...lastTaskStateByScope.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)
+    const toRemove = lastTaskStateByScope.size - 400
+    for (let i = 0; i < toRemove; i++) lastTaskStateByScope.delete(entries[i][0])
+  }
+}
+
+function loadLastTaskState(scopeKey: string, now: number = Date.now()): LastTaskState | null {
+  pruneLastTaskState(now)
+  const state = lastTaskStateByScope.get(scopeKey)
+  if (!state) return null
+  if (now - state.createdAt > LAST_TASK_STATE_TTL_MS) {
+    lastTaskStateByScope.delete(scopeKey)
+    return null
+  }
+  return state
+}
+
+function saveLastTaskState(scopeKey: string, state: LastTaskState, now: number = Date.now()): void {
+  if (now - state.createdAt > LAST_TASK_STATE_TTL_MS) return
+  lastTaskStateByScope.set(scopeKey, state)
+}
+
+function clearLastTaskState(scopeKey: string): void {
+  lastTaskStateByScope.delete(scopeKey)
+}
+
+function inferActivityMetric(text: string, state: LastTaskState | null): LastTaskState['metric'] {
+  const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
+  if (/по участникам|распредел|отдельно по|по авторам/i.test(t)) return 'distribution'
+  if (/кто|участник|автор|самый актив/i.test(t)) return 'authors'
+  if (/когда|начина|пик|время|час/i.test(t)) return 'time'
+  if (/последн.*актив|когда.*писал/i.test(t)) return 'last_activity'
+  if (/сколько|сообщени|всего|count/i.test(t)) return 'messages'
+  return state?.metric || 'messages'
+}
+
+function isActivityTaskContinuation(text: string, state: LastTaskState | null, now: number = Date.now()): boolean {
+  if (!state || now - state.createdAt > LAST_TASK_STATE_TTL_MS) return false
+  const t = String(text || '').trim()
+  if (!t) return false
+  const words = t.split(/\s+/).filter(Boolean)
+  if (words.length > 8 || t.length > 120) return false
+  const hasPeriod = parseFloodRecapPeriod(t, 'Europe/Moscow', now) !== null || parseWeekdayPeriod(t, 'Europe/Moscow', now) !== null
+  const hasMetric = /сколько|кто|участник|автор|когда|время|начина|пик|распредел|по участникам|самый актив/i.test(t.toLowerCase().replace(/ё/g, 'е'))
+  const startsContinuation = /^(а|и|ну|тогда|а\s+что|а\s+как)(\s|$)/i.test(t.toLowerCase().replace(/ё/g, "е"))
+  // Союз «а» один не делает фразу продолжением: нужен период или метрика.
+  if (!startsContinuation) return false
+  if (!hasPeriod && !hasMetric) return false
+  // Явно самостоятельный статистический вопрос не является коротким продолжением,
+  // кроме короткой фразы с «а», которая уточняет предыдущую задачу.
+  if (isActivityStatsRequest(t) || isWhoActiveQuestion(t) || isLastActivityQuestion(t)) {
+    if (!/^а(\s|$)/i.test(t.toLowerCase().replace(/ё/g, "е")) || words.length > 5) return false
+  }
+  return hasPeriod || hasMetric
+}
+
 function sanitizeIntentShadowError(value: unknown): string {
   return String(value == null ? '' : value)
     .replace(/https?:\/\/\S+/gi, '[url]')
@@ -1967,8 +2049,8 @@ function authorLabelForActivityRow(r: { who: string; userId: string | null; isBo
   return 'неизвестный автор'
 }
 
-async function buildWhoActiveAnswer(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz: string = 'Europe/Moscow', nowMs: number = Date.now(), text: string = ''): Promise<string> {
-  const period = parseFloodRecapPeriod(text || '', tz, nowMs)
+async function buildWhoActiveAnswer(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz: string = 'Europe/Moscow', nowMs: number = Date.now(), text: string = '', periodOverride: { from: number; to: number; label: string } | null = null): Promise<string> {
+  const period = periodOverride || parseFloodRecapPeriod(text || '', tz, nowMs)
   const rows = await loadActivityRows(chatId, threadId, env, period ? period.from : null, period ? period.to : null)
   if (!rows.length) return period ? `За период «${period.label}» сохранённых сообщений нет.` : 'Сохранённых сообщений пока нет.'
   const lastOnly = /последн/i.test(String(text || '')) && !/больше всего|активничал|активн|ноч|утр|вечер|днём|вчера|сегодня|за\s/i.test(String(text || ''))
@@ -2380,6 +2462,33 @@ function floodRecapParseHoursWord(w: string): number {
 }
 
 /** Определить временной период из текста запроса. Возвращает null, если период не указан. */
+function parseWeekdayPeriod(text: string, tz: string, nowMs: number): { from: number; to: number; label: string } | null {
+  const t = String(text || '').toLowerCase().replace(/ё/g, 'е')
+  const weekdayMap: Record<string, number> = {
+    'понедельник': 1, 'пн': 1,
+    'вторник': 2, 'вт': 2,
+    'среда': 3, 'среду': 3, 'ср': 3,
+    'четверг': 4, 'чт': 4,
+    'пятница': 5, 'пятницу': 5, 'пт': 5,
+    'суббота': 6, 'субботу': 6, 'сб': 6,
+    'воскресенье': 0, 'вс': 0,
+  }
+  let target: number | null = null
+  for (const [word, day] of Object.entries(weekdayMap)) {
+    if (new RegExp('\\b' + word + '\\b', 'i').test(t)) { target = day; break }
+  }
+  if (target === null) return null
+  const todayStart = floodRecapDayStartMs(nowMs, tz)
+  const off = floodRecapTzOffsetMs(nowMs, tz)
+  const local = nowMs + off
+  const currentDay = new Date(local).getUTCDay()
+  let diff = (currentDay - target + 7) % 7
+  if (diff === 0 && !/(сегодня|этот|эта)/i.test(t)) diff = 0
+  const base = todayStart - diff * 24 * 60 * 60 * 1000
+  const names = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота']
+  return { from: base, to: base + 24 * 60 * 60 * 1000 - 1, label: names[target] }
+}
+
 function parseFloodRecapPeriod(text: string, tzOrEnv: any = 'Europe/Moscow', nowMs: number = Date.now()): { from: number; to: number; label: string } | null {
   const t = String(text || '').toLowerCase()
   const tz = typeof tzOrEnv === 'string' ? tzOrEnv : String((tzOrEnv && tzOrEnv.TIMEZONE) || 'Europe/Moscow')
@@ -5798,8 +5907,8 @@ export function isWhoActiveQuestionExport(text: string): boolean {
 export async function buildLastActivityAnswerExport(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz?: string, nowMs?: number): Promise<string> {
   return buildLastActivityAnswer(chatId, threadId, env, tz || 'Europe/Moscow', nowMs || Date.now())
 }
-export async function buildWhoActiveAnswerExport(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz?: string, nowMs?: number, text?: string): Promise<string> {
-  return buildWhoActiveAnswer(chatId, threadId, env, tz || 'Europe/Moscow', nowMs || Date.now(), text || '')
+export async function buildWhoActiveAnswerExport(chatId: string | number, threadId: string | number | null | undefined, env: Env, tz?: string, nowMs?: number, text?: string, periodOverride?: { from: number; to: number; label: string } | null): Promise<string> {
+  return buildWhoActiveAnswer(chatId, threadId, env, tz || 'Europe/Moscow', nowMs || Date.now(), text || '', periodOverride || null)
 }
 // Алиасы для совместимости с возможными именами в тестах.
 export const getLastActivity = buildLastActivityAnswer
@@ -6482,6 +6591,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     if (db) { try { await db.prepare("DELETE FROM ChatMemory WHERE chatId = ? AND userId = ? AND source = 'weather'").bind(String(chatId), String(userId)).run() } catch (e) { console.error('reset weather city error', e) } }
     // Сброс контекста — сбрасываем и привязку последнего поискового ответа
     await clearLastSearchState(chatId, userId, env)
+    clearLastTaskState(intentScopeKeyForMessage)
     await sendMessage(token, chatId, 'Контекст для вас очищен, начинаем с чистого листа ✨', isPrivate ? undefined : msg.message_id)
     return
   }
@@ -6492,6 +6602,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const withoutMention = text.replace(/@daria_wm_bot\b/gi, ' ')
 
   // Обращение: в личке — всегда; в группе — имя Дарии, @бот или ответ на её сообщение
+  const _activityStateForMessage = loadLastTaskState(intentScopeKeyForMessage)
+  const _activityContinuation = isActivityTaskContinuation(text, _activityStateForMessage)
+  if (_activityStateForMessage && !_activityContinuation && (incomingPlan.addressed || isPrivate)) {
+    clearLastTaskState(intentScopeKeyForMessage)
+  }
+  const _activityEarlyBypass = isActivityStatsRequest(text) || isLastActivityQuestion(text) || isWhoActiveQuestion(text) || _activityContinuation
+
   let command = ''
   let groupMusicSelection = false
   if (isPrivate) {
@@ -6530,7 +6647,6 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
     const _floodEarlyAfterRecap = (floodRecapRecentAt.get(String(chatId) + ':' + String(threadId ?? '')) || 0) > Date.now() - 30 * 60 * 1000
     const _floodEarlyPending = await loadFloodTzPending(chatId, threadId != null ? Number(threadId) : undefined, userId, env)
     const _floodEarlyBypass = !!_floodEarlyPending || (resolveTimezoneInput(text) != null && !isFloodRecapRequest(text, false) && String(text || '').trim().length <= 80) || isFloodRecapRequest(text, _floodEarlyAfterRecap)
-     const _activityEarlyBypass = isActivityStatsRequest(text) || isLastActivityQuestion(text) || isWhoActiveQuestion(text)
     if (!incomingPlan.addressed && !pendingCityReply && !groupMusicSelection && !_floodEarlyBypass && !_activityEarlyBypass) {
       // Вмешательство — только в чате -1002565914866.
       // Это значение жёстко фиксировано: автоматические реплики не должны
@@ -6690,7 +6806,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
 
   // Точечный вопрос о последней активности: отдельно от общей статистики.
-  if (isLastActivityQuestion(text)) {
+  if (isLastActivityQuestion(text) || (_activityContinuation && _activityStateForMessage?.metric === 'last_activity')) {
     if (isPrivate && !isOwner) {
       await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
       return
@@ -6707,8 +6823,17 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
       if (!isValidTimeZone(tz)) tz = String(env.TIMEZONE || 'Europe/Moscow')
       const replyText = await buildLastActivityAnswer(statsChatId, statsThreadId, env, tz, Date.now())
-      await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+      const sentResult = await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
       if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
+      saveLastTaskState(intentScopeKeyForMessage, {
+        taskType: 'activity_stats',
+        metric: 'last_activity',
+        period: null,
+        params: { statsChatId: Number(statsChatId), statsThreadId, tz, compare: false },
+        resultSummary: String(replyText || '').slice(0, 500),
+        lastAssistantMessageId: Number((sentResult as any)?.result?.message_id) || null,
+        createdAt: Date.now(),
+      })
       return
     } finally {
       stopTyping()
@@ -6716,13 +6841,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
 
   // Вопрос об авторах активности: отдельно от общей статистики.
-  if (isWhoActiveQuestion(text)) {
+  if (isWhoActiveQuestion(text) || (_activityContinuation && (_activityStateForMessage?.metric === 'authors' || _activityStateForMessage?.metric === 'distribution'))) {
     if (isPrivate && !isOwner) {
       await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
       return
     }
     try {
-      const statsChatId = _isCreator ? _targetGroupChatId : chatId
+      let statsChatId: any = _isCreator ? _targetGroupChatId : chatId
       let statsThreadId: string | number | null = null
       const threadMatch = text.match(/тем[аеуы]?\s*(\d+)/i) || text.match(/ветк[аеуы]?\s*(\d+)/i) || text.match(/топик\s*(\d+)/i)
       if (/флуд/i.test(text)) statsThreadId = '2'
@@ -6732,9 +6857,27 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       if (!tz) tz = await loadUserTimezone(chatId, userId, env)
       if (!tz) tz = String(env.TIMEZONE || 'Europe/Moscow')
       if (!isValidTimeZone(tz)) tz = String(env.TIMEZONE || 'Europe/Moscow')
-      const replyText = await buildWhoActiveAnswer(statsChatId, statsThreadId, env, tz, Date.now(), text)
-      await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+      let periodOverride: { from: number; to: number; label: string } | null = null
+      if (_activityContinuation && _activityStateForMessage) {
+        statsChatId = _activityStateForMessage.params.statsChatId
+        if (!threadMatch && !/флуд/i.test(text) && !/эт[аоей]\s*тем|эт[аоей]\s*ветк|здесь|тут/i.test(text)) statsThreadId = _activityStateForMessage.params.statsThreadId
+        if (!resolveTimezoneInput(text)) tz = _activityStateForMessage.params.tz
+        periodOverride = _activityStateForMessage.period
+      }
+      const periodFromText = parseFloodRecapPeriod(text, tz, Date.now()) || parseWeekdayPeriod(text, tz, Date.now())
+      if (periodFromText) periodOverride = periodFromText
+      const replyText = await buildWhoActiveAnswer(statsChatId, statsThreadId, env, tz, Date.now(), text, periodOverride)
+      const sentResult = await sendMessageStopped(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
       if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
+      saveLastTaskState(intentScopeKeyForMessage, {
+        taskType: 'activity_stats',
+        metric: inferActivityMetric(text, _activityStateForMessage),
+        period: periodOverride,
+        params: { statsChatId: Number(statsChatId), statsThreadId, tz, compare: false },
+        resultSummary: String(replyText || '').slice(0, 500),
+        lastAssistantMessageId: Number((sentResult as any)?.result?.message_id) || null,
+        createdAt: Date.now(),
+      })
       return
     } finally {
       stopTyping()
@@ -6742,13 +6885,13 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   }
 
   // Статистика активности группы по часам/дням.
-  if (isActivityStatsRequest(text)) {
+  if (isActivityStatsRequest(text) || (_activityContinuation && _activityStateForMessage?.metric !== 'authors' && _activityStateForMessage?.metric !== 'last_activity')) {
     if (isPrivate && !isOwner) {
       await sendMessageStopped(token, chatId, 'Эта функция доступна только создателю бота.', isPrivate ? undefined : msg.message_id)
       return
     }
     try {
-      const statsChatId = _isCreator ? _targetGroupChatId : chatId
+      let statsChatId: any = _isCreator ? _targetGroupChatId : chatId
       let statsThreadId: string | number | null = null
       const threadMatch = text.match(/тем[аеуы]?\s*(\d+)/i) || text.match(/ветк[аеуы]?\s*(\d+)/i) || text.match(/топик\s*(\d+)/i)
       if (/флуд/i.test(text)) statsThreadId = '2'
@@ -6763,11 +6906,19 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
 
       let period: { from: number; to: number; label: string } | null = null
       try { period = parseFloodRecapPeriod(text, tz, Date.now()) } catch { period = null }
+      if (!period) period = parseWeekdayPeriod(text, tz, Date.now())
+      if (_activityContinuation && _activityStateForMessage) {
+        statsChatId = _activityStateForMessage.params.statsChatId
+        if (!threadMatch && !/флуд/i.test(text) && !/эт[аоей]\s*тем|эт[аоей]\s*ветк|здесь|тут/i.test(text)) statsThreadId = _activityStateForMessage.params.statsThreadId
+        if (!resolveTimezoneInput(text)) tz = _activityStateForMessage.params.tz
+        if (!period) period = _activityStateForMessage.period
+      }
 
       const result = await buildActivityStats(statsChatId, statsThreadId, env, tz, Date.now(), period, compare)
       const replyText = String(result.text || '').trim() || 'Не смогла рассчитать статистику.'
       const replyHtml = String(result.html || '').trim()
       let sentOk = false
+      let sentResult: any = null
       if (replyHtml) {
         const payload: Record<string, unknown> = {
           chat_id: chatId,
@@ -6777,10 +6928,19 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
         }
         if (!isPrivate && msg?.message_id) payload.reply_to_message_id = msg.message_id
         const res = await tgCall(token, 'sendMessage', payload)
-        if (res?.ok) sentOk = true
+        if (res?.ok) { sentOk = true; sentResult = res }
       }
-      if (!sentOk) await sendMessage(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
+      if (!sentOk) sentResult = await sendMessage(token, chatId, replyText, isPrivate ? undefined : msg.message_id)
       if (isGroup) await recordBotDialogReply(chatId, threadId, replyText, null, env, msg?.message_id ?? null)
+      saveLastTaskState(intentScopeKeyForMessage, {
+        taskType: 'activity_stats',
+        metric: inferActivityMetric(text, _activityStateForMessage),
+        period: (result as any)?.stats?.period || period,
+        params: { statsChatId: Number(statsChatId), statsThreadId, tz, compare },
+        resultSummary: replyText.slice(0, 500),
+        lastAssistantMessageId: Number(sentResult?.result?.message_id) || null,
+        createdAt: Date.now(),
+      })
       return
     } finally {
       stopTyping()
@@ -11065,6 +11225,11 @@ export {
   pruneIntentShadowMaps as pruneIntentShadowMapsExport,
   intentScopeKey as intentScopeKeyExport,
   nextScopeTurn as nextScopeTurnExport,
+  lastTaskStateByScope as lastTaskStateByScopeExport,
+  loadLastTaskState as loadLastTaskStateExport,
+  saveLastTaskState as saveLastTaskStateExport,
+  clearLastTaskState as clearLastTaskStateExport,
+  isActivityTaskContinuation as isActivityTaskContinuationExport,
   saveIntentHint as saveIntentHintExport,
   readIntentHintForNextTurn as readIntentHintForNextTurnExport,
   intentHintByScope as intentHintByScopeExport,

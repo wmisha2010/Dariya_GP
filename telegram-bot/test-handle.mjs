@@ -32,7 +32,7 @@ await build({
   target: 'es2022',
   logLevel: 'silent',
 })
-const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates, saveGroupCorrection } = await import(pathToFileURL(outfile).href)
+const { handleMessage, handleCallbackQuery, handleWebhook, cleanupProcessedUpdates, saveGroupCorrection, lastTaskStateByScopeExport: lastTaskStateByScope, intentScopeKeyExport: intentScopeKey, saveLastTaskStateExport: saveLastTaskState, loadLastTaskStateExport: loadLastTaskState, clearLastTaskStateExport: clearLastTaskState, isActivityTaskContinuationExport: isActivityTaskContinuation } = await import(pathToFileURL(outfile).href)
 
 const BOT_ID = 777
 const BOT_ANSWER = [
@@ -3813,6 +3813,99 @@ function mskDayStart(ms) { return Math.floor((ms + MSK_OFF) / 86400000) * 864000
     await Promise.all(bg.splice(0))
     check('private ordinary: не обращается к Flood-источнику', !llmSystems.slice(beforeLlm).join('\n').includes('секрет'))
   }
+
+// ── LastTaskState: короткие продолжения статистики ──
+{
+  const ownerEnv = { ...env, OWNER_USER_ID: "42" }
+  const now = Date.now()
+  const rows = [{ chatId: targetGroup, thread_id: "2", who: "Аня", text: "старое", t: now - 3600000 }]
+  const db = makeFloodDb(rows)
+
+  const before1 = sentMessages.length
+  await handleMessage({ message_id: 9920, date: Math.floor(now / 1000), chat: { id: privateChat, type: "private" }, from: { id: creatorId, is_bot: false, first_name: "Создатель" }, text: "Дария, статистика активности" }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check("lasttask: первая статистика отправлена", sentMessages.length > before1)
+
+  const before2 = sentMessages.length
+  await handleMessage({ message_id: 9921, date: Math.floor(now / 1000), chat: { id: privateChat, type: "private" }, from: { id: creatorId, is_bot: false, first_name: "Создатель" }, text: "А вчера сколько?" }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check("lasttask: продолжение «А вчера сколько?» отправлено", sentMessages.length > before2)
+
+  const beforeFalse = sentMessages.length
+  await handleMessage({ message_id: 9922, date: Math.floor(now / 1000), chat: { id: privateChat, type: "private" }, from: { id: creatorId, is_bot: false, first_name: "Создатель" }, text: "А что думаешь о праздниках?" }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check("lasttask: «А что думаешь...» не считается продолжением", !String(sentMessages[sentMessages.length-1]||"").includes("сохранённых сообщений"))
+
+  await handleMessage({ message_id: 9923, date: Math.floor(now / 1000), chat: { id: privateChat, type: "private" }, from: { id: creatorId, is_bot: false, first_name: "Создатель" }, text: "/reset" }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const beforeAfterReset = sentMessages.length
+  await handleMessage({ message_id: 9924, date: Math.floor(now / 1000), chat: { id: privateChat, type: "private" }, from: { id: creatorId, is_bot: false, first_name: "Создатель" }, text: "А вчера сколько?" }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check("lasttask: после /reset продолжение не срабатывает", !String(sentMessages[sentMessages.length-1]||"").includes("сохранённых сообщений"))
+
+  const beforeUser = sentMessages.length
+  await handleMessage({ message_id: 9925, date: Math.floor(now / 1000), chat: { id: targetGroup, type: "supergroup" }, from: { id: 43, is_bot: false, first_name: "Другой" }, text: "А вчера сколько?", message_thread_id: 5 }, { ...env, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  check("lasttask: другой пользователь не использует чужое состояние", !String(sentMessages[sentMessages.length-1]||"").includes("сохранённых сообщений") && !String(sentMessages[sentMessages.length-1]||"").includes("только создателю"))
 }
+
+// ── LastTaskState: TTL, ошибка и отсутствие ID ответа ──
+{
+  const ownerEnv = { ...env, OWNER_USER_ID: String(creatorId) }
+  const scope = intentScopeKey(privateChat, undefined, creatorId)
+
+  // TTL: 10 минут
+  clearLastTaskState(scope)
+  const now = Date.now()
+  saveLastTaskState(scope, {
+    taskType: "activity_stats",
+    metric: "messages",
+    period: null,
+    params: { statsChatId: targetGroup, statsThreadId: null, tz: "Europe/Moscow", compare: false },
+    resultSummary: "ttl-test",
+    lastAssistantMessageId: 777,
+    createdAt: now,
+  }, now)
+  const beforeExpiry = loadLastTaskState(scope, now + 60 * 1000)
+  check("lasttask ttl: доступно до истечения", !!beforeExpiry && beforeExpiry.lastAssistantMessageId === 777)
+  const afterExpiry = loadLastTaskState(scope, now + 10 * 60 * 1000 + 1)
+  check("lasttask ttl: недоступно после истечения", afterExpiry === null)
+  clearLastTaskState(scope)
+
+  // Ошибка выполнения статистики: предыдущее состояние не теряется
+  const db = makeFloodDb([{ chatId: targetGroup, thread_id: "2", who: "Аня", text: "старое", t: now - 3600000 }])
+  await handleMessage({ message_id: 9930, date: Math.floor(now / 1000), chat: { id: privateChat, type: "private" }, from: { id: creatorId, is_bot: false, first_name: "Создатель" }, text: "Дария, статистика активности" }, { ...ownerEnv, DB: db }, ctx)
+  await Promise.all(bg.splice(0))
+  const stateBeforeError = loadLastTaskState(scope, Date.now())
+  const originalFetch = globalThis.fetch
+  let threw = false
+  try {
+    globalThis.fetch = async () => { throw new Error("boom") }
+    await handleMessage({ message_id: 9931, date: Math.floor(now / 1000), chat: { id: privateChat, type: "private" }, from: { id: creatorId, is_bot: false, first_name: "Создатель" }, text: "А вчера сколько?" }, { ...ownerEnv, DB: db }, ctx)
+    await Promise.all(bg.splice(0))
+  } catch (e) {
+    threw = true
+    } finally {
+    globalThis.fetch = originalFetch
+  }
+  const stateAfterError = loadLastTaskState(scope, Date.now())
+  check("lasttask error: продолжение вызвало ошибку", threw)
+  check("lasttask error: предыдущее состояние сохранено", !!stateBeforeError && !!stateAfterError && stateAfterError.resultSummary === stateBeforeError.resultSummary && stateAfterError.lastAssistantMessageId === stateBeforeError.lastAssistantMessageId)
+
+  // Отсутствие ID ответа Telegram: сохраняется null
+  const db2 = makeFloodDb([{ chatId: targetGroup, thread_id: "2", who: "Аня", text: "старое", t: now - 3600000 }])
+  const originalFetch2 = globalThis.fetch
+  try {
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, result: {} }) })
+    await handleMessage({ message_id: 9932, date: Math.floor(now / 1000), chat: { id: privateChat, type: "private" }, from: { id: creatorId, is_bot: false, first_name: "Создатель" }, text: "Дария, статистика активности" }, { ...ownerEnv, DB: db2 }, ctx)
+    await Promise.all(bg.splice(0))
+  } finally {
+    globalThis.fetch = originalFetch2
+  }
+  const stateNoId = loadLastTaskState(scope, Date.now())
+  check("lasttask no-id: lastAssistantMessageId равен null", !!stateNoId && stateNoId.lastAssistantMessageId === null)
+}
+}
+
 
 process.exit(failed === 0 ? 0 : 1)
