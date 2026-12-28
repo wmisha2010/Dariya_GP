@@ -866,6 +866,21 @@ function readIntentHintForNextTurn(scopeKey: string, currentTurnId: number): Rec
   return entry.hint
 }
 
+const INTENT_ADVISORY_ALLOWED_GROUP_IDS = new Set(['-5592333120', '-1002565914866'])
+
+function intentAdvisoryOwnerIds(env: any): string[] {
+  return [env?.OWNER_USER_ID, env?.OWNER_ID, '1323849345']
+    .filter((v) => v != null && String(v).trim() !== '')
+    .map((v) => String(v).trim())
+}
+
+function isIntentAdvisoryAllowed(chatId: number | string, userId: number | string, isPrivate: boolean, env: any): boolean {
+  const mode = String(env?.INTENT_DISPATCHER || 'shadow').toLowerCase()
+  if (mode !== 'advisory') return false
+  if (isPrivate) return intentAdvisoryOwnerIds(env).includes(String(userId).trim())
+  return INTENT_ADVISORY_ALLOWED_GROUP_IDS.has(String(chatId).trim())
+}
+
 function scheduleIntentShadow(opts: {
   msg: any
   env: Env
@@ -879,8 +894,9 @@ function scheduleIntentShadow(opts: {
   turnId: number
 }): void {
   const mode = String(opts.env.INTENT_DISPATCHER || 'shadow').toLowerCase()
-  // Advisory разрешён во всех чатах. Во всех остальных режимах сохраняется Shadow.
-  const advisoryAllowedForChat = mode === 'advisory'
+  // Advisory разрешён только в чатах из разрешённого списка. Во всех остальных
+  // режимах и чатах сохраняется Shadow.
+  const advisoryAllowedForChat = isIntentAdvisoryAllowed(opts.chatId, opts.userId, !opts.isGroup, opts.env)
   if (mode === 'off') return
   if (!opts.ctx || typeof opts.ctx.waitUntil !== 'function') return
   const text = String(opts.text || '').replace(/\s+/g, ' ').trim()
@@ -8478,7 +8494,7 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   // Advisory применяется во всех чатах. В режимах off/shadow hint не читается
   // и не передаётся в askLLM.
   const intentDispatcherMode = String(env.INTENT_DISPATCHER || 'shadow').toLowerCase()
-  const advisoryAllowedForChat = intentDispatcherMode === 'advisory'
+  const advisoryAllowedForChat = isIntentAdvisoryAllowed(chatId, userId, isPrivate, env)
   const advisoryIntentHint = advisoryAllowedForChat
     ? readIntentHintForNextTurn(intentScopeKeyForMessage, intentTurnIdForMessage)
     : null
