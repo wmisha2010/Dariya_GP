@@ -55,6 +55,12 @@ function makeDb(seed = []) {
                 rows.push(r)
                 return { success: true, meta: { last_row_id: r.id, changes: 1 } }
               }
+              if (/UPDATE GroupCorrection SET enabled = 0/i.test(q)) {
+                const [disabledAt, id, chatId] = args
+                const r = rows.find((x) => Number(x.id) === Number(id) && String(x.chatId) === String(chatId))
+                if (r) { r.enabled = 0; r.disabledAt = String(disabledAt); return { success: true, meta: { changes: 1 } } }
+                return { success: true, meta: { changes: 0 } }
+              }
               if (/UPDATE GroupCorrection SET conflictWith/i.test(q)) {
                 const [json, id] = args
                 const r = rows.find((x) => Number(x.id) === Number(id))
@@ -67,9 +73,13 @@ function makeDb(seed = []) {
               return { success: true, meta: { changes: 1 } }
             },
             async all() {
-              if (/SELECT id, correctionText, category FROM GroupCorrection WHERE chatId = \? AND enabled = 1/i.test(q)) {
+              if (/SELECT id, chatId, authorUserId, correctionText, category FROM GroupCorrection WHERE authorUserId = \? AND category = \? AND enabled = 1/i.test(q)) {
+                const [authorUserId, category] = args
+                return { results: rows.filter((r) => String(r.authorUserId) === String(authorUserId) && String(r.category) === String(category) && Number(r.enabled) === 1).map((r) => ({ id: r.id, chatId: r.chatId, authorUserId: r.authorUserId, correctionText: r.correctionText, category: r.category })) }
+              }
+              if (/SELECT id, authorUserId, correctionText, category FROM GroupCorrection WHERE chatId = \? AND enabled = 1/i.test(q)) {
                 const [chatId] = args
-                return { results: rows.filter((r) => String(r.chatId) === String(chatId) && Number(r.enabled) === 1).map((r) => ({ id: r.id, correctionText: r.correctionText, category: r.category })) }
+                return { results: rows.filter((r) => String(r.chatId) === String(chatId) && Number(r.enabled) === 1).map((r) => ({ id: r.id, chatId: r.chatId, authorUserId: r.authorUserId, correctionText: r.correctionText, category: r.category })) }
               }
               return { results: [] }
             },
@@ -125,6 +135,68 @@ console.log('\n── saveGroupCorrection: существующие записи
   check('всего 5 записей', env1.DB.rows.length === 5)
   const nr = env1.DB.rows.find((r) => Number(r.id) === Number(id))
   check('sourceMessageId новой записи = 555', nr && Number(nr.sourceMessageId) === 555)
+}
+
+console.log('\n── saveGroupCorrection: категория preference ──')
+{
+  const env = { DB: makeDb() }
+  const id = await saveGroupCorrection(1, '42', 'Тест', 'Отвечай мне кратко', 'preference', 1.0, env, 999)
+  check('preference сохранён (id > 0)', Number.isFinite(id) && id > 0)
+  const r = env.DB.rows.find((x) => Number(x.id) === Number(id))
+  check('категория preference сохранена', r && r.category === 'preference')
+}
+
+console.log('\n── saveGroupCorrection: обновление preference ──')
+{
+  const env = { DB: makeDb() }
+  const id1 = await saveGroupCorrection(1, '42', 'Тест', 'Отвечай подробно', 'preference', 1.0, env, 301)
+  const id2 = await saveGroupCorrection(1, '42', 'Тест', 'Теперь отвечай коротко', 'preference', 1.0, env, 302)
+  check('новое предпочтение сохранено', Number.isFinite(id2) && id2 > 0)
+  const old = env.DB.rows.find((r) => Number(r.id) === Number(id1))
+  const neu = env.DB.rows.find((r) => Number(r.id) === Number(id2))
+  check('старое предпочтение отключено', old && Number(old.enabled) === 0)
+  check('новое предпочтение активно', neu && Number(neu.enabled) === 1)
+}
+console.log('\n── saveGroupCorrection: совместимые preference ──')
+{
+  const env = { DB: makeDb() }
+  const id1 = await saveGroupCorrection(1, '42', 'Тест', 'Не используй много эмодзи', 'preference', 1.0, env, 401)
+  const id2 = await saveGroupCorrection(1, '42', 'Тест', 'Добавляй немного юмора', 'preference', 1.0, env, 402)
+  check('оба сохранены', Number.isFinite(id1) && Number.isFinite(id2))
+  check('оба активны', env.DB.rows.filter((r) => Number(r.enabled) === 1).length === 2)
+}
+
+console.log('\n── saveGroupCorrection: неоднозначное предпочтение ──')
+{
+  const env = { DB: makeDb() }
+  await saveGroupCorrection(1, '42', 'Тест', 'Отвечай подробно', 'preference', 1.0, env, 501)
+  await saveGroupCorrection(1, '42', 'Тест', 'Отвечай нормально', 'preference', 1.0, env, 502)
+  check('старое остаётся активным при неоднозначности', env.DB.rows.filter((r) => Number(r.enabled) === 1).length === 2)
+}
+console.log('\n── saveGroupCorrection: изоляция участников ──')
+{
+  const env = { DB: makeDb() }
+  await saveGroupCorrection(1, '100', 'A', 'Отвечай подробно', 'preference', 1.0, env, 601)
+  await saveGroupCorrection(1, '200', 'B', 'Теперь отвечай коротко', 'preference', 1.0, env, 602)
+  const user1Old = env.DB.rows.find((r) => Number(r.sourceMessageId) === 601)
+  check('предпочтение другого участника не отключено', user1Old && Number(user1Old.enabled) === 1)
+}
+console.log('\n── saveGroupCorrection: изоляция групп ──')
+{
+  const env = { DB: makeDb() }
+  await saveGroupCorrection(1, '42', 'Тест', 'Отвечай подробно', 'preference', 1.0, env, 701)
+  await saveGroupCorrection(2, '42', 'Тест', 'Теперь отвечай коротко', 'preference', 1.0, env, 702)
+  const chat1Old = env.DB.rows.find((r) => Number(r.sourceMessageId) === 701)
+  check('предпочтение другой группы отключено (общие предпочтения пользователя)', chat1Old && Number(chat1Old.enabled) === 0)
+}
+
+console.log('\n── saveGroupCorrection: коллизия sourceMessageId в разных чатах ──')
+{
+  const env = { DB: makeDb() }
+  const id1 = await saveGroupCorrection(1, '42', 'Тест', 'Отвечай подробно', 'preference', 1.0, env, 999)
+  const id2 = await saveGroupCorrection(2, '42', 'Тест', 'Добавляй немного юмора', 'preference', 1.0, env, 999)
+  check('обе записи из разных чатов сохранены', Number.isFinite(id1) && id1 > 0 && Number.isFinite(id2) && id2 > 0 && id1 !== id2)
+  check('обе активны', env.DB.rows.filter((r) => Number(r.enabled) === 1).length === 2)
 }
 
 console.log(failed === 0 ? '\nВсе проверки saveGroupCorrection прошли' : `\n${failed} проверок провалено`)

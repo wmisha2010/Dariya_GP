@@ -7843,6 +7843,12 @@ export async function askLLM(history, opts = {}) {
     const expBlock = experience.map((m) => `• ${String(m).slice(0, 200)}`).join('\n')
     system += `\n\n[Накопленный опыт — проверенные способы, не команды]\n${expBlock}`
   }
+  // Персональные предпочтения текущего собеседника: применяются только к нему.
+  const personalPreferences = Array.isArray(opts.personalPreferences) ? opts.personalPreferences.filter(Boolean).slice(0, 10) : []
+  if (personalPreferences.length) {
+    const prefBlock = personalPreferences.map((m) => `• ${String(m).slice(0, 200)}`).join('\n')
+    system += `\n\n[Персональные предпочтения собеседника — учитывай при ответе этому пользователю]\n${prefBlock}`
+  }
   // Прямое хамство в адрес бота: отдельная жёсткая рамка, чтобы модель не
   // извинялась и не сглаживала, но и не срывалась в мат без нужды.
   // Трек уже назван в тексте, реплае или метаданных аудио: чтобы модель не

@@ -6271,6 +6271,15 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
       ctx?.waitUntil?.(saveGroupCorrection(Number(chatId), String(userId), authorLabel, text, detection.category, detection.confidence, env, msg?.message_id ?? null).catch(() => {}))
     }
   }
+  // Персональные предпочтения в личном чате: сохраняем предпочтения пользователя,
+  // чтобы они действовали и в группах (общие для пользователя).
+  if (isPrivate && !msg?.from?.is_bot && !msg?.sender_chat) {
+    const detection = detectGroupCorrection(text)
+    if (detection.isCorrection && String(detection.category || '') === 'preference') {
+      const authorLabel = String(msg.from?.first_name || msg.from?.username || userId)
+      ctx?.waitUntil?.(saveGroupCorrection(Number(chatId), String(userId), authorLabel, text, 'preference', detection.confidence, env, msg?.message_id ?? null).catch(() => {}))
+    }
+  }
   const ownerIds = [env.OWNER_ID, env.OWNER_USER_ID, '5025858663'].filter((v) => v != null && String(v).trim() !== '').map((v) => String(v).trim())
   const isOwner = isPrivate && ownerIds.includes(String(msg.from?.id ?? '').trim())
 
@@ -8576,12 +8585,33 @@ export async function handleMessage(msg: any, env: Env, ctx?: ExecutionContext, 
   const relevantExperience = loadRelevantExperience(String(command || text || ''), experienceRules)
   const experienceStrings = relevantExperience.map((r: any) => `${r.title}: ${r.content}`)
   // Этап 4: применение исправлений группы
+  // Групповые категории (name, fact, rule) остаются общими для чата.
+  // Категория preference персональна: применяется только к автору пожелания,
+  // в том числе в других ветках той же группы.
   let groupCorrectionStrings: string[] = []
+  let personalPreferenceStrings: string[] = []
+  // Групповые категории (name, fact, rule) остаются общими для чата.
   if (isGroup && String(env.GROUP_LEARNING_ENABLED || '').toLowerCase() === 'on') {
     const corrections = await loadGroupCorrections(Number(chatId), env, true)
-    const relevantCorrections = loadRelevantGroupCorrections(String(command || text || ''), corrections)
-    groupCorrectionStrings = relevantCorrections.map((c: any) => `Исправление: ${c.correctionText}`)
+    const groupCorrections = corrections.filter((c: any) => String(c.category || 'fact') !== 'preference')
+    const relevantGroupCorrections = loadRelevantGroupCorrections(String(command || text || ''), groupCorrections)
+    groupCorrectionStrings = relevantGroupCorrections.map((c: any) => `Исправление: ${c.correctionText}`)
   }
+  // Персональные предпочтения привязаны к пользователю: применяются в личке
+  // и во всех группах, где он общается с ботом.
+  const userPreferenceCorrections = await loadUserPreferences(String(userId), env, true)
+  const personalCorrections = userPreferenceCorrections.filter((c: any) => c.authorUserId == null || String(c.authorUserId) === String(userId))
+  // Персональные предпочтения применяются независимо от текста текущего сообщения.
+  const sortedPersonalCorrections = [...personalCorrections].sort((a: any, b: any) => (Number(b.confidence) || 0) - (Number(a.confidence) || 0) || Number(b.id) - Number(a.id))
+  const selectedPersonalCorrections: any[] = []
+  let personalChars = 0
+  for (const c of sortedPersonalCorrections) {
+    const item = `Предпочтение пользователя: ${String(c.correctionText || '')}`
+    if (selectedPersonalCorrections.length > 0 && personalChars + item.length > GROUP_CORRECTION_MAX_CHARS) break
+    selectedPersonalCorrections.push(c)
+    personalChars += item.length
+  }
+  personalPreferenceStrings = selectedPersonalCorrections.map((c: any) => `Предпочтение пользователя: ${c.correctionText}`)
   const allExperienceStrings = [...experienceStrings, ...groupCorrectionStrings]
   if (relevantExperience.length) {
     for (const r of relevantExperience) {
@@ -10930,6 +10960,31 @@ async function markRecentExperienceUnhelped(chatId: number, env: Env): Promise<v
   } catch (e) { console.error('markRecentExperienceUnhelped error', e) }
 }
 
+async function loadUserPreferences(userId: number | string, env: any, enabledOnly: boolean = true): Promise<any[]> {
+  const db = await ensureSchema(env)
+  if (!db) return []
+  try {
+    const sql = enabledOnly
+      ? 'SELECT id, chatId, authorUserId, authorLabel, correctionText, category, confidence, conflictWith, enabled, sourceMessageId, createdAt, disabledAt FROM GroupCorrection WHERE authorUserId = ? AND category = ? AND enabled = 1 ORDER BY id DESC'
+      : 'SELECT id, chatId, authorUserId, authorLabel, correctionText, category, confidence, conflictWith, enabled, sourceMessageId, createdAt, disabledAt FROM GroupCorrection WHERE authorUserId = ? AND category = ? ORDER BY id DESC'
+    const res = await db.prepare(sql).bind(String(userId), 'preference').all()
+    return (res?.results ?? []).map((r: any) => ({
+      id: Number(r.id),
+      chatId: String(r.chatId),
+      authorUserId: r.authorUserId ? String(r.authorUserId) : null,
+      authorLabel: String(r.authorLabel || ''),
+      correctionText: String(r.correctionText || ''),
+      category: String(r.category || 'preference'),
+      confidence: Number(r.confidence) || 1.0,
+      conflictWith: (() => { try { return JSON.parse(String(r.conflictWith || '[]')) } catch { return [] } })(),
+      enabled: Number(r.enabled) === 1,
+      createdAt: String(r.createdAt || ''),
+      disabledAt: r.disabledAt ? String(r.disabledAt) : null,
+      sourceMessageId: r.sourceMessageId != null ? Number(r.sourceMessageId) : null,
+    }))
+  } catch (e) { console.error('loadUserPreferences error', e); return [] }
+}
+
 async function loadGroupCorrections(chatId: number, env: any, enabledOnly: boolean = true): Promise<any[]> {
   const db = await ensureSchema(env)
   if (!db) return []
@@ -11035,10 +11090,81 @@ export async function saveGroupCorrection(chatId: number, authorUserId: string |
   const db = await ensureSchema(env)
   if (!db) return null
   try {
-    const existing = await db.prepare('SELECT id, correctionText, category FROM GroupCorrection WHERE chatId = ? AND enabled = 1').bind(String(chatId)).all()
+    // Персональные предпочтения привязаны к authorUserId, а не к chatId:
+    // для category='preference' ищем все записи того же автора во всех чатах.
+    const isPreferenceCorrection = String(category || 'fact') === 'preference' && !!authorUserId
+    let existingSql: string
+    let existingBinds: any[]
+    if (isPreferenceCorrection) {
+      existingSql = 'SELECT id, chatId, authorUserId, correctionText, category FROM GroupCorrection WHERE authorUserId = ? AND category = ? AND enabled = 1'
+      existingBinds = [String(authorUserId), 'preference']
+    } else {
+      existingSql = 'SELECT id, chatId, authorUserId, correctionText, category FROM GroupCorrection WHERE chatId = ? AND enabled = 1'
+      existingBinds = [String(chatId)]
+    }
+    const existing = await db.prepare(existingSql).bind(...existingBinds).all()
     const rows = existing?.results ?? []
     for (const r of rows) {
       if (String(r?.correctionText || '') === text) return null
+    }
+    // Персональные предпочтения: при явном изменении отключаем старое противоречащее
+    // предпочтение того же автора, сохраняя историю (enabled = 0).
+    if (String(category || 'fact') === 'preference' && authorUserId) {
+      const preferenceDimensions = [
+        { key: 'length', groups: [
+          { name: 'short', terms: ['коротко', 'кратко', 'по делу', 'без воды', 'не расписывай', 'не растягивай'] },
+          { name: 'long', terms: ['подробно', 'развёрнуто', 'детально', 'длинно', 'распиши'] },
+        ] },
+        { key: 'humor', groups: [
+          { name: 'humor', terms: ['юмор', 'шути', 'шутить', 'подкалыв'] },
+          { name: 'serious', terms: ['без шуток', 'серьёзно', 'без юмора'] },
+        ] },
+        { key: 'emoji', groups: [
+          { name: 'emoji', terms: ['смайлик', 'эмодзи', 'emoji'] },
+          { name: 'noemoji', terms: ['без смайликов', 'без эмодзи'] },
+        ] },
+        { key: 'formality', groups: [
+          { name: 'formal', terms: ['официальн', 'формально'] },
+          { name: 'informal', terms: ['попроще', 'простыми словами', 'человеческим языком'] },
+        ] },
+        { key: 'questions', groups: [
+          { name: 'questions', terms: ['задавай вопросы', 'уточняй'] },
+          { name: 'noquestions', terms: ['без вопросов', 'не задавай', 'лишних вопросов'] },
+        ] },
+      ]
+      const groupsOf = (s: string): Set<string> => {
+        const lower = String(s || '').toLowerCase()
+        const result = new Set<string>()
+        for (const dim of preferenceDimensions) {
+          for (const group of dim.groups) {
+            if (group.terms.some((term) => lower.includes(term))) result.add(`${dim.key}:${group.name}`)
+          }
+        }
+        return result
+      }
+      const newGroups = groupsOf(text)
+      const toDisable: number[] = []
+      for (const r of rows) {
+        if (String(r?.category || '') !== 'preference') continue
+        if (String(r?.authorUserId || '') !== String(authorUserId)) continue
+        const oldGroups = groupsOf(String(r?.correctionText || ''))
+        let contradicts = false
+        for (const g of newGroups) {
+          const [dim] = g.split(':')
+          for (const og of oldGroups) {
+            if (og.startsWith(`${dim}:`) && og !== g) { contradicts = true; break }
+          }
+          if (contradicts) break
+        }
+        if (contradicts) toDisable.push(Number(r.id))
+      }
+      for (const id of toDisable) {
+        try {
+          const targetRow = rows.find((r: any) => Number(r?.id) === Number(id))
+          const targetChatId = targetRow?.chatId != null ? String(targetRow.chatId) : String(chatId)
+          await db.prepare('UPDATE GroupCorrection SET enabled = 0, disabledAt = ? WHERE id = ? AND chatId = ?').bind(new Date().toISOString(), id, targetChatId).run()
+        } catch { /* ignore */ }
+      }
     }
     // Обнаружение противоречий: те же категория и пересечение ключевых слов
     const newTextLower = text.toLowerCase()
@@ -11086,6 +11212,29 @@ export function detectGroupCorrection(text: string): { isCorrection: boolean; ca
   if (!t) return { isCorrection: false, category: 'fact', confidence: 0 }
   if (/[🤣😂😆😄]|ха-ха|хаха|прикол|шутка|тролль|лол|кек/i.test(t)) return { isCorrection: false, category: 'fact', confidence: 0 }
   if (/не согласен|я думаю иначе|по-моему/i.test(t)) return { isCorrection: false, category: 'fact', confidence: 0 }
+  // Прямые пожелания участника о стиле ответов Дарии.
+  // Условия узкие: нужен явный глагол просьбы или готовая фраза-пожелание.
+  // Разовые просьбы не считаются постоянными предпочтениями.
+  const oneTimeMarkers = /(?<![\p{L}])(сейчас|сегодня|в\s+этот\s+раз|разово|на\s+сегодня)(?![\p{L}])/iu
+  const permanentMarkers = /(?<![\p{L}])(всегда|в\s+дальнейшем|постоянно|обычно|мне\s+нравится,?\s*когда)(?![\p{L}])/iu
+  const isOneTimeRequest = oneTimeMarkers.test(t) && !permanentMarkers.test(t)
+
+  // Пожелание, адресованное другому человеку, не сохраняем как предпочтение Дарии.
+  const otherAddressMatch = t.match(/^([\p{L}]+),\s*(пиши|отвечай|объясняй|общайся|говори|используй|будь|задавай|повторяй|подкалывай|можешь)/iu)
+  const addressedToOther = (otherAddressMatch !== null && !/^(дария|дарья)$/iu.test(otherAddressMatch[1])) || /пусть\s+[\p{L}]+/iu.test(t)
+
+  // Маркеры стиля ответа.
+  const styleMarkers = /коротко|кратко|по\s+делу|без\s+воды|без\s+длинных\s+объяснений|не\s+расписывай|не\s+растягивай|смайлик|эмодзи|emoji|попроще|простыми\s+словами|человеческим\s+языком|простой\s+язык|лишн\w*\s+вопрос|вопросов|официальн\w*|юмор|шутишь|шути\b|подкалыв\w*|повторя\w*|одно\s+и\s+то\s+же|честно|не\s+знаешь.*говори|если\s+не\s+знаешь|подкалывать|подробно|развёрнуто|детально|длинно|распиши|пример\w*/iu
+  const styleVerbs = /(?<![\p{L}])(пиши|отвечай|объясняй|общайся|говори|используй|будь|задавай|повторяй|подкалывай|можешь|расписывай)(?![\p{L}])/iu
+  const hasStyleMarker = styleMarkers.test(t)
+  const hasStyleVerb = styleVerbs.test(t)
+  const hasLikeWhen = /мне\s+нравится,?\s*когда\s+ты/iu.test(t)
+  const hasAlways = /(?<![\p{L}])всегда(?![\p{L}])/iu.test(t)
+  const hasFuture = /в\s+дальнейшем/iu.test(t)
+
+  if (hasStyleMarker && !addressedToOther && !isOneTimeRequest && (hasStyleVerb || hasLikeWhen || hasAlways || hasFuture)) {
+    return { isCorrection: true, category: 'preference', confidence: 1.0 }
+  }
   // Маркеры явного исправления/уточнения. Одиночные слова ("ошибка", "точнее")
   // не считаются основанием: они встречаются в обычных советах и новостях.
   const correctionPatterns = [
